@@ -342,6 +342,9 @@
       @close="approvalsStore.closeModal"
       @decide="onModalDecide"
     />
+
+    <!-- Polite live region for realtime announcements (focus never moves) -->
+    <div class="sr-only" aria-live="polite" aria-atomic="true">{{ announcement }}</div>
   </div>
 </template>
 
@@ -355,6 +358,7 @@ import { useChatStore } from './stores/chat'
 import { useWalletStore } from './stores/wallet'
 import { useThemeStore } from './stores/theme'
 import { useSwarmStore } from './stores/swarm'
+import { useAnnouncer } from './composables/useAnnouncer'
 import { useI18n } from './i18n'
 import ChatView from './views/ChatView.vue'
 import TasksView from './views/TasksView.vue'
@@ -388,6 +392,7 @@ const walletStore = useWalletStore()
 const themeStore = useThemeStore()
 const swarm = useSwarmStore()
 const { lang, setUiLang, t } = useI18n()
+const { message: announcement } = useAnnouncer()
 
 const { count: approvalsCount, activeModalAction } = storeToRefs(approvalsStore)
 const { wsStatus } = storeToRefs(authStore)

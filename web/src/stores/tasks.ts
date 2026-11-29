@@ -2,6 +2,8 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { api } from '../api/client'
 import type { TaskSummary, TaskDetail, TaskCreateRequest, TaskEvent } from '../api/types'
+import { useAnnouncer } from '../composables/useAnnouncer'
+import { useI18n } from '../i18n'
 
 const MAX_TASK_EVENTS = 1000
 
@@ -12,6 +14,32 @@ export const useTasksStore = defineStore('tasks', () => {
   const isCreating = ref<boolean>(false)
   const errorMessage = ref<string | null>(null)
   let pollInterval: any = null
+
+  const { announce } = useAnnouncer()
+  const { t } = useI18n()
+
+  // ---------------------------------------------------------------------------
+  // Screen-reader announcements (terminal status transitions only)
+  // ---------------------------------------------------------------------------
+
+  const TERMINAL_ANNOUNCE_KEYS: Record<string, string> = {
+    DONE: 'announce.task_finished',
+    FAILED: 'announce.task_failed',
+    CANCELLED: 'announce.task_cancelled'
+  }
+  const knownStatuses = new Map<string, string>()
+
+  /** Announce only when a previously seen task moves into a terminal status. */
+  function announceTerminalTransitions(list: Array<Pick<TaskSummary, 'task_id' | 'status'>>) {
+    for (const task of list) {
+      const prev = knownStatuses.get(task.task_id)
+      knownStatuses.set(task.task_id, task.status)
+      const key = TERMINAL_ANNOUNCE_KEYS[task.status]
+      if (prev && prev !== task.status && key) {
+        announce(t(key))
+      }
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // Live task-event buffers (per task_id)
@@ -26,6 +54,7 @@ export const useTasksStore = defineStore('tasks', () => {
       const res = await api.listTasks()
       // Sort newest first
       tasks.value = (res.tasks || []).sort((a, b) => b.created_at - a.created_at)
+      announceTerminalTransitions(tasks.value)
     } catch (err: any) {
       errorMessage.value = err?.message || 'Failed to list tasks'
     } finally {
@@ -37,6 +66,7 @@ export const useTasksStore = defineStore('tasks', () => {
     try {
       const detail = await api.getTask(taskId)
       currentTask.value = detail
+      announceTerminalTransitions([detail])
       return detail
     } catch (err: any) {
       errorMessage.value = err?.message || 'Failed to get task details'
