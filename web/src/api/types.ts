@@ -634,10 +634,10 @@ export interface PluginResolveRequest {
 
 export interface PluginResolveResponse {
   ok: boolean
-  status: string
-  scope?: string
-  name: string
-  index_updated?: boolean
+  name?: string
+  action?: 'local' | 'global' | 'discard'
+  path?: string
+  index?: string
 }
 
 export interface VisionInspectRequest {

@@ -476,12 +476,6 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     saveConfig: 'Save Configuration',
     testConnection: 'Test Connection',
     interfaceLanguage: 'Interface & Language',
-    'plugins.title': 'Plugins and staging vault (Creator Mode)',
-    'plugins.subtitle': 'Scripts written by agents during tasks. Approved scripts move to your project or global vault.',
-    'plugins.staging.title': 'New plugins waiting for approval',
-    'plugins.promote.local': 'Save to project',
-    'plugins.promote.global': 'Save globally',
-    'plugins.discard': 'Discard',
     'vision.title': 'Image inspection (dHash and vision)',
     'vision.button': 'Inspect image'
   },
@@ -882,12 +876,6 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     saveConfig: 'Zapisz ustawienia',
     testConnection: 'Sprawdź połączenie',
     interfaceLanguage: 'Interfejs i język',
-    'plugins.title': 'Wtyczki i poczekalnia (Creator Mode)',
-    'plugins.subtitle': 'Skrypty napisane przez agentów w trakcie zadań. Po zatwierdzeniu trafiają do katalogu projektu lub katalogu globalnego.',
-    'plugins.staging.title': 'Nowe wtyczki czekają na zatwierdzenie',
-    'plugins.promote.local': 'Zapisz w projekcie',
-    'plugins.promote.global': 'Zapisz globalnie',
-    'plugins.discard': 'Odrzuć',
     'vision.title': 'Analiza obrazu (dHash i modele wizyjne)',
     'vision.button': 'Sprawdź obraz'
   }
