@@ -174,6 +174,7 @@ export const useMemoryStore = defineStore('memory', () => {
       if (gen !== graphFetchGen) return
       console.warn('Failed to fetch memory graph:', err)
       graphError.value = 'GRAPH_UNAVAILABLE'
+      graphNotice.value = null
     } finally {
       if (gen === graphFetchGen) {
         isGraphLoading.value = false
