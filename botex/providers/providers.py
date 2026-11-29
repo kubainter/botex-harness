@@ -20,6 +20,7 @@ import copy
 import json
 import logging
 import os
+import re
 import sys
 import time
 import urllib.parse
@@ -1813,6 +1814,11 @@ def resolve_local_llm_base_url(prov_name: str, prov_cfg: Dict[str, Any]) -> Dict
     return prov_cfg
 
 
+def _bielik_version_key(mid: str) -> Tuple[int, int]:
+    m = re.search(r"v(\d+)\.(\d+)", mid.lower())
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
 def resolve_local_model_id(requested_model: str, available_ids: Sequence[str]) -> str:
     """Match a requested model alias against live server model IDs.
 
@@ -1838,10 +1844,9 @@ def resolve_local_model_id(requested_model: str, available_ids: Sequence[str]) -
     if "bielik" in req_low:
         bielik_matches = [mid for mid in ids if "bielik" in mid.lower()]
         if bielik_matches:
-            for mid in bielik_matches:
-                if "v3.1" in mid.lower():
-                    return mid
-            return bielik_matches[0]
+            # Prefer the newest release tag: a hard v3.1 pin kept swapping the
+            # router away from whatever GGUF the operator actually deployed.
+            return max(bielik_matches, key=_bielik_version_key)
     return requested_model
 
 
