@@ -20,7 +20,7 @@
             class="min-h-[44px] lg:min-h-[36px] px-2.5 sm:px-3 py-1 rounded-md text-xs font-medium transition flex items-center space-x-1"
             :class="viewMode === 'cards' ? 'bg-botex-800 text-white shadow' : 'text-slate-400 hover:text-slate-200'"
             :aria-pressed="viewMode === 'cards'"
-            @click="viewMode = 'cards'"
+            @click="switchToCards"
           >
             <LayoutGridIcon class="w-3.5 h-3.5" aria-hidden="true" />
             <span>{{ locale === 'pl' ? 'Karty' : 'Cards' }}</span>
@@ -155,7 +155,7 @@
       :kind-counts="kindCounts"
       v-model:tag="filterTag"
       v-model:hide-receipts="hideReceipts"
-      @search="refreshCurrentView"
+      @search="onSearchEnter"
     />
 
     <!-- GRAPH VIEW MODE -->
@@ -186,6 +186,7 @@
         :nodes="filteredGraphNodes"
         :edges="filteredGraphEdges"
         :health="graphHealth"
+        :dataset-key="activeScope"
         @select-node="handleSelectGraphNode"
       />
     </div>
@@ -568,7 +569,13 @@ onMounted(() => {
 })
 
 
-watch([activeScope, filterProject, filterKind, filterTag, hideReceipts], () => {
+// Scope change swaps the server dataset for both modes. In cards mode
+// project/kind/tag are server-side query params (store sends them), while in
+// graph mode the same filters are applied client-side and must not re-fetch
+// (a refetch would unmount the component and reset camera/cluster state).
+// Returning to cards mode reconciles through the store's cardsStale check,
+// which also covers search text typed live (without Enter) in graph mode.
+watch(activeScope, () => {
   memoryStore.fetchProjects()
   if (viewMode.value === 'graph') {
     memoryStore.fetchGraph()
@@ -577,9 +584,30 @@ watch([activeScope, filterProject, filterKind, filterTag, hideReceipts], () => {
   }
 })
 
+watch([filterProject, filterKind, filterTag], () => {
+  if (viewMode.value !== 'graph') {
+    memoryStore.fetchMemory()
+  }
+})
+
 function switchToGraph() {
   viewMode.value = 'graph'
   memoryStore.fetchGraph()
+}
+
+// Enter in the filter search box: cards mode filters server-side, graph mode
+// client-side (refetch would reset the graph camera for no data change).
+function onSearchEnter() {
+  if (viewMode.value === 'graph') return
+  memoryStore.fetchMemory()
+}
+
+function switchToCards() {
+  viewMode.value = 'cards'
+  // Filters or search text may have changed while the graph was showing.
+  if (memoryStore.cardsStale) {
+    memoryStore.fetchMemory()
+  }
 }
 
 function retryGraph() {
