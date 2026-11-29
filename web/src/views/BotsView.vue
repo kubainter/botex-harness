@@ -11,14 +11,20 @@
           {{ tr('Teammate roster and their domain briefs.', 'Lista teammate\'ów i ich krótkich opisów roli.') }}
         </p>
       </div>
-      <button
-        type="button"
-        class="min-h-[44px] lg:min-h-[32px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-200 transition flex items-center space-x-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
-        @click="swarm.fetchBots()"
-      >
-        <RefreshCwIcon class="w-3.5 h-3.5" :class="{ 'animate-spin': swarm.loadingBots }" aria-hidden="true" />
-        <span>{{ tr('Refresh', 'Odśwież') }}</span>
-      </button>
+      <div class="flex items-center gap-2">
+        <Button variant="primary" size="sm" @click="openCreate()">
+          <PlusIcon class="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+          {{ tr('Add teammate', 'Dodaj teammate\'a') }}
+        </Button>
+        <button
+          type="button"
+          class="min-h-[44px] lg:min-h-[32px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-200 transition flex items-center space-x-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+          @click="swarm.fetchBots()"
+        >
+          <RefreshCwIcon class="w-3.5 h-3.5" :class="{ 'animate-spin': swarm.loadingBots }" aria-hidden="true" />
+          <span>{{ tr('Refresh', 'Odśwież') }}</span>
+        </button>
+      </div>
     </div>
 
     <!-- Global error -->
@@ -391,6 +397,88 @@
         </template>
       </section>
     </div>
+
+    <!-- Register teammate modal -->
+    <Modal
+      :is-open="showCreate"
+      :title="tr('Register teammate', 'Rejestracja teammate\'a')"
+      :subtitle="tr('Identity in the swarm roster — re-registering a slug updates it.', 'Tożsamość w składzie roju — ponowna rejestracja slugu aktualizuje dane.')"
+      max-width="md"
+      @close="closeCreate()"
+    >
+      <form class="space-y-3.5" @submit.prevent="submitCreate()">
+        <Input
+          v-model="form.slug"
+          label="Slug"
+          :hint="tr('Letters, digits, _ and -', 'Litery, cyfry, _ i -')"
+          :error="errors.slug"
+          placeholder="worker-alpha"
+        />
+        <Input
+          v-model="form.namespace"
+          :label="tr('Namespace', 'Przestrzeń nazw')"
+          :error="errors.namespace"
+          placeholder="swarm"
+        />
+        <Input
+          v-model="form.roleDesc"
+          :label="tr('Role description', 'Opis roli')"
+          :error="errors.roleDesc"
+          :placeholder="tr('What this teammate does', 'Czym ten teammate się zajmuje')"
+        />
+        <Input
+          v-model="form.instructionsPath"
+          :label="tr('Instructions path', 'Ścieżka instrukcji')"
+          :hint="tr('Optional', 'Opcjonalna')"
+          :error="errors.instructionsPath"
+          placeholder="docs/briefs/worker.md"
+        />
+        <div>
+          <span class="block text-xs font-medium text-slate-300 mb-1.5">{{ tr('Status', 'Status') }}</span>
+          <div
+            class="flex items-center bg-botex-950 p-0.5 rounded-lg border border-botex-800 space-x-1"
+            role="group"
+            :aria-label="tr('Status', 'Status')"
+          >
+            <button
+              v-for="opt in statusOptions"
+              :key="opt.value"
+              type="button"
+              :aria-pressed="form.status === opt.value"
+              class="flex-1 min-h-[44px] lg:min-h-[36px] px-1.5 py-1.5 rounded text-xs font-medium transition"
+              :class="form.status === opt.value
+                ? 'bg-botex-800 text-cyan-200 border border-cyan-500/30'
+                : 'text-slate-300 hover:text-white'"
+              @click="form.status = opt.value"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+        </div>
+        <Input
+          v-model="form.briefBudget"
+          type="number"
+          :label="tr('Brief budget', 'Budżet briefu')"
+          :hint="tr('32–2000 tokens', '32–2000 tokenów')"
+          :error="errors.briefBudget"
+          placeholder="250"
+        />
+        <div
+          v-if="formError"
+          role="alert"
+          class="p-2.5 rounded-lg bg-rose-950/50 border border-rose-700/60 text-[11px] text-rose-200 font-mono break-words"
+        >
+          {{ formError }}
+        </div>
+      </form>
+      <template #footer>
+        <Button variant="ghost" size="sm" @click="closeCreate()">{{ tr('Cancel', 'Anuluj') }}</Button>
+        <Button variant="primary" size="sm" :loading="creating" @click="submitCreate()">
+          <PlusIcon class="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
+          {{ creating ? tr('Registering…', 'Rejestrowanie…') : tr('Register', 'Zarejestruj') }}
+        </Button>
+      </template>
+    </Modal>
   </div>
 </template>
 
@@ -401,7 +489,9 @@ import { useSwarmStore } from '../stores/swarm'
 import { useI18n } from '../i18n'
 import Badge from '../components/common/Badge.vue'
 import Button from '../components/common/Button.vue'
+import Input from '../components/common/Input.vue'
 import MarkdownViewer from '../components/common/MarkdownViewer.vue'
+import Modal from '../components/common/Modal.vue'
 import {
   AlertTriangle as AlertTriangleIcon,
   Bot as BotIcon,
@@ -412,6 +502,7 @@ import {
   Pencil as PencilIcon,
   Pin as PinIcon,
   Play as PlayIcon,
+  Plus as PlusIcon,
   RefreshCw as RefreshCwIcon,
   Save as SaveIcon,
   Search as SearchIcon,
@@ -556,6 +647,114 @@ async function togglePause(): Promise<void> {
   toggleError.value = null
   const res = await swarm.toggleBotPause(bot)
   if (!res.ok && res.message) toggleError.value = res.message
+}
+
+// --- Register teammate modal -------------------------------------------------
+const showCreate = ref(false)
+const creating = ref(false)
+const formError = ref<string | null>(null)
+const errors = ref<{ slug?: string; namespace?: string; roleDesc?: string; instructionsPath?: string; briefBudget?: string }>({})
+const form = ref({
+  slug: '',
+  namespace: '',
+  roleDesc: '',
+  instructionsPath: '',
+  status: 'active' as 'active' | 'paused' | 'dormant' | 'disabled',
+  briefBudget: ''
+})
+
+// Same charset the server's sanitize_identifier enforces on slugs.
+const SLUG_RE = /^[A-Za-z0-9_-]{1,128}$/
+
+const statusOptions = computed(() => [
+  { value: 'active' as const, label: tr('Active', 'Aktywny') },
+  { value: 'paused' as const, label: tr('Paused', 'Wstrzymany') },
+  { value: 'dormant' as const, label: tr('Dormant', 'Uśpiony') },
+  { value: 'disabled' as const, label: tr('Disabled', 'Wyłączony') }
+])
+
+function openCreate(): void {
+  form.value = { slug: '', namespace: '', roleDesc: '', instructionsPath: '', status: 'active', briefBudget: '' }
+  errors.value = {}
+  formError.value = null
+  showCreate.value = true
+}
+
+function closeCreate(): void {
+  showCreate.value = false
+  formError.value = null
+}
+
+function registerErrorText(raw: string): string {
+  if (raw.includes('INVALID_SLUG') || raw.includes('Invalid bot slug format')) {
+    return tr('Invalid slug format — use letters, digits, _ and -.', 'Nieprawidłowy format slugu — użyj liter, cyfr, _ i -.')
+  }
+  if (raw.includes('INVALID_NAMESPACE')) {
+    return tr('Namespace cannot be empty.', 'Przestrzeń nazw nie może być pusta.')
+  }
+  if (raw.includes('INVALID_STATUS')) {
+    return tr('Unknown status.', 'Nieznany status.')
+  }
+  if (raw.includes('INJECTION_DETECTED')) {
+    return tr('Value rejected by the server.', 'Wartość odrzucona przez serwer.')
+  }
+  return raw
+}
+
+async function submitCreate(): Promise<void> {
+  if (creating.value) return
+  errors.value = {}
+  formError.value = null
+  const slug = form.value.slug.trim()
+  const namespace = form.value.namespace.trim()
+  const roleDesc = form.value.roleDesc.trim()
+  const instructionsPath = form.value.instructionsPath.trim()
+  if (!SLUG_RE.test(slug)) {
+    errors.value.slug = tr('Required: 1–128 characters: letters, digits, _ and -.', 'Wymagane: 1–128 znaków: litery, cyfry, _ i -.')
+    return
+  }
+  if (!namespace || namespace.length > 128) {
+    errors.value.namespace = tr('Required, up to 128 characters.', 'Wymagana, do 128 znaków.')
+    return
+  }
+  if (roleDesc.length > 500) {
+    errors.value.roleDesc = tr('Up to 500 characters.', 'Do 500 znaków.')
+    return
+  }
+  if (instructionsPath.length > 512) {
+    errors.value.instructionsPath = tr('Up to 512 characters.', 'Do 512 znaków.')
+    return
+  }
+  let budget: number | undefined
+  if (form.value.briefBudget.trim()) {
+    const n = Number(form.value.briefBudget.trim())
+    if (!Number.isInteger(n) || n < 32 || n > 2000) {
+      errors.value.briefBudget = tr('Whole number between 32 and 2000.', 'Liczba całkowita od 32 do 2000.')
+      return
+    }
+    budget = n
+  }
+  creating.value = true
+  try {
+    const res = await swarm.registerBot({
+      slug,
+      namespace,
+      role_desc: roleDesc,
+      instructions_path: instructionsPath,
+      status: form.value.status,
+      ...(budget !== undefined ? { brief_budget_tokens: budget } : {})
+    })
+    if (!res.ok) {
+      formError.value = res.message
+        ? registerErrorText(res.message)
+        : tr('Could not register the teammate.', 'Nie udało się zarejestrować teammate\'a.')
+      return
+    }
+    closeCreate()
+    await swarm.selectBot(slug)
+  } finally {
+    creating.value = false
+  }
 }
 
 // --- Time formatting --------------------------------------------------------

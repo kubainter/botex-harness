@@ -6,6 +6,7 @@ import type { ConnectionStatus } from '../api/ws'
 import type {
   BotInfo,
   BotBrief,
+  BotCreateRequest,
   BotLease,
   ConnectedDeviceInfo,
   HostWorkspace,
@@ -88,6 +89,7 @@ export const useSwarmStore = defineStore('swarm', () => {
 
   const error = ref<string | null>(null)
   const briefError = ref<string | null>(null)
+  const botError = ref<string | null>(null)
 
   const selectedBot = computed<BotInfo | null>(
     () => bots.value.find((b) => b.slug === selectedBotSlug.value) ?? null
@@ -232,6 +234,19 @@ export const useSwarmStore = defineStore('swarm', () => {
       return { ok: false, message: errorMessage(e) }
     } finally {
       togglingBotSlug.value = null
+    }
+  }
+
+  async function registerBot(body: BotCreateRequest): Promise<ActionResult> {
+    botError.value = null
+    try {
+      const res = await api.registerBot(body)
+      const { ok: _ok, ...row } = res
+      upsertBotRow(row)
+      return { ok: true }
+    } catch (e) {
+      botError.value = errorMessage(e)
+      return { ok: false, message: botError.value }
     }
   }
 
@@ -812,6 +827,7 @@ export const useSwarmStore = defineStore('swarm', () => {
     refreshingBrief,
     togglingBotSlug,
     briefError,
+    botError,
     // hosts
     devices,
     workspacesByHost,
@@ -854,6 +870,7 @@ export const useSwarmStore = defineStore('swarm', () => {
     saveBrief,
     refreshBrief,
     toggleBotPause,
+    registerBot,
     // edge access tokens
     edgeTokens,
     loadingTokens,
