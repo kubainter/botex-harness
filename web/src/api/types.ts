@@ -860,6 +860,7 @@ export interface WorkOrderInfo {
   last_event_seq?: number | null
   created_at: string
   updated_at: string
+  budget?: { usd: number; acu: number; quota_units: number; turns: number } | null
   [key: string]: unknown
 }
 

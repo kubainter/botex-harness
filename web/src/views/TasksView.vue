@@ -320,6 +320,9 @@
               <span v-if="order.last_event_kind" class="truncate">
                 {{ t('orders.lastEvent') }}: <span class="text-slate-200">{{ order.last_event_kind }}</span>
               </span>
+              <span v-if="formatOrderBudget(order)" class="truncate">
+                {{ t('orders.cost') }}: <span class="text-emerald-300">{{ formatOrderBudget(order) }}</span>
+              </span>
             </div>
             <p v-if="order.status_reason" class="text-xs text-amber-300/90 font-mono truncate">
               {{ t('orders.reason') }}: {{ order.status_reason }}
@@ -784,6 +787,18 @@ const activeTab = ref<'tasks' | 'orders'>('tasks')
 
 const ORDER_TERMINAL_STATUSES = new Set(['DONE', 'FAILED', 'CANCELLED'])
 const OPAQUE_WS_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+
+// CostLedger units are strictly separated — display each present unit, never a sum.
+function formatOrderBudget(order: WorkOrderInfo): string {
+  const b = order.budget
+  if (!b) return ''
+  const parts: string[] = []
+  if (b.usd > 0) parts.push(`$${b.usd.toFixed(4)}`)
+  if (b.acu > 0) parts.push(`${b.acu} ACU`)
+  if (b.quota_units > 0) parts.push(`${b.quota_units} quota`)
+  if (b.turns > 0) parts.push(`${b.turns} ${t('orders.turns')}`)
+  return parts.join(' · ')
+}
 
 function isTerminalOrder(order: WorkOrderInfo): boolean {
   return ORDER_TERMINAL_STATUSES.has(order.status)
