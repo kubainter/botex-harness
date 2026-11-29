@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 80 Python modules (`server.py` + `botex/`), 111 test files (`tests/`).
+- **Codebase footprint:** 80 Python modules (`server.py` + `botex/`), 112 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -31,7 +31,7 @@ targeted + integration tests.
 | `botex.providers` | `botex/providers/__init__.py` | 9 | 18 |
 | `botex.providers.denylist` | `botex/providers/denylist.py` | 8 | 6 |
 | `botex.skills.skills` | `botex/skills/skills.py` | 8 | 2 |
-| `botex.memory` | `botex/memory/__init__.py` | 7 | 23 |
+| `botex.memory` | `botex/memory/__init__.py` | 7 | 24 |
 | `botex.providers.analytics` | `botex/providers/analytics.py` | 7 | 6 |
 | `botex.providers.providers` | `botex/providers/providers.py` | 6 | 12 |
 | `botex.tools.file_tools` | `botex/tools/file_tools.py` | 6 | 2 |
@@ -101,7 +101,7 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/memory/__init__.py` | — | `test_botex.py`, `test_challenger_m7_concurrency.py`, `test_context_guard.py`, `test_curator.py`, +19 more |
+| `botex/memory/__init__.py` | — | `test_botex.py`, `test_challenger_m7_concurrency.py`, `test_context_guard.py`, `test_curator.py`, +20 more |
 | `botex/memory/curator.py` | — | `test_curator.py` |
 | `botex/memory/embeddings.py` | `EmbeddingEngine`, `is_fastembed_available`, `get_engine`, `embed_text`, `embed_texts` | `test_embeddings.py` |
 | `botex/memory/memory.py` | `get_swarm_memory_dir`, `get_recall_config`, `extract_wikilinks`, `extract_implicit_links`, `reciprocal_rank_fusion`, `get_global_memory_dir`, `+18 more` | `test_challenger_m7_empirical.py`, `test_curator_f7.py`, `test_e2e_contracts.py`, `test_idle_layers_l1.py`, +2 more |
@@ -148,12 +148,12 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/server/__init__.py` | — | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_containment_recall_gate.py`, +10 more |
+| `botex/server/__init__.py` | — | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_containment_recall_gate.py`, +11 more |
 | `botex/server/chat.py` | `ChatMessage`, `ChatSession`, `ChatManager`, `execute_chat_tool`, `stream_chat_turn`, `chat_turn` | `test_chat.py`, `test_chat_error_observability.py`, `test_server_f4_provenance.py`, `test_stage_4_8.py` |
 | `botex/server/config.py` | `WorkspaceOutOfBounds`, `is_cross_host_windows_path`, `get_mcp_client_origin`, `load_config`, `set_local_config`, `normalize_provider_name`, `+25 more` | `test_botex.py`, `test_brief_curator.py`, `test_challenger_m4_3.py`, `test_challenger_m5_empiric.py`, +22 more |
 | `botex/server/i18n.py` | `detect_language`, `init_language`, `set_language`, `get_language`, `t` | — |
 | `botex/server/plugins.py` | `PluginError`, `PluginValidationError`, `PluginExecutionError`, `PluginExecutionTimeout`, `PluginPermissionError`, `BoteXPluginDefinition`, `+5 more` | `test_approval.py`, `test_plugins_creator.py` |
-| `botex/server/server_cloud.py` | `TaskCreateRequest`, `ApprovalDecisionRequest`, `MemorySaveRequest`, `ChatRequest`, `SaveChatToMemoryRequest`, `SkillInstallRequest`, `+92 more` | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_challenger_m7_empirical.py`, +19 more |
+| `botex/server/server_cloud.py` | `TaskCreateRequest`, `ApprovalDecisionRequest`, `MemorySaveRequest`, `ChatRequest`, `SaveChatToMemoryRequest`, `SkillInstallRequest`, `+92 more` | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_challenger_m7_empirical.py`, +20 more |
 | `botex/server/task_store.py` | `save_task_persistent`, `load_task_persistent`, `load_tasks_persistent` | `test_server_cloud.py`, `test_server_f4_provenance.py`, `test_task_store.py` |
 | `botex/server/ui.py` | `colors_enabled`, `paint`, `title`, `accent`, `ok`, `warn`, `+3 more` | `test_botex.py` |
 
@@ -182,5 +182,5 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/__init__.py` | — | `test_botex.py`, `test_brief_curator.py`, `test_challenger_m7_concurrency.py`, `test_curator_and_migration_f4.py`, +25 more |
+| `botex/__init__.py` | — | `test_botex.py`, `test_brief_curator.py`, `test_challenger_m7_concurrency.py`, `test_curator_and_migration_f4.py`, +26 more |
 | `server.py` | `SubagentAttemptResult`, `SubagentTaskResult`, `mask_secrets_recursive`, `mask_stream_chunk`, `start_task`, `get_task_status`, `+29 more` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +31 more |

@@ -374,6 +374,8 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     saveToVault: 'Save to Vault',
     'memory.delete_note': 'Delete Note',
     'memory.delete_note_confirm': 'This note will be permanently deleted.',
+    'memory.graph.error': 'Memory graph is unavailable right now. Try switching the vault scope or refreshing.',
+    'memory.graph.partial': 'Some memory vaults could not be read, so this graph may be incomplete.',
 
     // Wallet View
     'wallet.title': 'Budget & Model Catalog',
@@ -782,6 +784,8 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     saveToVault: 'Zapisz notatkę',
     'memory.delete_note': 'Usuń notatkę',
     'memory.delete_note_confirm': 'Ta notatka zostanie trwale usunięta.',
+    'memory.graph.error': 'Graf pamięci jest obecnie niedostępny. Przełącz zakres skarbca lub odśwież widok.',
+    'memory.graph.partial': 'Część skarbców pamięci nie mogła zostać odczytana, więc ten graf może być niekompletny.',
 
     // Wallet View
     'wallet.title': 'Budżet i katalog modeli',

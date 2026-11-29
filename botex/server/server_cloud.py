@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -4664,52 +4665,119 @@ async def sweep_expired_host_leases(
     return failovers
 
 
+# SQLite error families that mean "this vault index cannot be read right now"
+# (missing, locked, unreadable or damaged file). Anything else — schema drift,
+# SQL mistakes — is a bug and must stay loud. Matched by family because sqlite3
+# reports extended codes (e.g. SQLITE_CANTOPEN_ISDIR).
+_UNREADABLE_INDEX_SQLITE_ERRORS = (
+    "SQLITE_CANTOPEN",
+    "SQLITE_BUSY",
+    "SQLITE_LOCKED",
+    "SQLITE_IOERR",
+    "SQLITE_CORRUPT",
+    "SQLITE_NOTADB",
+    "SQLITE_PERM",
+    "SQLITE_READONLY",
+)
+
+
+def _is_unreadable_index_error(exc: BaseException) -> bool:
+    if isinstance(exc, OSError):
+        return True
+    if not isinstance(exc, sqlite3.DatabaseError):
+        return False
+    name = getattr(exc, "sqlite_errorname", "") or ""
+    return any(name == fam or name.startswith(fam + "_") for fam in _UNREADABLE_INDEX_SQLITE_ERRORS)
+
+
+def _read_vault_graph(
+    mem_dir: Path, sc: str
+) -> tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
+    """Read one vault's nodes and edges. Raises without side effects, so a vault
+    that fails midway is never partially included in the graph."""
+    conn = _get_index_db(mem_dir)
+    try:
+        m_rows = conn.execute(
+            "SELECT id, title, kind, tags, status, compiled_truth, timestamp, project FROM memories_meta;"
+        ).fetchall()
+        nodes: Dict[str, Dict[str, Any]] = {}
+        for r in m_rows:
+            mid = r["id"]
+            raw_tags = r["tags"].split() if r["tags"] else []
+            nodes[mid] = {
+                "id": mid,
+                "title": r["title"] or mid,
+                "kind": r["kind"] or "context",
+                "tags": raw_tags,
+                "status": r["status"] or "active",
+                "compiled_truth": bool(r["compiled_truth"]),
+                "timestamp": r["timestamp"] or "",
+                "project": r["project"] or "",
+                "scope": sc,
+                "in_degree": 0,
+                "out_degree": 0,
+            }
+
+        e_rows = conn.execute("SELECT source_id, target_id, kind FROM memories_edges;").fetchall()
+        edges: List[Dict[str, Any]] = [
+            {
+                "source": er["source_id"],
+                "target": er["target_id"],
+                "kind": er["kind"] or "wikilink",
+            }
+            for er in e_rows
+        ]
+    finally:
+        conn.close()
+    return nodes, edges
+
+
+def _degraded_graph_health(
+    nodes: List[Dict[str, Any]], edges: List[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """Health payload in the published shape for a graph that could not be fully
+    read: bare counts only, since link/orphan diagnostics over a partial graph
+    would be misleading."""
+    return {
+        "total_nodes": len(nodes),
+        "total_edges": len(edges),
+        "broken_count": 0,
+        "orphan_count": 0,
+        "cycle_count": 0,
+        "is_healthy": False,
+    }
+
+
 def _fetch_memory_graph_sync(ws: Path, scope: str) -> Dict[str, Any]:
     health = find_graph_health(workspace_dir=ws, scope=scope)
 
     search_dirs = _resolve_scope_dirs(ws, scope)
     nodes_map: Dict[str, Dict[str, Any]] = {}
     edges_list: List[Dict[str, Any]] = []
+    skipped_dirs: List[str] = []
 
     for mem_dir, sc in search_dirs:
         if not mem_dir.exists() or not mem_dir.is_dir():
             continue
-        conn = _get_index_db(mem_dir)
         try:
-            m_rows = conn.execute(
-                "SELECT id, title, kind, tags, status, compiled_truth, timestamp, project FROM memories_meta;"
-            ).fetchall()
-            for r in m_rows:
-                mid = r["id"]
-                if mid not in nodes_map:
-                    raw_tags = r["tags"].split() if r["tags"] else []
-                    nodes_map[mid] = {
-                        "id": mid,
-                        "title": r["title"] or mid,
-                        "kind": r["kind"] or "context",
-                        "tags": raw_tags,
-                        "status": r["status"] or "active",
-                        "compiled_truth": bool(r["compiled_truth"]),
-                        "timestamp": r["timestamp"] or "",
-                        "project": r["project"] or "",
-                        "scope": sc,
-                        "in_degree": 0,
-                        "out_degree": 0,
-                    }
-
-            e_rows = conn.execute(
-                "SELECT source_id, target_id, kind FROM memories_edges;"
-            ).fetchall()
-            for er in e_rows:
-                edges_list.append(
-                    {
-                        "source": er["source_id"],
-                        "target": er["target_id"],
-                        "kind": er["kind"] or "wikilink",
-                    }
-                )
-        finally:
-            conn.close()
+            dir_nodes, dir_edges = _read_vault_graph(mem_dir, sc)
+        except (sqlite3.DatabaseError, OSError) as exc:
+            if not _is_unreadable_index_error(exc):
+                raise
+            # An existing-but-unreadable index degrades to a skipped scope dir,
+            # never a whole-response 500. Scope-qualified because local and
+            # global vaults are both usually named "memory"; never a path.
+            skipped_dirs.append(f"{sc}:{mem_dir.name}")
+            logger.warning(
+                "Memory graph: skipping unreadable vault index (scope=%s, name=%s, error=%s)",
+                sc,
+                mem_dir.name,
+                getattr(exc, "sqlite_errorname", None) or type(exc).__name__,
+            )
+            continue
+        for mid, node in dir_nodes.items():
+            nodes_map.setdefault(mid, node)
+        edges_list.extend(dir_edges)
 
     for e in edges_list:
         s, t = e["source"], e["target"]
@@ -4718,12 +4786,21 @@ def _fetch_memory_graph_sync(ws: Path, scope: str) -> Dict[str, Any]:
         if t in nodes_map:
             nodes_map[t]["in_degree"] += 1
 
-    return {
+    nodes = list(nodes_map.values())
+    # The health audit reports its own failure as {"ok": False, "error": "..."}:
+    # that breaks the published health shape and carries raw exception text.
+    if not isinstance(health, dict) or "total_nodes" not in health:
+        health = _degraded_graph_health(nodes, edges_list)
+
+    payload: Dict[str, Any] = {
         "ok": True,
-        "nodes": list(nodes_map.values()),
+        "nodes": nodes,
         "edges": edges_list,
         "health": health,
     }
+    if skipped_dirs:
+        payload["skipped_dirs"] = skipped_dirs
+    return payload
 
 
 @app.get("/api/memory/graph")
