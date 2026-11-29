@@ -4665,51 +4665,61 @@ async def sweep_expired_host_leases(
 
 
 def _fetch_memory_graph_sync(ws: Path, scope: str) -> Dict[str, Any]:
+    import sqlite3
+
     health = find_graph_health(workspace_dir=ws, scope=scope)
 
     search_dirs = _resolve_scope_dirs(ws, scope)
     nodes_map: Dict[str, Dict[str, Any]] = {}
     edges_list: List[Dict[str, Any]] = []
+    skipped_dirs: List[str] = []
 
     for mem_dir, sc in search_dirs:
         if not mem_dir.exists() or not mem_dir.is_dir():
             continue
-        conn = _get_index_db(mem_dir)
         try:
-            m_rows = conn.execute(
-                "SELECT id, title, kind, tags, status, compiled_truth, timestamp, project FROM memories_meta;"
-            ).fetchall()
-            for r in m_rows:
-                mid = r["id"]
-                if mid not in nodes_map:
-                    raw_tags = r["tags"].split() if r["tags"] else []
-                    nodes_map[mid] = {
-                        "id": mid,
-                        "title": r["title"] or mid,
-                        "kind": r["kind"] or "context",
-                        "tags": raw_tags,
-                        "status": r["status"] or "active",
-                        "compiled_truth": bool(r["compiled_truth"]),
-                        "timestamp": r["timestamp"] or "",
-                        "project": r["project"] or "",
-                        "scope": sc,
-                        "in_degree": 0,
-                        "out_degree": 0,
-                    }
+            conn = _get_index_db(mem_dir)
+            try:
+                m_rows = conn.execute(
+                    "SELECT id, title, kind, tags, status, compiled_truth, timestamp, project FROM memories_meta;"
+                ).fetchall()
+                for r in m_rows:
+                    mid = r["id"]
+                    if mid not in nodes_map:
+                        raw_tags = r["tags"].split() if r["tags"] else []
+                        nodes_map[mid] = {
+                            "id": mid,
+                            "title": r["title"] or mid,
+                            "kind": r["kind"] or "context",
+                            "tags": raw_tags,
+                            "status": r["status"] or "active",
+                            "compiled_truth": bool(r["compiled_truth"]),
+                            "timestamp": r["timestamp"] or "",
+                            "project": r["project"] or "",
+                            "scope": sc,
+                            "in_degree": 0,
+                            "out_degree": 0,
+                        }
 
-            e_rows = conn.execute(
-                "SELECT source_id, target_id, kind FROM memories_edges;"
-            ).fetchall()
-            for er in e_rows:
-                edges_list.append(
-                    {
-                        "source": er["source_id"],
-                        "target": er["target_id"],
-                        "kind": er["kind"] or "wikilink",
-                    }
-                )
-        finally:
-            conn.close()
+                e_rows = conn.execute(
+                    "SELECT source_id, target_id, kind FROM memories_edges;"
+                ).fetchall()
+                for er in e_rows:
+                    edges_list.append(
+                        {
+                            "source": er["source_id"],
+                            "target": er["target_id"],
+                            "kind": er["kind"] or "wikilink",
+                        }
+                    )
+            finally:
+                conn.close()
+        except (sqlite3.OperationalError, OSError):
+            # Existing-but-unopenable index (permissions, path conflicts, locks)
+            # degrades to a skipped scope dir, never a whole-response 500.
+            # Basename only: absolute server paths must not reach API consumers.
+            skipped_dirs.append(mem_dir.name)
+            continue
 
     for e in edges_list:
         s, t = e["source"], e["target"]
@@ -4718,12 +4728,15 @@ def _fetch_memory_graph_sync(ws: Path, scope: str) -> Dict[str, Any]:
         if t in nodes_map:
             nodes_map[t]["in_degree"] += 1
 
-    return {
+    payload: Dict[str, Any] = {
         "ok": True,
         "nodes": list(nodes_map.values()),
         "edges": edges_list,
         "health": health,
     }
+    if skipped_dirs:
+        payload["skipped_dirs"] = skipped_dirs
+    return payload
 
 
 @app.get("/api/memory/graph")

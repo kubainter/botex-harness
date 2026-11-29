@@ -160,6 +160,14 @@
 
     <!-- GRAPH VIEW MODE -->
     <div v-if="viewMode === 'graph'" class="space-y-4">
+      <div
+        v-if="memoryStore.graphError"
+        role="alert"
+        class="p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-3"
+      >
+        <span class="truncate">{{ t('memory.graph.error') }}</span>
+        <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="retryGraph">{{ t('refresh') }}</button>
+      </div>
       <div v-if="memoryStore.isGraphLoading" role="status" class="w-full h-[clamp(320px,65dvh,600px)] flex items-center justify-center rounded-xl border border-botex-800 bg-botex-900/40">
         <div class="flex flex-col items-center space-y-3 text-slate-400 text-xs">
           <RefreshCwIcon class="w-6 h-6 animate-spin text-cyan-400" aria-hidden="true" />
@@ -545,6 +553,11 @@ onMounted(() => {
   memoryStore.fetchProjects()
   memoryStore.fetchMemory()
   memoryStore.fetchCuratorStatus()
+  if (viewMode.value === 'graph') {
+    // viewMode persists in the store, so a re-entered view can mount directly
+    // into graph mode with stale data/error — refetch to invalidate.
+    memoryStore.fetchGraph()
+  }
 })
 
 
@@ -559,6 +572,11 @@ watch([activeScope, filterProject, filterKind, filterTag, hideReceipts], () => {
 
 function switchToGraph() {
   viewMode.value = 'graph'
+  memoryStore.fetchGraph()
+}
+
+// Retry button of the graph error banner — explicit graph-only refetch.
+function retryGraph() {
   memoryStore.fetchGraph()
 }
 

@@ -338,6 +338,7 @@ export interface MemoryGraphResponse {
   nodes: GraphNode[]
   edges: GraphEdge[]
   health: GraphHealth
+  skipped_dirs?: string[]
 }
 
 export interface BacklinkItem {
