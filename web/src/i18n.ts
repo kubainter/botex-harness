@@ -105,6 +105,12 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'common.confirm.confirm': 'Confirm',
     'common.confirm.cancel': 'Cancel',
 
+    // Screen-reader announcements (polite live region)
+    'announce.task_finished': 'Task finished',
+    'announce.task_failed': 'Task failed',
+    'announce.task_cancelled': 'Task cancelled',
+    'announce.approval_pending': 'New approval pending',
+
     // Edge Hosts
     'hosts.title': 'Edge Hosts',
     'hosts.subtitle': 'Connected devices, enrolled workspaces, live harness inventory, and active leases.',
@@ -504,6 +510,12 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'common.confirm.title': 'Czy na pewno?',
     'common.confirm.confirm': 'Potwierdź',
     'common.confirm.cancel': 'Anuluj',
+
+    // Komunikaty dla czytników ekranu (uprzejmy region live)
+    'announce.task_finished': 'Zadanie zakończone',
+    'announce.task_failed': 'Zadanie nieudane',
+    'announce.task_cancelled': 'Zadanie anulowane',
+    'announce.approval_pending': 'Nowe zadanie do zatwierdzenia',
 
     // Hosty Edge
     'hosts.title': 'Hosty Edge',

@@ -3,6 +3,8 @@ import { ref, computed } from 'vue'
 import { api } from '../api/client'
 import { wsManager } from '../api/ws'
 import type { PendingAction, ApprovalDecisionRequest } from '../api/types'
+import { useAnnouncer } from '../composables/useAnnouncer'
+import { useI18n } from '../i18n'
 
 export const useApprovalsStore = defineStore('approvals', () => {
   const pendingActions = ref<PendingAction[]>([])
@@ -10,6 +12,9 @@ export const useApprovalsStore = defineStore('approvals', () => {
   const isLoading = ref<boolean>(false)
   const isSubmitting = ref<boolean>(false)
   const errorMessage = ref<string | null>(null)
+
+  const { announce } = useAnnouncer()
+  const { t } = useI18n()
 
   const count = computed(() => pendingActions.value.length)
 
@@ -28,6 +33,7 @@ export const useApprovalsStore = defineStore('approvals', () => {
       pendingActions.value[idx] = action
     } else {
       pendingActions.value.unshift(action)
+      announce(t('announce.approval_pending'))
     }
 
     // Auto-open modal if none is currently focused
