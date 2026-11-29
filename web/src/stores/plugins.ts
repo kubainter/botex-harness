@@ -52,7 +52,7 @@ export const usePluginsStore = defineStore('plugins', () => {
         await fetchPlugins(workspaceDir)
         return true
       }
-      errorMessage.value = `Failed to resolve plugin '${name}': ${res.status || 'request rejected'}.`
+      errorMessage.value = `Failed to resolve plugin '${name}'.`
       return false
     } catch (err: any) {
       errorMessage.value = err?.message || `Failed to resolve plugin '${name}'.`
