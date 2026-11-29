@@ -304,6 +304,10 @@ const props = defineProps<{
   nodes: GraphNode[]
   edges: GraphEdge[]
   health: GraphHealth | null
+  /** Identity of the server dataset (e.g. vault scope). A change here means a
+   * genuinely new graph: re-seed positions and reset camera/selection, even
+   * when node ids happen to overlap (scopes are supersets of each other). */
+  datasetKey?: string
 }>()
 
 const emit = defineEmits<{
@@ -464,6 +468,16 @@ function getNodeColor(kind: string): string {
 // Active Galaxy Filter State
 const activeClusterId = ref<string | null>(null)
 const showHealthPopover = ref(false)
+// Dataset identity of the last simulation build (see initSimulation). The
+// sentinel guarantees the first build is always treated as a new dataset,
+// even when the parent passes no datasetKey at all.
+const NO_DATASET = Symbol('no-dataset')
+let lastDatasetKey: string | undefined | typeof NO_DATASET = NO_DATASET
+// True while the current dataset has not yet been framed on a non-empty build.
+let needsFraming = false
+// Last settled position per node id for the current dataset. Outlives simNodes,
+// so a filter that matches nothing does not lose the layout.
+let positionCache = new Map<string, { x: number; y: number }>()
 
 // Quick Node Search — title/id match set drives canvas dim + priority labels;
 // Enter / dropdown pick routes through focusNodeById for the center + pulse
@@ -756,8 +770,22 @@ function initStarfield(width: number, height: number) {
 function initSimulation() {
   if (!containerRef.value) return
 
+  // A datasetKey change is a new server dataset even when node ids overlap
+  // (scopes are supersets of each other): re-seed positions and reset camera.
+  // Everything else is client-side filtering on the same dataset — positions
+  // come from positionCache, which survives zero-match rebuilds, so narrowing
+  // a filter to nothing and widening it again restores the previous view.
+  const datasetChanged = props.datasetKey !== lastDatasetKey
+  lastDatasetKey = props.datasetKey
+  if (datasetChanged) {
+    positionCache = new Map()
+  } else {
+    // Dragged nodes only ever live in simNodes — carry their position over.
+    for (const n of simNodes) positionCache.set(n.id, { x: n.x, y: n.y })
+  }
+
   simNodes = props.nodes.map((n) => {
-    const existing = simNodes.find((en) => en.id === n.id)
+    const cached = positionCache.get(n.id)
     const radius = Math.min(24, Math.max(12, 11 + (n.in_degree + n.out_degree) * 2))
     const cluster = getNodeCluster(n)
     const offsetAngle = Math.random() * Math.PI * 2
@@ -765,13 +793,25 @@ function initSimulation() {
 
     return {
       ...n,
-      x: existing ? existing.x : cluster.targetX + Math.cos(offsetAngle) * offsetDist,
-      y: existing ? existing.y : cluster.targetY + Math.sin(offsetAngle) * offsetDist,
+      x: cached ? cached.x : cluster.targetX + Math.cos(offsetAngle) * offsetDist,
+      y: cached ? cached.y : cluster.targetY + Math.sin(offsetAngle) * offsetDist,
       vx: 0,
       vy: 0,
       radius,
     }
   })
+
+  // A selected cluster whose members were all filtered out must not linger as
+  // invisible state (renderer culls everything outside the active cluster).
+  // A zero-match filter renders nothing, so the selection is kept and comes
+  // back when the filter is widened again.
+  if (
+    activeClusterId.value &&
+    simNodes.length > 0 &&
+    !simNodes.some((n) => getNodeCluster(n).id === activeClusterId.value)
+  ) {
+    activeClusterId.value = null
+  }
 
   // Re-anchor transient interaction state onto the fresh SimNode objects
   if (focusedNode.value) {
@@ -782,7 +822,16 @@ function initSimulation() {
   }
 
   for (let i = 0; i < 45; i++) updateSimulation()
-  resetView()
+  for (const n of simNodes) positionCache.set(n.id, { x: n.x, y: n.y })
+  if (datasetChanged) {
+    resetView()
+    // An empty new dataset has nothing to frame yet: it owes its framing to
+    // the first non-empty build under this key.
+    needsFraming = simNodes.length === 0
+  } else if (needsFraming && simNodes.length > 0) {
+    resetView()
+    needsFraming = false
+  }
 }
 
 function resetView() {
@@ -1855,13 +1904,14 @@ function onTouchEnd(evt: TouchEvent) {
   pinchPrevDist = 0
 }
 
+// Identity watch: the parent computeds emit fresh arrays on every data change,
+// so deep-scanning hundreds of node objects per reactivity pass is wasted work.
 watch(
-  () => [props.nodes, props.edges],
+  () => [props.nodes, props.edges, props.datasetKey],
   () => {
     initSimulation()
     wakeLoop()
-  },
-  { deep: true }
+  }
 )
 
 watch(searchQuery, () => wakeLoop())

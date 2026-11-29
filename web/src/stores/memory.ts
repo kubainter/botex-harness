@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { api } from '../api/client'
 import type { MemoryEntry, MemoryProjectItem, MemorySaveRequest, MemoryScope, GraphNode, GraphEdge, GraphHealth, BacklinkItem, CuratorStatus, CuratorRunRequest } from '../api/types'
 
@@ -49,9 +49,27 @@ export const useMemoryStore = defineStore('memory', () => {
     }
   }
 
+  // Identity of the cards query the store would send right now vs. the query
+  // that last produced `entries`. Views compare the two (cardsStale) instead of
+  // tracking individual "something changed" events, which miss live-typed input.
+  const cardsQueryKey = computed(() =>
+    JSON.stringify([
+      activeScope.value,
+      searchQuery.value,
+      filterTag.value,
+      filterKind.value,
+      filterProject.value || '',
+    ])
+  )
+  const fetchedCardsKey = ref<string | null>(null)
+  const cardsStale = computed(() => fetchedCardsKey.value !== cardsQueryKey.value)
+  let cardsFetchGen = 0
+
   async function fetchMemory() {
     isLoading.value = true
     errorMessage.value = null
+    const gen = ++cardsFetchGen
+    const reqKey = cardsQueryKey.value
     try {
       const res = await api.getMemory({
         query: searchQuery.value,
@@ -60,6 +78,7 @@ export const useMemoryStore = defineStore('memory', () => {
         scope: activeScope.value,
         project: filterProject.value || undefined
       })
+      if (gen !== cardsFetchGen) return
       const rawList = res.memories || res.results || []
       entries.value = rawList.map((m: any) => ({
         ...m,
@@ -67,11 +86,16 @@ export const useMemoryStore = defineStore('memory', () => {
         content: m.content || m.preview || '',
         project: m.project || '',
       }))
+      fetchedCardsKey.value = reqKey
     } catch (err: any) {
+      if (gen !== cardsFetchGen) return
       errorMessage.value = err?.message || 'Failed to search Memory Vault'
       entries.value = []
+      fetchedCardsKey.value = null
     } finally {
-      isLoading.value = false
+      if (gen === cardsFetchGen) {
+        isLoading.value = false
+      }
     }
   }
 
@@ -257,6 +281,7 @@ export const useMemoryStore = defineStore('memory', () => {
     isLoading,
     isSaving,
     errorMessage,
+    cardsStale,
     fetchProjects,
     fetchMemory,
     loadEntry,
