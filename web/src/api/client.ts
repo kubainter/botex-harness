@@ -34,6 +34,7 @@ import type {
   BotInfo,
   BotBrief,
   BotBriefUpdateRequest,
+  BotCreateRequest,
   BotLease,
   HostWorkspace,
   HostHarnessInfo,
@@ -640,6 +641,15 @@ export const api = {
 
   async getBot(slug: string): Promise<{ ok: boolean; bot: BotInfo; leases: BotLease[] }> {
     return request<{ ok: boolean; bot: BotInfo; leases: BotLease[] }>(`/api/bots/${encodeURIComponent(slug)}`)
+  },
+
+  // POST /api/bots is an idempotent register-or-update: the response carries the
+  // full registry row for the slug.
+  async registerBot(body: BotCreateRequest): Promise<BotInfo & { ok: boolean }> {
+    return request<BotInfo & { ok: boolean }>('/api/bots', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    })
   },
 
   async getBotBrief(slug: string): Promise<BotBrief> {

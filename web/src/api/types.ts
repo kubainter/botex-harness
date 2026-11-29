@@ -746,6 +746,15 @@ export interface BotBriefUpdateRequest {
   pinned?: boolean
 }
 
+export interface BotCreateRequest {
+  slug: string
+  namespace: string
+  role_desc?: string
+  instructions_path?: string
+  status?: string
+  brief_budget_tokens?: number
+}
+
 export interface EdgeTokenInfo {
   jti: string
   device_id: string
