@@ -180,12 +180,22 @@
         </div>
       </div>
     </Transition>
+
+    <!-- Delete Session Confirmation -->
+    <ConfirmDialog
+      :open="pendingDeleteId !== null"
+      :title="t('chat.history.delete_title')"
+      :body="t('chat.history.delete_confirm')"
+      @close="pendingDeleteId = null"
+      @confirm="confirmDelete"
+    />
   </Teleport>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import type { ChatSessionSummary } from '../../api/types'
+import ConfirmDialog from '../common/ConfirmDialog.vue'
 import { useI18n } from '../../i18n'
 import {
   History as HistoryIcon,
@@ -215,6 +225,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const searchQuery = ref('')
+const pendingDeleteId = ref<string | null>(null)
 const panelRef = ref<HTMLElement | null>(null)
 let restoreFocusEl: HTMLElement | null = null
 
@@ -286,8 +297,13 @@ function handleNewSession() {
 }
 
 function handleDelete(sessionId: string) {
-  if (window.confirm(t('chat.history.delete_confirm'))) {
-    emit('delete', sessionId)
-  }
+  pendingDeleteId.value = sessionId
+}
+
+function confirmDelete() {
+  const sessionId = pendingDeleteId.value
+  if (!sessionId) return
+  pendingDeleteId.value = null
+  emit('delete', sessionId)
 }
 </script>

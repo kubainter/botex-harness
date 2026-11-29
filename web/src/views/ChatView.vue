@@ -298,12 +298,23 @@
     >
       <PanelRightIcon class="w-4 h-4" aria-hidden="true" />
     </button>
+
+    <!-- Delete Session Confirmation -->
+    <ConfirmDialog
+      :open="pendingDeleteSessionId !== null"
+      :title="t('chat.history.delete_title')"
+      :body="t('chat.history.delete_confirm')"
+      :busy="deletingSession"
+      @close="pendingDeleteSessionId = null"
+      @confirm="confirmDeleteSession"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import ChatWindow from '../components/chat/ChatWindow.vue'
+import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import { useChatStore } from '../stores/chat'
 import { useApprovalsStore } from '../stores/approvals'
 import { useTasksStore } from '../stores/tasks'
@@ -331,6 +342,8 @@ const { t } = useI18n()
 const showInspector = ref(true)
 const activeTab = ref<'inspector' | 'history'>('inspector')
 const historyFilter = ref('')
+const pendingDeleteSessionId = ref<string | null>(null)
+const deletingSession = ref(false)
 
 const filteredSessions = computed(() => {
   const q = historyFilter.value.trim().toLowerCase()
@@ -349,9 +362,19 @@ function formatModelSlug(slug: string): string {
   return parts[parts.length - 1]
 }
 
-async function onDeleteSession(sessionId: string) {
-  if (window.confirm(t('chat.history.delete_confirm'))) {
+function onDeleteSession(sessionId: string) {
+  pendingDeleteSessionId.value = sessionId
+}
+
+async function confirmDeleteSession() {
+  const sessionId = pendingDeleteSessionId.value
+  if (!sessionId || deletingSession.value) return
+  deletingSession.value = true
+  try {
     await chatStore.deleteSession(sessionId)
+  } finally {
+    deletingSession.value = false
+    pendingDeleteSessionId.value = null
   }
 }
 

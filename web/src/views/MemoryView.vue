@@ -285,30 +285,9 @@
       <template #footer>
         <div class="flex items-center justify-between w-full">
           <div v-if="selectedNode" class="flex items-center space-x-2">
-            <Button
-              v-if="!confirmingDeleteNode"
-              variant="danger"
-              size="sm"
-              @click="confirmingDeleteNode = true"
-            >
-              {{ locale === 'pl' ? 'Usuń notatkę' : 'Delete Note' }}
+            <Button variant="danger" size="sm" @click="showNodeDeleteConfirm = true">
+              {{ t('memory.delete_note') }}
             </Button>
-            <template v-else>
-              <Button
-                variant="danger"
-                size="sm"
-                @click="handleDeleteSelectedNode"
-              >
-                {{ locale === 'pl' ? 'Potwierdź usunięcie' : 'Confirm Delete' }}
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                @click="confirmingDeleteNode = false"
-              >
-                {{ t('cancel') }}
-              </Button>
-            </template>
           </div>
           <div class="flex items-center space-x-2">
             <Button
@@ -319,11 +298,21 @@
             >
               {{ locale === 'pl' ? 'Edytuj' : 'Edit' }}
             </Button>
-            <Button variant="secondary" size="sm" @click="showNodeModal = false; confirmingDeleteNode = false">{{ t('close') }}</Button>
+            <Button variant="secondary" size="sm" @click="showNodeModal = false">{{ t('close') }}</Button>
           </div>
         </div>
       </template>
     </Modal>
+
+    <!-- Delete Note Confirmation -->
+    <ConfirmDialog
+      :open="showNodeDeleteConfirm"
+      :title="t('memory.delete_note')"
+      :body="t('memory.delete_note_confirm')"
+      :busy="deletingNode"
+      @close="showNodeDeleteConfirm = false"
+      @confirm="handleDeleteSelectedNode"
+    />
 
     <!-- Create Memory Modal -->
     <Modal
@@ -445,6 +434,7 @@ import MemoryFilter from '../components/memory/MemoryFilter.vue'
 import MemoryCard from '../components/memory/MemoryCard.vue'
 import MemoryGraphView from '../components/memory/MemoryGraphView.vue'
 import Modal from '../components/common/Modal.vue'
+import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import MarkdownViewer from '../components/common/MarkdownViewer.vue'
 import Button from '../components/common/Button.vue'
 import Input from '../components/common/Input.vue'
@@ -489,7 +479,8 @@ async function handleRunCurator() {
 const showCreateModal = ref(false)
 const showNodeModal = ref(false)
 const selectedNode = ref<GraphNode | null>(null)
-const confirmingDeleteNode = ref(false)
+const showNodeDeleteConfirm = ref(false)
+const deletingNode = ref(false)
 
 const nodeContent = ref<string>('')
 const nodeBacklinks = ref<BacklinkItem[]>([])
@@ -581,7 +572,7 @@ function refreshCurrentView() {
 }
 
 async function handleSelectCard(entry: MemoryEntry) {
-  confirmingDeleteNode.value = false
+  showNodeDeleteConfirm.value = false
   selectedNode.value = {
     id: entry.memory_id,
     title: entry.title,
@@ -610,7 +601,7 @@ async function handleSelectCard(entry: MemoryEntry) {
 
 async function handleSelectGraphNode(node: GraphNode) {
   selectedNode.value = node
-  confirmingDeleteNode.value = false
+  showNodeDeleteConfirm.value = false
   nodeContent.value = ''
   nodeBacklinks.value = []
   showNodeModal.value = true
@@ -683,7 +674,7 @@ function handleEditSelectedNode() {
     workspace_dir: '.'
   }
   rawTags.value = (selectedNode.value.tags || []).join(', ')
-  confirmingDeleteNode.value = false
+  showNodeDeleteConfirm.value = false
   showNodeModal.value = false
   showCreateModal.value = true
 }
@@ -717,17 +708,22 @@ async function handleDeleteCard(entry: MemoryEntry) {
 
 
 async function handleDeleteSelectedNode() {
-  if (!selectedNode.value) return
-  const ok = await memoryStore.deleteEntry(selectedNode.value.id, selectedNode.value.scope || 'local')
-  if (ok) {
-    confirmingDeleteNode.value = false
-    showNodeModal.value = false
-    selectedNode.value = null
-    if (viewMode.value === 'graph') {
-      memoryStore.fetchGraph()
-    } else {
-      memoryStore.fetchMemory()
+  if (!selectedNode.value || deletingNode.value) return
+  deletingNode.value = true
+  try {
+    const ok = await memoryStore.deleteEntry(selectedNode.value.id, selectedNode.value.scope || 'local')
+    if (ok) {
+      showNodeDeleteConfirm.value = false
+      showNodeModal.value = false
+      selectedNode.value = null
+      if (viewMode.value === 'graph') {
+        memoryStore.fetchGraph()
+      } else {
+        memoryStore.fetchMemory()
+      }
     }
+  } finally {
+    deletingNode.value = false
   }
 }
 </script>
