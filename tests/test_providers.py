@@ -1190,3 +1190,20 @@ def test_resolve_model_for_openai_client_maps_alias_and_handles_bare_clients():
 
     out2 = asyncio.run(resolve_model_for_openai_client(_BareClient(), "qwen2.5:3b"))
     assert out2 == "qwen2.5:3b"
+
+
+def test_resolve_local_model_id_prefers_newest_bielik_release():
+    """Legacy Bielik aliases resolve to the NEWEST deployed GGUF, not a pinned v3.1.
+
+    A hard v3.1 preference kept swapping the local router away from the GGUF
+    the operator actually deployed (2026-11-29 incident: background alias
+    calls unloaded v3.2 mid-generation to load v3.1).
+    """
+    from botex.providers.providers import resolve_local_model_id
+
+    both = ["Bielik-11B-v3.1-instruct.Q4_K_M", "Bielik-11B-v3.2-Instruct.Q4_K_M"]
+    assert resolve_local_model_id("bielik:latest", both) == "Bielik-11B-v3.2-Instruct.Q4_K_M"
+    assert resolve_local_model_id("bielik:latest", ["Bielik-11B-v3.0-x"]) == "Bielik-11B-v3.0-x"
+    assert resolve_local_model_id("Bielik-11B-v3.2-Instruct.Q4_K_M", both) == (
+        "Bielik-11B-v3.2-Instruct.Q4_K_M"
+    )
