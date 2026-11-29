@@ -127,9 +127,9 @@ else
     log_info "Existing .env found at $INSTALL_DIR/.env - preserving."
 fi
 
-# 7. Optional Bielik 11B local inference engine (Quantization Q4_K_M for 18 GiB RAM box)
+# 7. Optional Bielik local inference engine (Q4_K_M 11B default + Q8_0 4.5B chat model)
 if [ "$INSTALL_BIELIK" = true ]; then
-    log_info "Installing llama.cpp ARM NEON engine and downloading Bielik-11B-v3.1 Q4_K_M..."
+    log_info "Installing llama.cpp ARM NEON engine and downloading Bielik models..."
     if [ ! -d "/opt/llama.cpp" ]; then
         git clone https://github.com/ggml-org/llama.cpp /opt/llama.cpp
         cd /opt/llama.cpp
@@ -139,12 +139,20 @@ if [ "$INSTALL_BIELIK" = true ]; then
         log_ok "llama.cpp compiled successfully."
     fi
 
-    MODEL_FILE="$BIELIK_DIR/models/Bielik-11B-v3.1-instruct.Q4_K_M.gguf"
+    MODEL_FILE="$BIELIK_DIR/models/Bielik-11B-v3.2-Instruct.Q4_K_M.gguf"
     if [ ! -f "$MODEL_FILE" ]; then
-        log_info "Downloading Bielik-11B-v3.1 Q4_K_M GGUF (~6.26 GiB - Optimized for 18 GiB RAM)..."
+        log_info "Downloading Bielik-11B-v3.2 Q4_K_M GGUF (~6.26 GiB)..."
         sudo -u botex curl -fL -o "$MODEL_FILE" \
-            "https://huggingface.co/speakleash/Bielik-11B-v3.1-Instruct-GGUF/resolve/main/Bielik-11B-v3.1-Instruct.Q4_K_M.gguf"
-        log_ok "Bielik 11B v3.1 Q4_K_M model downloaded successfully."
+            "https://huggingface.co/speakleash/Bielik-11B-v3.2-Instruct-GGUF/resolve/main/Bielik-11B-v3.2-Instruct.Q4_K_M.gguf"
+        log_ok "Bielik 11B v3.2 Q4_K_M model downloaded successfully."
+    fi
+
+    CHAT_MODEL_FILE="$BIELIK_DIR/models/Bielik-4.5B-v3.0-Instruct.Q8_0.gguf"
+    if [ ! -f "$CHAT_MODEL_FILE" ]; then
+        log_info "Downloading Bielik-4.5B-v3.0 Q8_0 GGUF (~4.71 GiB, on-demand chat model)..."
+        sudo -u botex curl -fL -o "$CHAT_MODEL_FILE" \
+            "https://huggingface.co/speakleash/Bielik-4.5B-v3.0-Instruct-GGUF/resolve/main/Bielik-4.5B-v3.0-Instruct.Q8_0.gguf"
+        log_ok "Bielik 4.5B Q8_0 chat model downloaded successfully."
     fi
 fi
 
