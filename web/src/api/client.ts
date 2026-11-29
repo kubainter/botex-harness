@@ -585,6 +585,43 @@ export const api = {
     })
   },
 
+  // 12a. Edge access token lifecycle (issue / list / upgrade / revoke).
+  // The raw credential appears only in the issue/upgrade response — never in
+  // list results (server persists the SHA-256 hash exclusively).
+  async listEdgeTokens(
+    includeRevoked: boolean = true
+  ): Promise<{ ok: boolean; tokens: import('./types').EdgeTokenInfo[] }> {
+    const q = new URLSearchParams({ include_revoked: String(includeRevoked) })
+    return request<{ ok: boolean; tokens: import('./types').EdgeTokenInfo[] }>(
+      `/api/edge/tokens?${q.toString()}`
+    )
+  },
+
+  async createEdgeToken(
+    body: import('./types').EdgeTokenIssueRequest
+  ): Promise<import('./types').EdgeTokenIssueResponse> {
+    return request<import('./types').EdgeTokenIssueResponse>('/api/edge/tokens', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    })
+  },
+
+  async upgradeEdgeToken(
+    body: import('./types').EdgeTokenUpgradeRequest
+  ): Promise<import('./types').EdgeTokenUpgradeResponse> {
+    return request<import('./types').EdgeTokenUpgradeResponse>('/api/edge/tokens/upgrade', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    })
+  },
+
+  async revokeEdgeToken(jti: string): Promise<import('./types').EdgeTokenRevokeResponse> {
+    return request<import('./types').EdgeTokenRevokeResponse>(
+      `/api/edge/tokens/${encodeURIComponent(jti)}`,
+      { method: 'DELETE' }
+    )
+  },
+
   // 13. Swarm Cockpit — Teammates (bots), Edge host harnesses, Work orders
   async listBots(params?: { namespace?: string; status?: string }): Promise<{
     ok: boolean

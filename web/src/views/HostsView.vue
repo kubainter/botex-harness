@@ -337,6 +337,191 @@
         }}
       </p>
     </div>
+
+    <!-- Access tokens -->
+    <div class="mt-8 border-t border-botex-800 pt-6 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h3 class="text-base font-bold text-slate-100 flex items-center space-x-2">
+          <KeyIcon class="w-4 h-4 text-amber-400" aria-hidden="true" />
+          <span>{{ tr('Access tokens', 'Tokeny dostępu') }}</span>
+        </h3>
+        <button
+          type="button"
+          class="min-h-[44px] lg:min-h-[32px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-200 transition flex items-center space-x-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+          @click="openTokenCreate()"
+        >
+          {{ tr('Issue token', 'Wystaw token') }}
+        </button>
+      </div>
+
+      <div
+        v-if="swarm.tokenError"
+        role="alert"
+        class="p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 font-mono break-words"
+      >
+        {{ swarm.tokenError }}
+      </div>
+
+      <div v-if="swarm.edgeTokens.length" class="rounded-xl border border-botex-800 bg-botex-900 overflow-x-auto">
+        <table class="w-full text-xs font-mono">
+          <thead>
+            <tr class="text-left text-[11px] uppercase tracking-wider text-slate-300 border-b border-botex-800">
+              <th class="px-4 py-2.5">{{ tr('Label', 'Etykieta') }}</th>
+              <th class="px-4 py-2.5">{{ tr('Device', 'Urządzenie') }}</th>
+              <th class="px-4 py-2.5">{{ tr('Workspace', 'Przestrzeń') }}</th>
+              <th class="px-4 py-2.5">{{ tr('Scopes', 'Zakresy') }}</th>
+              <th class="px-4 py-2.5">{{ tr('Issued', 'Wystawiony') }}</th>
+              <th class="px-4 py-2.5">{{ tr('Expires', 'Wygasa') }}</th>
+              <th class="px-4 py-2.5">{{ tr('Status', 'Status') }}</th>
+              <th class="px-4 py-2.5 text-right">{{ tr('Actions', 'Akcje') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="tok in swarm.edgeTokens" :key="tok.jti" class="border-b border-botex-800/60 last:border-0">
+              <td class="px-4 py-2.5 text-slate-100">{{ tok.label || '—' }}</td>
+              <td class="px-4 py-2.5 text-slate-300 break-all max-w-[160px]">{{ tok.device_id }}</td>
+              <td class="px-4 py-2.5 text-slate-300 break-all max-w-[160px]">{{ tok.workspace_id }}</td>
+              <td class="px-4 py-2.5 text-slate-400 max-w-[220px] truncate" :title="tok.scopes.join(', ')">
+                {{ tok.scopes.join(', ') }}
+              </td>
+              <td class="px-4 py-2.5 text-slate-400 whitespace-nowrap">{{ formatEpoch(tok.issued_at) }}</td>
+              <td class="px-4 py-2.5 whitespace-nowrap" :class="leaseCountdownClass(tok.expires_at)">
+                {{ formatCountdown(tok.expires_at) }}
+              </td>
+              <td class="px-4 py-2.5">
+                <Badge :variant="tokenStatusVariant(tok)">{{ tokenStatusLabel(tok) }}</Badge>
+              </td>
+              <td class="px-4 py-2.5 text-right whitespace-nowrap">
+                <button
+                  v-if="!tok.revoked"
+                  type="button"
+                  class="underline text-slate-300 hover:text-white px-1 py-1"
+                  @click="confirmAction = { kind: 'upgrade', token: tok }"
+                >
+                  {{ tr('Upgrade', 'Zaktualizuj') }}
+                </button>
+                <button
+                  v-if="!tok.revoked"
+                  type="button"
+                  class="underline text-rose-300 hover:text-rose-200 px-1 py-1 ml-2"
+                  @click="confirmAction = { kind: 'revoke', token: tok }"
+                >
+                  {{ tr('Revoke', 'Unieważnij') }}
+                </button>
+                <span v-if="tok.revoked" class="text-slate-600">—</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-else-if="!swarm.loadingTokens" class="rounded-xl border border-botex-800 bg-botex-900/40 px-4 py-3 text-xs text-slate-400">
+        {{ tr('No access tokens issued yet.', 'Brak wystawionych tokenów dostępu.') }}
+      </div>
+
+      <!-- Issue token -->
+      <Modal
+        :is-open="showTokenCreate"
+        :title="tr('Issue access token', 'Wystaw token dostępu')"
+        max-width="sm"
+        @close="showTokenCreate = false"
+      >
+        <div class="space-y-3 text-xs">
+          <label class="block space-y-1">
+            <span class="text-slate-300 font-mono">{{ tr('Device ID', 'ID urządzenia') }}</span>
+            <input
+              v-model="tokenForm.device_id"
+              type="text"
+              class="w-full rounded-lg bg-botex-950 border border-botex-800 px-3 py-2 text-slate-100 font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+            />
+          </label>
+          <label class="block space-y-1">
+            <span class="text-slate-300 font-mono">{{ tr('Workspace ID', 'ID przestrzeni') }}</span>
+            <input
+              v-model="tokenForm.workspace_id"
+              type="text"
+              class="w-full rounded-lg bg-botex-950 border border-botex-800 px-3 py-2 text-slate-100 font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+            />
+          </label>
+          <label class="block space-y-1">
+            <span class="text-slate-300 font-mono">{{ tr('Label (optional)', 'Etykieta (opcjonalnie)') }}</span>
+            <input
+              v-model="tokenForm.label"
+              type="text"
+              class="w-full rounded-lg bg-botex-950 border border-botex-800 px-3 py-2 text-slate-100 font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+            />
+          </label>
+          <fieldset class="space-y-1">
+            <legend class="text-slate-300 font-mono mb-1">{{ tr('Scopes', 'Zakresy') }}</legend>
+            <label
+              v-for="scopeKey in TOKEN_SCOPE_KEYS"
+              :key="scopeKey"
+              class="flex items-center gap-2 text-slate-300"
+            >
+              <input v-model="tokenForm.scopes[scopeKey]" type="checkbox" class="accent-cyan-500" />
+              <span class="font-mono break-all">{{ scopeKey }}:{{ tokenForm.workspace_id || '<workspace>' }}</span>
+            </label>
+          </fieldset>
+          <label class="block space-y-1">
+            <span class="text-slate-300 font-mono">{{ tr('Validity', 'Ważność') }}</span>
+            <select
+              v-model.number="tokenForm.ttl_days"
+              class="w-full rounded-lg bg-botex-950 border border-botex-800 px-3 py-2 text-slate-100 font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+            >
+              <option :value="1">{{ tr('1 day', '1 dzień') }}</option>
+              <option :value="7">{{ tr('7 days', '7 dni') }}</option>
+              <option :value="30">{{ tr('30 days', '30 dni') }}</option>
+            </select>
+          </label>
+          <p v-if="tokenFormError" role="alert" class="text-rose-300">{{ tokenFormError }}</p>
+        </div>
+        <template #footer>
+          <Button variant="secondary" size="sm" @click="showTokenCreate = false">
+            {{ tr('Cancel', 'Anuluj') }}
+          </Button>
+          <Button variant="primary" size="sm" :loading="swarm.tokenBusy" @click="submitIssueToken">
+            {{ tr('Issue', 'Wystaw') }}
+          </Button>
+        </template>
+      </Modal>
+
+      <!-- One-time credential display -->
+      <Modal
+        :is-open="!!createdToken"
+        :title="tr('Token issued', 'Token wystawiony')"
+        max-width="sm"
+        @close="createdToken = null"
+      >
+        <div class="space-y-3 text-xs">
+          <p class="text-amber-300 font-semibold">
+            {{ tr('Copy it now — it will not be shown again.', 'Skopiuj go teraz — nie zostanie pokazany ponownie.') }}
+          </p>
+          <pre class="p-3 rounded-lg bg-botex-950 border border-botex-800 text-emerald-300 break-all whitespace-pre-wrap font-mono select-all">{{ createdToken }}</pre>
+          <button
+            type="button"
+            class="min-h-[44px] lg:min-h-[32px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-200 transition"
+            @click="copyCreatedToken"
+          >
+            {{ copied ? tr('Copied', 'Skopiowano') : tr('Copy', 'Kopiuj') }}
+          </button>
+        </div>
+        <template #footer>
+          <Button variant="primary" size="sm" @click="createdToken = null">
+            {{ tr('Done', 'Gotowe') }}
+          </Button>
+        </template>
+      </Modal>
+
+      <!-- Revoke / upgrade confirmation -->
+      <ConfirmDialog
+        :open="!!confirmAction"
+        :title="confirmTitle"
+        :body="confirmBody"
+        :confirm-label="confirmLabel"
+        :busy="swarm.tokenBusy"
+        @confirm="confirmTokenAction"
+        @close="confirmAction = null"
+      />
+    </div>
   </div>
 </template>
 
@@ -344,8 +529,17 @@
 import { computed, onUnmounted, ref } from 'vue'
 import { useSwarmStore } from '../stores/swarm'
 import { useI18n } from '../i18n'
-import type { ConnectedDeviceInfo, HarnessLimits, HostHarnessInfo, HostWorkspace } from '../api/types'
+import type {
+  ConnectedDeviceInfo,
+  EdgeTokenInfo,
+  HarnessLimits,
+  HostHarnessInfo,
+  HostWorkspace
+} from '../api/types'
 import Badge from '../components/common/Badge.vue'
+import Button from '../components/common/Button.vue'
+import ConfirmDialog from '../components/common/ConfirmDialog.vue'
+import Modal from '../components/common/Modal.vue'
 import {
   ChevronDown as ChevronDownIcon,
   Cpu as CpuIcon,
@@ -436,6 +630,7 @@ function toggleHostDetails(hostId: string): void {
 function refreshAll(): void {
   void swarm.fetchHosts()
   void swarm.fetchLeases()
+  void swarm.fetchEdgeTokens()
   for (const hostId of expandedHosts.value) {
     void swarm.fetchHostWorkspaces(hostId)
     void swarm.fetchHostHarnesses(hostId)
@@ -708,7 +903,142 @@ function leaseCountdownClass(expiresAt: number): string {
   return 'text-emerald-300'
 }
 
+// --- Access tokens ----------------------------------------------------------
+
+const TOKEN_SCOPE_KEYS = ['task_pull', 'result_push', 'delegate_local'] as const
+
+const showTokenCreate = ref(false)
+const createdToken = ref<string | null>(null)
+const copied = ref(false)
+const confirmAction = ref<{ kind: 'revoke' | 'upgrade'; token: EdgeTokenInfo } | null>(null)
+const tokenFormError = ref<string | null>(null)
+const tokenForm = ref({
+  device_id: '',
+  workspace_id: '',
+  label: '',
+  scopes: { task_pull: true, result_push: true, delegate_local: false } as Record<string, boolean>,
+  ttl_days: 30
+})
+
+const confirmTitle = computed(() => {
+  const kind = confirmAction.value?.kind
+  if (kind === 'revoke') return tr('Revoke access token', 'Unieważnij token dostępu')
+  return tr('Upgrade access token', 'Zaktualizuj token dostępu')
+})
+
+const confirmBody = computed(() => {
+  const kind = confirmAction.value?.kind
+  if (kind === 'revoke') {
+    return tr(
+      'The device will lose access immediately and its edge session will be disconnected.',
+      'Urządzenie natychmiast straci dostęp, a jego sesja Edge zostanie rozłączona.'
+    )
+  }
+  return tr(
+    'A replacement token is issued and the previous one is revoked in the same step.',
+    'Nowy token zostanie wystawiony, a poprzedni unieważniony w tym samym kroku.'
+  )
+})
+
+const confirmLabel = computed(() =>
+  confirmAction.value?.kind === 'revoke' ? tr('Revoke', 'Unieważnij') : tr('Upgrade', 'Zaktualizuj')
+)
+
+function openTokenCreate(): void {
+  tokenFormError.value = null
+  showTokenCreate.value = true
+}
+
+function buildTokenBody(): {
+  device_id: string
+  workspace_id: string
+  scopes: string[] | undefined
+  ttl_s: number
+  label: string
+} | null {
+  const device = tokenForm.value.device_id.trim()
+  const ws = tokenForm.value.workspace_id.trim()
+  const idHint = tr(
+    'ID must be 1-128 characters: letters, digits, dash or underscore.',
+    'ID: 1-128 znaków — litery, cyfry, myślnik lub podkreślnik.'
+  )
+  if (!device || !isOpaqueWorkspaceId(device)) {
+    tokenFormError.value = `${tr('Invalid device ID.', 'Nieprawidłowe ID urządzenia.')} ${idHint}`
+    return null
+  }
+  if (!ws || !isOpaqueWorkspaceId(ws)) {
+    tokenFormError.value = `${tr('Invalid workspace ID.', 'Nieprawidłowe ID przestrzeni.')} ${idHint}`
+    return null
+  }
+  const scopes = TOKEN_SCOPE_KEYS.filter((k) => tokenForm.value.scopes[k]).map((k) => `${k}:${ws}`)
+  return {
+    device_id: device,
+    workspace_id: ws,
+    scopes: scopes.length ? scopes : undefined,
+    ttl_s: tokenForm.value.ttl_days * 24 * 3600,
+    label: tokenForm.value.label.trim()
+  }
+}
+
+async function submitIssueToken(): Promise<void> {
+  const body = buildTokenBody()
+  if (!body) return
+  const res = await swarm.issueEdgeToken(body)
+  if (res) {
+    showTokenCreate.value = false
+    createdToken.value = res.raw
+    copied.value = false
+  }
+}
+
+async function confirmTokenAction(): Promise<void> {
+  const target = confirmAction.value
+  if (!target) return
+  if (target.kind === 'revoke') {
+    const ok = await swarm.revokeEdgeToken(target.token.jti)
+    if (ok) confirmAction.value = null
+    return
+  }
+  const res = await swarm.upgradeEdgeToken({
+    device_id: target.token.device_id,
+    workspace_id: target.token.workspace_id,
+    replace_jti: target.token.jti,
+    label: target.token.label || 'Workstation'
+  })
+  if (res) {
+    confirmAction.value = null
+    createdToken.value = res.raw
+    copied.value = false
+  }
+}
+
+async function copyCreatedToken(): Promise<void> {
+  if (!createdToken.value) return
+  try {
+    await navigator.clipboard.writeText(createdToken.value)
+    copied.value = true
+  } catch {
+    // clipboard unavailable — the value stays selectable in the <pre> block
+  }
+}
+
+function formatEpoch(epochS: number): string {
+  const ms = epochS * 1000
+  return Number.isFinite(ms) && ms > 0 ? new Date(ms).toLocaleString() : '—'
+}
+
+function tokenStatusVariant(tok: EdgeTokenInfo): 'success' | 'warning' | 'danger' | 'default' {
+  if (tok.revoked) return 'danger'
+  return tok.expires_at * 1000 > now.value ? 'success' : 'warning'
+}
+
+function tokenStatusLabel(tok: EdgeTokenInfo): string {
+  if (tok.revoked) return tr('revoked', 'unieważniony')
+  return tok.expires_at * 1000 > now.value ? tr('active', 'aktywny') : tr('expired', 'wygasły')
+}
+
 // Initial load
 void swarm.fetchHosts()
 void swarm.fetchLeases()
+void swarm.fetchEdgeTokens()
 </script>

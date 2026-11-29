@@ -16,7 +16,10 @@ import type {
   ChannelCreatePayload,
   ChannelMessagePayload,
   ChannelMessageInfo,
-  SwarmRealtimeEvent
+  SwarmRealtimeEvent,
+  EdgeTokenInfo,
+  EdgeTokenIssueRequest,
+  EdgeTokenUpgradeRequest
 } from '../api/types'
 
 const CHANNEL_MESSAGE_PAGE_SIZE = 50
@@ -58,6 +61,12 @@ export const useSwarmStore = defineStore('swarm', () => {
   const workspaceErrors = ref<Record<string, string>>({})
   const loadingHarnessHost = ref<Set<string>>(new Set())
   const harnessErrors = ref<Record<string, string>>({})
+
+  // --- Edge access tokens ---------------------------------------------------
+  const edgeTokens = ref<EdgeTokenInfo[]>([])
+  const loadingTokens = ref<boolean>(false)
+  const tokenError = ref<string | null>(null)
+  const tokenBusy = ref<boolean>(false)
 
   // --- Work orders ----------------------------------------------------------
   const orders = ref<WorkOrderInfo[]>([])
@@ -350,6 +359,72 @@ export const useSwarmStore = defineStore('swarm', () => {
       // keep previous state on transient failure
     } finally {
       loadingLeases.value = false
+    }
+  }
+
+  // Issue/upgrade responses carry the raw credential exactly once; the store
+  // keeps only the public record — the raw value lives in the view until the
+  // user acknowledges the one-time display.
+  async function fetchEdgeTokens(): Promise<void> {
+    loadingTokens.value = true
+    tokenError.value = null
+    try {
+      const res = await api.listEdgeTokens()
+      edgeTokens.value = res.tokens ?? []
+    } catch (e) {
+      tokenError.value = errorMessage(e)
+    } finally {
+      loadingTokens.value = false
+    }
+  }
+
+  async function issueEdgeToken(
+    body: EdgeTokenIssueRequest
+  ): Promise<{ raw: string; record: EdgeTokenInfo } | null> {
+    tokenBusy.value = true
+    tokenError.value = null
+    try {
+      const res = await api.createEdgeToken(body)
+      edgeTokens.value = [res.record, ...edgeTokens.value]
+      return { raw: res.token, record: res.record }
+    } catch (e) {
+      tokenError.value = errorMessage(e)
+      return null
+    } finally {
+      tokenBusy.value = false
+    }
+  }
+
+  async function upgradeEdgeToken(
+    body: EdgeTokenUpgradeRequest
+  ): Promise<{ raw: string; record: EdgeTokenInfo } | null> {
+    tokenBusy.value = true
+    tokenError.value = null
+    try {
+      const res = await api.upgradeEdgeToken(body)
+      const revoked = new Set(res.revoked_jtis)
+      edgeTokens.value = [res.record, ...edgeTokens.value.filter((t) => !revoked.has(t.jti))]
+      return { raw: res.token, record: res.record }
+    } catch (e) {
+      tokenError.value = errorMessage(e)
+      return null
+    } finally {
+      tokenBusy.value = false
+    }
+  }
+
+  async function revokeEdgeToken(jti: string): Promise<boolean> {
+    tokenBusy.value = true
+    tokenError.value = null
+    try {
+      await api.revokeEdgeToken(jti)
+      edgeTokens.value = edgeTokens.value.map((t) => (t.jti === jti ? { ...t, revoked: true } : t))
+      return true
+    } catch (e) {
+      tokenError.value = errorMessage(e)
+      return false
+    } finally {
+      tokenBusy.value = false
     }
   }
 
@@ -779,6 +854,15 @@ export const useSwarmStore = defineStore('swarm', () => {
     saveBrief,
     refreshBrief,
     toggleBotPause,
+    // edge access tokens
+    edgeTokens,
+    loadingTokens,
+    tokenError,
+    tokenBusy,
+    fetchEdgeTokens,
+    issueEdgeToken,
+    upgradeEdgeToken,
+    revokeEdgeToken,
     fetchHosts,
     fetchHostWorkspaces,
     fetchHostHarnesses,

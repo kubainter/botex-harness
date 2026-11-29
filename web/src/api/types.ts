@@ -746,6 +746,51 @@ export interface BotBriefUpdateRequest {
   pinned?: boolean
 }
 
+export interface EdgeTokenInfo {
+  jti: string
+  device_id: string
+  workspace_id: string
+  scopes: string[]
+  issued_at: number
+  expires_at: number
+  revoked: boolean
+  label: string
+}
+
+export interface EdgeTokenIssueRequest {
+  device_id: string
+  workspace_id: string
+  scopes?: string[]
+  ttl_s?: number
+  label?: string
+}
+
+export interface EdgeTokenIssueResponse {
+  ok: boolean
+  token: string
+  record: EdgeTokenInfo
+}
+
+export interface EdgeTokenUpgradeRequest {
+  device_id: string
+  workspace_id: string
+  replace_jti?: string
+  scopes?: string[]
+  ttl_s?: number
+  label?: string
+}
+
+export interface EdgeTokenUpgradeResponse extends EdgeTokenIssueResponse {
+  revoked_jtis: string[]
+  disconnected_sessions: number
+}
+
+export interface EdgeTokenRevokeResponse {
+  ok: boolean
+  jti: string
+  disconnected_sessions?: number
+}
+
 export interface BotLease {
   lease_key: string
   bot_slug: string
