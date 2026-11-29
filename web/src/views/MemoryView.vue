@@ -168,6 +168,13 @@
         <span class="truncate">{{ t('memory.graph.error') }}</span>
         <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="retryGraph">{{ t('refresh') }}</button>
       </div>
+      <div
+        v-if="memoryStore.graphNotice === 'GRAPH_PARTIAL'"
+        role="status"
+        class="p-3 rounded-xl bg-amber-950/50 border border-amber-700/60 text-xs text-amber-200"
+      >
+        {{ t('memory.graph.partial') }}
+      </div>
       <div v-if="memoryStore.isGraphLoading" role="status" class="w-full h-[clamp(320px,65dvh,600px)] flex items-center justify-center rounded-xl border border-botex-800 bg-botex-900/40">
         <div class="flex flex-col items-center space-y-3 text-slate-400 text-xs">
           <RefreshCwIcon class="w-6 h-6 animate-spin text-cyan-400" aria-hidden="true" />
@@ -575,7 +582,6 @@ function switchToGraph() {
   memoryStore.fetchGraph()
 }
 
-// Retry button of the graph error banner — explicit graph-only refetch.
 function retryGraph() {
   memoryStore.fetchGraph()
 }

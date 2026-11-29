@@ -29,6 +29,9 @@ export const useMemoryStore = defineStore('memory', () => {
   // Typed sentinel, never raw server text: this state is exported and the UI
   // renders only i18n copy (backend internals must not reach client-visible state).
   const graphError = ref<'GRAPH_UNAVAILABLE' | null>(null)
+  // Raised when the server had to skip vaults (additive `skipped_dirs`), so the
+  // operator knows the graph may be incomplete. Sentinel only, same reason.
+  const graphNotice = ref<'GRAPH_PARTIAL' | null>(null)
   // Generation counter so a slow failing fetch cannot overwrite a newer
   // scope's successful result (stale-response race).
   let graphFetchGen = 0
@@ -162,8 +165,10 @@ export const useMemoryStore = defineStore('memory', () => {
         graphEdges.value = res.edges || []
         graphHealth.value = res.health || null
         graphError.value = null
+        graphNotice.value = res.skipped_dirs?.length ? 'GRAPH_PARTIAL' : null
       } else {
         graphError.value = 'GRAPH_UNAVAILABLE'
+        graphNotice.value = null
       }
     } catch (err: any) {
       if (gen !== graphFetchGen) return
@@ -236,6 +241,7 @@ export const useMemoryStore = defineStore('memory', () => {
     graphHealth,
     isGraphLoading,
     graphError,
+    graphNotice,
     activeBacklinks,
     fetchGraph,
     fetchBacklinks,
