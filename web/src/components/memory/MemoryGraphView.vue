@@ -201,7 +201,7 @@
         :hidden-ids="hiddenIds"
         :search-match-ids="searchMatchIds"
         :focused-id="focusedId"
-        :aria-label="t('memory.graph.ariaLabel') + ': ' + nodes.length + ' nodes, ' + edges.length + ' edges'"
+        :aria-label="t('memory.graph.ariaLabel') + ': ' + nodes.length + ' ' + t('memory.graph.units.nodes') + ', ' + edges.length + ' ' + t('memory.graph.units.edges')"
         @hover-node="onHoverNode"
         @focus-node="onFocusNode"
         @select-node="onSelectNode"

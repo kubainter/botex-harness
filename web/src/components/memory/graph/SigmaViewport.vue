@@ -1,5 +1,5 @@
 <template>
-  <div ref="containerRef" class="absolute inset-0 overflow-hidden" role="presentation"></div>
+  <div ref="containerRef" class="absolute inset-0 overflow-hidden" role="img"></div>
 </template>
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -209,6 +209,11 @@ function syncGraph() {
     return
   }
   // Same dataset: drop/add/merge so positions and the frozen frame survive.
+  // Bank positions before killing the FA2 worker so kept nodes stay pinned in later incremental passes.
+  if (layout?.isRunning()) {
+    snapshotPositions()
+    stopLayout()
+  }
   const keep = new Set(props.nodes.map((n) => n.id))
   const dropped: string[] = []
   graph.forEachNode((id, a) => {
