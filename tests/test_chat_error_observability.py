@@ -12,7 +12,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from botex.server.chat import _provider_error_payload
+from botex.server.chat import _classify_provider_error_code, _provider_error_payload
 
 
 class _FakeProviderError(Exception):
@@ -134,3 +134,26 @@ def test_client_init_phase_preserves_prefix() -> None:
     )
     assert payload["error_class"] == "provider_error"
     assert payload["error"].startswith("Client Init Error: ")
+
+
+def test_llamacpp_context_size_error_is_classified() -> None:
+    exc = _FakeProviderError(
+        400,
+        {
+            "error": {
+                "code": 400,
+                "message": (
+                    "request (21054 tokens) exceeds the available context size "
+                    "(8192 tokens), try increasing it"
+                ),
+                "type": "exceed_context_size_error",
+            }
+        },
+    )
+    assert _classify_provider_error_code(exc) == "context_length_exceeded"
+
+
+def test_llamacpp_context_size_plain_message_is_classified() -> None:
+    msg = "request (21054 tokens) exceeds the available context size (8192)"
+    exc = _FakeProviderError(400, msg)
+    assert _classify_provider_error_code(exc) == "context_length_exceeded"

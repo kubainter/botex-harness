@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from botex.chat import (
+    _resolve_chat_context_length,
     DEFAULT_CHAT_SYSTEM_PROMPT,
     READ_ONLY_CHAT_TOOLS,
     ChatManager,
@@ -915,3 +916,65 @@ async def test_chat_stream_turn_poisoned_session_recovery(tmp_path: Path):
     assert len(sent_payloads[1]) < len(sent_payloads[0])
     # Full session history remains completely preserved
     assert len(sess.messages) == 18
+
+
+def test_get_history_caps_oversized_recent_tool_output(tmp_path: Path):
+    """A fresh 100k-char tool result is head+tail capped, not shipped verbatim."""
+    session = ChatSession(workspace_dir=str(tmp_path), model="test-model")
+    session.add_user_message("list local models")
+    session.add_assistant_message(
+        None,
+        tool_calls=[
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "list_models", "arguments": "{}"},
+            }
+        ],
+    )
+    tool_output = "\n".join(
+        f"[{i}] entry status=ok payload-detail-{i} path=/tmp/item{i}" for i in range(4000)
+    )
+    session.add_tool_result("call_1", "list_models", tool_output)
+
+    for kwargs in ({"token_budget": 200_000, "prune_old_tools": True}, {}):
+        history = session.get_history(**kwargs)
+        tool_msgs = [m for m in history if m["role"] == "tool"]
+        assert len(tool_msgs) == 1
+        content = tool_msgs[0]["content"]
+        assert len(content) < len(tool_output)
+        assert "truncated" in content
+        assert content.startswith("[0] entry status=ok")
+        assert content.endswith("path=/tmp/item3999")
+
+    # Pairing with the assistant tool_call survives the cap.
+    pair = session.get_history()
+    assert pair[1]["role"] == "assistant" and pair[1].get("tool_calls")
+
+
+def test_get_history_keeps_small_tool_output_verbatim(tmp_path: Path):
+    session = ChatSession(workspace_dir=str(tmp_path), model="test-model")
+    session.add_user_message("hi")
+    session.add_assistant_message(
+        None,
+        tool_calls=[
+            {"id": "call_1", "type": "function", "function": {"name": "t", "arguments": "{}"}}
+        ],
+    )
+    session.add_tool_result("call_1", "t", "small result")
+    tool_msg = [m for m in session.get_history() if m["role"] == "tool"][0]
+    assert tool_msg["content"] == "small result"
+
+
+def test_get_history_never_truncates_user_messages(tmp_path: Path):
+    big_user = "\n".join(f"User asks about workspace item {i} and its state." for i in range(2000))
+    session = ChatSession(workspace_dir=str(tmp_path), model="test-model")
+    session.add_user_message(big_user)
+    assert session.get_history()[0]["content"] == big_user
+
+
+def test_resolve_chat_context_length_local_fallback():
+    """Unknown local-provider models default to the router-scale window, not cloud."""
+    assert _resolve_chat_context_length("Bielik-11B-v3.2-Instruct.Q4_K_M", "ollama", None) == 16384
+    assert _resolve_chat_context_length("m", "bielik", {}) == 16384
+    assert _resolve_chat_context_length("some-unknown-model-xyz", "openrouter", None) == 65536

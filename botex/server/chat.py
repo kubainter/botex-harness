@@ -164,6 +164,10 @@ _PROVIDER_MESSAGE_PATTERNS: tuple = (
     ("context length", "context_length_exceeded"),
     ("context_length_exceeded", "context_length_exceeded"),
     ("too many tokens", "context_length_exceeded"),
+    # llama.cpp /v1 bodies: {"error": {"type": "exceed_context_size_error",
+    # "message": "request (N tokens) exceeds the available context size (M)"}}
+    ("exceed_context_size_error", "context_length_exceeded"),
+    ("exceeds the available context size", "context_length_exceeded"),
 )
 
 _PROVIDER_ERROR_CODE_MAP: dict[str, str] = {k: k for k in _PROVIDER_ERROR_CODE_ALLOWLIST}
@@ -664,6 +668,11 @@ def _resolve_chat_context_length(
                 return int(raw_ctx)
     except Exception:
         pass
+    # Local llama.cpp-style routers expose no catalog entry; defaulting them
+    # to a cloud-scale window shipped payloads the router rejected with 400
+    # exceed_context_size_error. Keep the cloud fallback for everything else.
+    if (provider_name or "").strip().lower() in ("ollama", "bielik", "local"):
+        return 16384
     return 65536
 
 
@@ -843,6 +852,7 @@ class ChatSession:
         token_budget: Optional[int] = None,
         prune_old_tools: bool = False,
         keep_recent_tool_turns: int = 2,
+        tool_msg_token_cap: int = 4000,
     ) -> List[Dict[str, Any]]:
         history = [m.to_dict() for m in self.messages]
         if prune_old_tools:
@@ -853,6 +863,30 @@ class ChatSession:
             sliced = list(history)
 
         sanitized = self._sanitize_message_sequence(sliced)
+        # prune_tool_history only folds tool outputs OLDER than the last
+        # keep_recent_tool_turns turns, so a single fresh result of 100k+
+        # chars would still ship verbatim and blow the provider's window.
+        # Cap every tool message; head+tail keeps call identifiers and the
+        # trailing status the model needs to react.
+        if tool_msg_token_cap > 0:
+            side_chars = max(512, tool_msg_token_cap * 2)
+            for msg in sanitized:
+                if msg.get("role") != "tool":
+                    continue
+                content = msg.get("content")
+                if not isinstance(content, str):
+                    continue
+                if _estimate_message_tokens(msg) <= tool_msg_token_cap:
+                    continue
+                if len(content) <= 2 * side_chars + 1000:
+                    continue
+                omitted = len(content) - 2 * side_chars
+                msg["content"] = (
+                    content[:side_chars]
+                    + f"\n[tool output truncated: ~{omitted // 1000}k chars omitted"
+                    + " — full output preserved in session history]\n"
+                    + content[-side_chars:]
+                )
         if token_budget is None or token_budget <= 0 or not sanitized:
             return sanitized
 
