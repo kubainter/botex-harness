@@ -100,6 +100,11 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'nav.channels': 'Agent Channels',
     'nav.channels.short': 'Channels',
 
+    // Common confirm dialog
+    'common.confirm.title': 'Are you sure?',
+    'common.confirm.confirm': 'Confirm',
+    'common.confirm.cancel': 'Cancel',
+
     // Edge Hosts
     'hosts.title': 'Edge Hosts',
     'hosts.subtitle': 'Connected devices, enrolled workspaces, live harness inventory, and active leases.',
@@ -242,6 +247,7 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'chat.history.search': 'Filter conversations...',
     'chat.history.empty': 'No saved conversations found.',
     'chat.history.delete_confirm': 'Are you sure you want to delete this conversation?',
+    'chat.history.delete_title': 'Delete conversation',
     'chat.save_memory.button': 'Save to Memory',
     'chat.save_memory.title': 'Save to Memory Vault',
     'chat.save_memory.subtitle': 'Store conversation transcript or context in the Memory Vault',
@@ -358,6 +364,8 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     vaultEntries: 'Vault Entries',
     noMemoryFound: 'No notes match the current filter. Save a note to record project context or architecture decisions.',
     saveToVault: 'Save to Vault',
+    'memory.delete_note': 'Delete Note',
+    'memory.delete_note_confirm': 'This note will be permanently deleted.',
 
     // Wallet View
     'wallet.title': 'Budget & Model Catalog',
@@ -497,6 +505,11 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'nav.settings.short': 'Opcje',
     'nav.channels': 'Kanały agentów',
     'nav.channels.short': 'Kanały',
+
+    // Wspólne okno potwierdzenia
+    'common.confirm.title': 'Czy na pewno?',
+    'common.confirm.confirm': 'Potwierdź',
+    'common.confirm.cancel': 'Anuluj',
 
     // Hosty Edge
     'hosts.title': 'Hosty Edge',
@@ -640,6 +653,7 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'chat.history.search': 'Filtruj rozmowy...',
     'chat.history.empty': 'Brak zapisanych rozmów w historii.',
     'chat.history.delete_confirm': 'Czy na pewno chcesz usunąć tę rozmowę?',
+    'chat.history.delete_title': 'Usuń rozmowę',
     'chat.save_memory.button': 'Zapisz w pamięci',
     'chat.save_memory.title': 'Zapisz w pamięci projektu',
     'chat.save_memory.subtitle': 'Zachowaj ustalenia z rozmowy lub kontekst w pamięci projektu',
@@ -756,6 +770,8 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     vaultEntries: 'Zapisane notatki',
     noMemoryFound: 'Brak pasujących wpisów w pamięci. Dodaj notatkę, aby zapisać ustalenia lub kontekst projektu.',
     saveToVault: 'Zapisz notatkę',
+    'memory.delete_note': 'Usuń notatkę',
+    'memory.delete_note_confirm': 'Ta notatka zostanie trwale usunięta.',
 
     // Wallet View
     'wallet.title': 'Budżet i katalog modeli',
