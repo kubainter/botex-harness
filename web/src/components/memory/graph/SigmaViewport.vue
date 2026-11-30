@@ -447,9 +447,13 @@ function initRenderer() {
       renderEdgeLabels: false,
       labelRenderedSizeThreshold: 9,
       labelDensity: 1,
-      nodePickingPadding: 10,
+      // For a 12 px-radius planet, ratio 4 still leaves a 12 px visual diameter;
+      // padding makes the effective hit circle >=24 CSS px at fit-all zoom.
+      // Zooming farther in than 0.12 adds no useful precision, while graphs
+      // larger than ~400 nodes are meant to be explored above the label threshold.
+      nodePickingPadding: 12,
       minCameraRatio: 0.12,
-      maxCameraRatio: 8,
+      maxCameraRatio: 4,
       stagePadding: 40,
     },
   })

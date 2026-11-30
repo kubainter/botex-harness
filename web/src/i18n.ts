@@ -412,6 +412,14 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'memory.graph.tooltip.hintHover': 'Click to focus · double-click to open',
     'memory.graph.openDetails': 'Open details',
     'memory.graph.all': 'All',
+    'memory.graph.cluster': 'Cluster',
+    'memory.graph.degree': 'Degree',
+    'memory.graph.clusterNames.architecture': 'Architecture',
+    'memory.graph.clusterNames.security': 'Security',
+    'memory.graph.clusterNames.review': 'Review',
+    'memory.graph.clusterNames.modding': 'Modding',
+    'memory.graph.clusterNames.tasks': 'Tasks',
+    'memory.graph.clusterNames.general': 'Knowledge',
 
     // Wallet View
     'wallet.title': 'Budget & Model Catalog',
@@ -858,6 +866,14 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'memory.graph.tooltip.hintHover': 'Kliknij, aby sfokusować · podwójny klik otwiera notatkę',
     'memory.graph.openDetails': 'Otwórz szczegóły',
     'memory.graph.all': 'Wszystkie',
+    'memory.graph.cluster': 'Klaster',
+    'memory.graph.degree': 'Stopień',
+    'memory.graph.clusterNames.architecture': 'Architektura',
+    'memory.graph.clusterNames.security': 'Bezpieczeństwo',
+    'memory.graph.clusterNames.review': 'Review',
+    'memory.graph.clusterNames.modding': 'Modding',
+    'memory.graph.clusterNames.tasks': 'Zadania',
+    'memory.graph.clusterNames.general': 'Wiedza',
 
     // Wallet View
     'wallet.title': 'Budżet i katalog modeli',

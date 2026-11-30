@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "graphology": "^0.26.0",
+    "graphology-communities-louvain": "^2.0.2",
     "graphology-layout-forceatlas2": "^0.10.1",
     "lucide-vue-next": "^0.475.0",
     "marked": "^15.0.7",
