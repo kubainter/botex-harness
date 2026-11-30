@@ -414,9 +414,21 @@ DEFAULTS: Dict[str, Any] = {
                 "fast": "@cf/zai-org/glm-4.7-flash",
             },
             "model_fallbacks": {
-                "default": ["@cf/qwen/qwen3.8-27b", "@cf/zai-org/glm-4.7-flash"],
-                "coding": ["@cf/qwen/qwen3.8-27b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"],
-                "fast": ["@cf/qwen/qwen3.8-27b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"],
+                "default": [
+                    "@cf/qwen/qwen3.8-27b",
+                    "@cf/zai-org/glm-4.7-flash",
+                    "@cf/openai/gpt-oss-120b",
+                ],
+                "coding": [
+                    "@cf/qwen/qwen3.8-27b",
+                    "@cf/openai/gpt-oss-120b",
+                    "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                ],
+                "fast": [
+                    "@cf/qwen/qwen3.8-27b",
+                    "@cf/openai/gpt-oss-20b",
+                    "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                ],
             },
             "decisions_models": ["@cf/cloudflare/clef*", "@cf/cloudflare/clairic*"],
         },
