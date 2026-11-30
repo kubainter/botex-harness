@@ -53,7 +53,7 @@ logger = logging.getLogger(__name__)
 
 # --- Contract §1 defaults (must mirror get_recall_config() fallbacks) ---
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
-DEFAULT_OLLAMA_MODEL = "bielik:latest"
+DEFAULT_OLLAMA_MODEL = "Bielik-4.5B-v3.0-Instruct.Q4_K_M"
 DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_OPENROUTER_MODEL = "nvidia/nemotron-3.5-lightning:free"

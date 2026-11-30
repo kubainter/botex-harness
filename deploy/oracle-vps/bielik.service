@@ -1,9 +1,9 @@
-# BoteX Local LLM Router (Bielik-11B-v3.2 + passive on-demand models via llama.cpp).
+# BoteX Local LLM Router (dual-warm: Bielik-4.5B chat + Qwen3.5-9B curator via llama.cpp).
 # Background one-shot LLM: chat auto-titler, Memory Vault compaction,
 # intent classification, privacy pre-flight, Oracle Reclamation Shield.
 # Install: /etc/systemd/system/bielik.service
 [Unit]
-Description=BoteX Local LLM Router (llama.cpp, max 1 model in RAM)
+Description=BoteX Local LLM Router (llama.cpp, max 2 models in RAM)
 Documentation=https://huggingface.co/collections/speakleash/bielik-11b-v32
 After=network-online.target
 Wants=network-online.target
@@ -17,10 +17,11 @@ Group=botex
 Environment=BIELIK_BIN=/opt/llama.cpp/build/bin/llama-server
 Environment=BIELIK_MODELS_DIR=/opt/bielik/models
 
-# Router mode: serves all GGUFs in /opt/bielik/models with --models-max 1 so
-# switching between Bielik and Qwen happens passively on request without OOM.
+# Router mode: serves all GGUFs in /opt/bielik/models with --models-max 2 so the
+# chat slot (Bielik-4.5B Q4_K_M) and curator slot (Qwen3.5-9B) stay warm together;
+# a third on-demand model (Bielik-11B) evicts an LRU slot without OOM.
 # --load-mode mmap lets the kernel page cache retain pages across swaps.
-ExecStart=/opt/llama.cpp/build/bin/llama-server --models-dir /opt/bielik/models --models-preset /opt/botex/deploy/oracle-vps/models-preset.ini --models-max 1 --models-autoload --host 127.0.0.1 --port 8080 -c 16384 --threads 4 --load-mode mmap
+ExecStart=/opt/llama.cpp/build/bin/llama-server --models-dir /opt/bielik/models --models-preset /opt/botex/deploy/oracle-vps/models-preset.ini --models-max 2 --models-autoload --host 127.0.0.1 --port 8080 -c 16384 --threads 4 --load-mode mmap
 
 Restart=on-failure
 RestartSec=10
@@ -37,8 +38,9 @@ Nice=19
 IOSchedulingClass=idle
 IOWeight=7
 
-# Model ~6.3 GiB + 16k context KV (~1.6 GiB fp16) + runtime scratch (~9.5 GiB
-# anon peak; file-backed model pages are reclaimable mmap).
+# Dual-warm: 4.5B Q4_K_M (~2.7 GiB + 4k KV q8_0) + Qwen 9B (~5.3 GiB + 8k KV
+# q8_0) + runtime scratch; KV is pinned to one parallel slot per model and
+# quantized, so peak stays under the cap (file-backed pages reclaimable mmap).
 MemoryMax=12G
 LimitMEMLOCK=infinity
 

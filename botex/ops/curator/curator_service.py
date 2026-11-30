@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 
 # Default model configurations
 DEFAULT_PRIMARY_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
-DEFAULT_LOCAL_MODEL = "bielik:latest"
+DEFAULT_LOCAL_MODEL = "Bielik-4.5B-v3.0-Instruct.Q4_K_M"
 LOCK_MAX_STALE_SECONDS = 1800.0  # 30 minutes
 
 

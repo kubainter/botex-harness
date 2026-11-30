@@ -267,7 +267,7 @@ def _unload_ollama_model_sync(model_name: str = "") -> None:
         clean_base = base_url.rstrip("/").removesuffix("/v1")
         endpoint = f"{clean_base}/api/generate"
         payload = json.dumps(
-            {"model": model_name or "bielik-direct:latest", "keep_alive": 0}
+            {"model": model_name or "Bielik-4.5B-v3.0-Instruct.Q4_K_M", "keep_alive": 0}
         ).encode("utf-8")
         req = urllib.request.Request(
             endpoint, data=payload, headers={"Content-Type": "application/json"}

@@ -481,7 +481,7 @@ class WorkOrder:
 
 ANTIGRAVITY_EXCLUDED_HARNESSES = frozenset({"antigravity_ls", "antigravity_ls_mcp", "antigravity"})
 ANTIGRAVITY_EXCLUSION_REASON = "missing read-status API in L0"
-DEFAULT_OLLAMA_SUMMARY_MODEL = "SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M"
+DEFAULT_OLLAMA_SUMMARY_MODEL = "Bielik-4.5B-v3.0-Instruct.Q4_K_M"
 OLLAMA_SUMMARY_TIMEOUT_S = 2.5
 
 # Volatile substrings are scrubbed so identical failures on different
