@@ -132,7 +132,7 @@
             class="w-full text-left px-2.5 py-1.5 hover:bg-botex-800 flex items-center gap-1.5 text-[11px] min-w-0 transition"
             @click="onSearchPick(m.id)"
           >
-            <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: getNodeColor(m.kind) }"></span>
+            <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: clusterColorForNode(m) }"></span>
             <span class="truncate text-slate-200">{{ m.title || m.id }}</span>
             <span class="ml-auto shrink-0 max-w-[45%] truncate font-mono text-[9.5px] text-slate-500">{{ m.id }}</span>
           </button>
@@ -228,7 +228,12 @@
           </span>
         </div>
         <div class="text-[11px] font-mono text-cyan-400/90 truncate">ID: {{ tooltipNode.id }}</div>
+        <div class="flex items-center space-x-1.5 text-slate-300 text-[11px] min-w-0">
+          <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: clusterColorForNode(tooltipNode) }" aria-hidden="true"></span>
+          <span class="truncate">{{ t('memory.graph.cluster') }}: <b class="text-white">{{ clusterLabelForNode(tooltipNode) }}</b></span>
+        </div>
         <div class="flex items-center space-x-3 text-slate-300 text-[11px] pt-1">
+          <span>{{ t('memory.graph.degree') }}: <b class="text-white">{{ tooltipNode.in_degree + tooltipNode.out_degree }}</b></span>
           <span>{{ t('memory.graph.inbound') }}: <b class="text-white">{{ tooltipNode.in_degree }}</b></span>
           <span>{{ t('memory.graph.outbound') }}: <b class="text-white">{{ tooltipNode.out_degree }}</b></span>
         </div>
@@ -273,7 +278,7 @@
           @click="selectCluster(c.id)"
         >
           <span class="w-2 h-2 rounded-full inline-block" :style="{ backgroundColor: c.color }" aria-hidden="true"></span>
-          <span>{{ c.shortLabel }}</span>
+          <span>{{ clusterLabel(c) }}</span>
           <span class="text-[10px] opacity-75 font-mono">({{ c.count }})</span>
         </button>
       </div>
@@ -290,6 +295,8 @@
 import { ref, computed, onMounted, onUnmounted, watch, defineAsyncComponent } from 'vue'
 import { useI18n } from '../../i18n'
 import type { GraphNode, GraphEdge, GraphHealth } from '../../api/types'
+import { computePartition } from './graph/clusters'
+import type { ClusterDefinition, PartitionResult } from './graph/clusters'
 const { t } = useI18n()
 const SigmaViewport = defineAsyncComponent(() => import('./graph/SigmaViewport.vue'))
 const props = defineProps<{
@@ -304,123 +311,67 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'select-node', node: GraphNode): void
 }>()
-interface ClusterDef {
-  id: string
-  label: string
-  shortLabel: string
-  color: string
-  icon: string
-  targetX: number
-  targetY: number
+const LOUVAIN_ENABLED =
+  typeof localStorage === 'undefined' || localStorage.getItem('botex_graph_louvain') !== '0'
+const EMPTY_PARTITION: PartitionResult = {
+  assignments: new Map<string, string>(),
+  definitions: new Map<string, ClusterDefinition>(),
+  clusters: [],
 }
-const CLUSTERS: Record<string, ClusterDef> = {
-  architecture: {
-    id: 'architecture',
-    label: 'ARCHITEKTURA & VPS ORACLE',
-    shortLabel: 'Architektura',
-    color: '#38bdf8',
-    icon: '🏛️',
-    targetX: -320,
-    targetY: -200,
-  },
-  security: {
-    id: 'security',
-    label: 'BEZPIECZEŃSTWO & CODEQL',
-    shortLabel: 'Security',
-    color: '#10b981',
-    icon: '🛡️',
-    targetX: 320,
-    targetY: -200,
-  },
-  review: {
-    id: 'review',
-    label: 'CODE REVIEW & DEVIN',
-    shortLabel: 'Review',
-    color: '#c084fc',
-    icon: '🔍',
-    targetX: 320,
-    targetY: 220,
-  },
-  modding: {
-    id: 'modding',
-    label: 'RPG & MODDING WIEDŹMIN',
-    shortLabel: 'Modding',
-    color: '#fbbf24',
-    icon: '⚔️',
-    targetX: -320,
-    targetY: 220,
-  },
-  tasks: {
-    id: 'tasks',
-    label: 'RAPORTY & AUDYTY ZADAŃ',
-    shortLabel: 'Zadania',
-    color: '#94a3b8',
-    icon: '📋',
-    targetX: 0,
-    targetY: 340,
-  },
-  general: {
-    id: 'general',
-    label: 'BAZA WIEDZY PKM',
-    shortLabel: 'Wiedza',
-    color: '#64748b',
-    icon: '📚',
-    targetX: 0,
-    targetY: -60,
-  },
+const partition = ref<PartitionResult>(EMPTY_PARTITION)
+const partitionAssignmentsCache = new Map<string, string>()
+let partitionDefinitionsCache = new Map<string, ClusterDefinition>()
+function getNodeClusterId(node: GraphNode): string {
+  return partition.value.assignments.get(node.id) || 'kw:general'
 }
-function getNodeCluster(node: GraphNode): ClusterDef {
-  const tStr = ((node.tags || []).join(' ') + ' ' + (node.id || '') + ' ' + (node.title || '')).toLowerCase()
-  if (
-    tStr.includes('vps') ||
-    tStr.includes('oracle') ||
-    tStr.includes('architecture') ||
-    tStr.includes('harness') ||
-    tStr.includes('infra') ||
-    tStr.includes('systemd') ||
-    (tStr.includes('bielik') && !tStr.includes('eval'))
-  ) {
-    return CLUSTERS.architecture
-  }
-  if (
-    tStr.includes('security') ||
-    tStr.includes('codeql') ||
-    tStr.includes('cwe') ||
-    tStr.includes('taint') ||
-    tStr.includes('alert')
-  ) {
-    return CLUSTERS.security
-  }
-  if (
-    tStr.includes('review') ||
-    tStr.includes('devin') ||
-    tStr.includes('handoff') ||
-    tStr.includes('sprint') ||
-    tStr.includes('cr')
-  ) {
-    return CLUSTERS.review
-  }
-  if (
-    tStr.includes('modding') ||
-    tStr.includes('skellige') ||
-    tStr.includes('witcher') ||
-    tStr.includes('wiedźmin') ||
-    tStr.includes('script') ||
-    tStr.includes('rpg') ||
-    tStr.includes('sandbox')
-  ) {
-    return CLUSTERS.modding
-  }
-  if (
-    node.id.startsWith('mem_task_') ||
-    tStr.includes('task_') ||
-    tStr.includes('receipt') ||
-    tStr.includes('audit')
-  ) {
-    return CLUSTERS.tasks
-  }
-  return CLUSTERS.general
+function getClusterDefinition(clusterId: string): ClusterDefinition | null {
+  return partition.value.definitions.get(clusterId) || null
 }
+function clusterLabel(cluster: ClusterDefinition | null | undefined): string {
+  if (!cluster) return t('memory.graph.clusterNames.general')
+  return cluster.labelKey ? t(cluster.labelKey) : cluster.label
+}
+function clusterLabelForNode(node: GraphNode): string {
+  return clusterLabel(getClusterDefinition(getNodeClusterId(node)))
+}
+function clusterColorForNode(node: GraphNode): string {
+  return getClusterDefinition(getNodeClusterId(node))?.color || '#64748b'
+}
+function refreshPartition(datasetChanged: boolean) {
+  if (datasetChanged) {
+    partitionAssignmentsCache.clear()
+    partitionDefinitionsCache = new Map<string, ClusterDefinition>()
+  }
+  const previous =
+    partitionAssignmentsCache.size > 0 || partitionDefinitionsCache.size > 0
+      ? { assignments: partitionAssignmentsCache, definitions: partitionDefinitionsCache }
+      : null
+  const next = computePartition(props.nodes, props.edges, {
+    useLouvain: LOUVAIN_ENABLED,
+    previous,
+  })
+  partition.value = next
+  for (const [nodeId, clusterId] of next.assignments) {
+    partitionAssignmentsCache.set(nodeId, clusterId)
+  }
+  partitionDefinitionsCache = new Map(next.definitions)
+}
+// Dynamic clusters have no fixed taxonomy; seed them on a deterministic wide
+// grid so FA2 starts from separated galaxies instead of one central mass.
+const CLUSTER_CENTER_SLOTS: Array<[number, number]> = [
+  [-460, -300],
+  [0, -380],
+  [460, -300],
+  [-580, 0],
+  [580, 0],
+  [-460, 300],
+  [0, 380],
+  [460, 300],
+  [-240, -160],
+  [240, -160],
+  [-240, 180],
+  [240, 180],
+]
 const COLOR_MAP: Record<string, string> = {
   decision: '#a855f7',
   lesson: '#f59e0b',
@@ -441,14 +392,15 @@ function hashId(id: string): number {
   return h >>> 0
 }
 function placeNode(n: GraphNode): { x: number; y: number; color: string } {
-  const cluster = getNodeCluster(n)
+  const clusterId = getNodeClusterId(n)
+  const center = CLUSTER_CENTER_SLOTS[hashId(`center:${clusterId}`) % CLUSTER_CENTER_SLOTS.length]
   const h = hashId(n.id)
   const angle = ((h % 6283) / 1000) % (Math.PI * 2)
   const dist = 45 + ((h >>> 8) % 160)
   return {
-    x: cluster.targetX + Math.cos(angle) * dist,
-    y: cluster.targetY + Math.sin(angle) * dist,
-    color: cluster.color,
+    x: center[0] + Math.cos(angle) * dist,
+    y: center[1] + Math.sin(angle) * dist,
+    color: clusterColorForNode(n),
   }
 }
 // Active Galaxy Filter State
@@ -474,25 +426,13 @@ function onSearchEnter() {
 function onSearchPick(id: string) {
   focusNodeById(id)
 }
-const clusterList = computed(() => {
-  const counts = new Map<string, number>()
-  for (const n of props.nodes) {
-    const c = getNodeCluster(n)
-    counts.set(c.id, (counts.get(c.id) || 0) + 1)
-  }
-  return Object.values(CLUSTERS)
-    .filter((c) => (counts.get(c.id) || 0) > 0)
-    .map((c) => ({
-      ...c,
-      count: counts.get(c.id) || 0,
-    }))
-})
+const clusterList = computed(() => partition.value.clusters)
 // Nodes outside the selected cluster are rendered hidden by the viewport.
 const EMPTY_SET: ReadonlySet<string> = new Set()
 const hiddenIds = computed<ReadonlySet<string>>(() => {
   const id = activeClusterId.value
   if (!id) return EMPTY_SET
-  return new Set(props.nodes.filter((n) => getNodeCluster(n).id !== id).map((n) => n.id))
+  return new Set(props.nodes.filter((n) => getNodeClusterId(n) !== id).map((n) => n.id))
 })
 // DOM References
 const rootRef = ref<HTMLDivElement | null>(null)
@@ -608,7 +548,7 @@ const tooltipStyle = computed(() => {
   const w = containerRef.value?.clientWidth || window.innerWidth || 360
   const h = containerRef.value?.clientHeight || window.innerHeight || 600
   const cardW = Math.min(270, w - 24)
-  const cardH = isTooltipFocused.value ? 175 : 135
+  const cardH = isTooltipFocused.value ? 195 : 155
   const pad = 12
   let left = tooltipPos.value.x + 14
   let top = tooltipPos.value.y + 14
@@ -659,7 +599,7 @@ function selectCluster(clusterId: string | null) {
     viewportRef.value?.fitAll()
     return
   }
-  const memberIds = props.nodes.filter((n) => getNodeCluster(n).id === clusterId).map((n) => n.id)
+  const memberIds = props.nodes.filter((n) => getNodeClusterId(n) === clusterId).map((n) => n.id)
   viewportRef.value?.focusNodes(memberIds)
 }
 function resetView() {
@@ -739,6 +679,7 @@ watch(
   () => {
     const datasetChanged = props.datasetKey !== lastDatasetKey
     lastDatasetKey = props.datasetKey
+    refreshPartition(datasetChanged)
     if (datasetChanged) {
       activeClusterId.value = null
       focusedId.value = null
@@ -748,7 +689,7 @@ watch(
     if (
       activeClusterId.value &&
       props.nodes.length > 0 &&
-      !props.nodes.some((n) => getNodeCluster(n).id === activeClusterId.value)
+      !props.nodes.some((n) => getNodeClusterId(n) === activeClusterId.value)
     ) {
       activeClusterId.value = null
     }
@@ -759,6 +700,7 @@ watch(
       hoveredId.value = null
     }
   },
+  { immediate: true },
 )
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
