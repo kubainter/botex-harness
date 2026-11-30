@@ -971,6 +971,7 @@ async def test_provider_fallback_skips_open_circuit(tmp_path: Any):
     cfg = copy.deepcopy(load_config())
     cfg["provider_fallbacks"] = {"nvidia": ["openrouter-free", "google"]}
     cfg["providers"]["nvidia"]["models"]["default"] = "cand/nvidia"
+    cfg["providers"]["nvidia"]["model_fallbacks"] = {}
     cfg["providers"]["nvidia"]["retry"] = {"max_waits": 0}
     cfg["providers"]["google"]["models"]["default"] = "cand/google"
 

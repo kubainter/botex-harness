@@ -414,9 +414,21 @@ DEFAULTS: Dict[str, Any] = {
                 "fast": "@cf/zai-org/glm-4.7-flash",
             },
             "model_fallbacks": {
-                "default": ["@cf/qwen/qwen3.8-27b", "@cf/zai-org/glm-4.7-flash"],
-                "coding": ["@cf/qwen/qwen3.8-27b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"],
-                "fast": ["@cf/qwen/qwen3.8-27b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"],
+                "default": [
+                    "@cf/qwen/qwen3.8-27b",
+                    "@cf/zai-org/glm-4.7-flash",
+                    "@cf/openai/gpt-oss-120b",
+                ],
+                "coding": [
+                    "@cf/qwen/qwen3.8-27b",
+                    "@cf/openai/gpt-oss-120b",
+                    "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                ],
+                "fast": [
+                    "@cf/qwen/qwen3.8-27b",
+                    "@cf/openai/gpt-oss-20b",
+                    "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                ],
             },
             "decisions_models": ["@cf/cloudflare/clef*", "@cf/cloudflare/clairic*"],
         },
@@ -675,7 +687,11 @@ DEFAULTS: Dict[str, Any] = {
         # local free tier first, quota tiers as fallback. Env vars
         # BOTEX_RECALL_*_MODEL remain per-run overrides.
         "recall": {
-            "ollama": {"model": "bielik:latest", "enabled": True, "timeout_s": 12.0},
+            "ollama": {
+                "model": "Bielik-4.5B-v3.0-Instruct.Q4_K_M",
+                "enabled": True,
+                "timeout_s": 12.0,
+            },
             "nvidia": {
                 "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
                 "enabled": True,

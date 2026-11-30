@@ -599,9 +599,9 @@ _VALID_PROVIDERS_MAP: Dict[str, str] = {
 _KNOWN_DISPLAY_NAMES: Dict[str, str] = {
     "bielik-direct:latest": "Bielik Direct (Lokalny 11B)",
     "Bielik-11B-v3.2-Instruct.Q4_K_M": "Bielik 11B v3.2 Instruct (Lokalny)",
+    "Bielik-4.5B-v3.0-Instruct.Q4_K_M": "Bielik 4.5B Instruct (Lokalny, czat)",
     "Bielik-4.5B-v3.0-Instruct.Q8_0": "Bielik 4.5B Instruct (Lokalny, czat)",
     "Qwen3.5-9B-OBLITERATED.i1-Q4_K_M": "Qwen 3.5 9B Obliterated (Lokalny)",
-    "SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M": "Bielik 11B v3.0 Instruct (Ollama)",
     "liquid/lfm-2.5-2.6b:free": "Liquid LFM 2.5:free",
     "deepseek/deepseek-r1": "DeepSeek R1",
     "deepseek/deepseek-v3.2": "DeepSeek V3.2",
@@ -1012,7 +1012,7 @@ def get_consolidated_models(
         ollama_models = (ollama_cfg.get("models") if isinstance(ollama_cfg, dict) else None) or {}
         seed_ids = [s for s in ollama_models.values() if isinstance(s, str) and s.strip()]
         if not seed_ids:
-            seed_ids = ["SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M"]
+            seed_ids = ["Bielik-4.5B-v3.0-Instruct.Q4_K_M"]
         for slug in dict.fromkeys(seed_ids):
             if f"ollama:{slug}" not in entries_by_key:
                 _add_meta(

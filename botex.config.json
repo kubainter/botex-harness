@@ -46,6 +46,23 @@
         "default": "nvidia/nemotron-3-ultra-550b-a55b",
         "coding": "poolside/laguna-xs-2.1",
         "fast": "nvidia/nemotron-3.5-lightning-30b-a3b"
+      },
+      "model_fallbacks": {
+        "default": [
+          "nvidia/nemotron-3.5-super-vl-120b-a12b",
+          "moonshotai/kimi-k3.1-pro",
+          "mistralai/mistral-large-4-1t-a52b"
+        ],
+        "coding": [
+          "moonshotai/kimi-k3.1-pro",
+          "z-ai/glm-5.3-flash",
+          "minimaxai/minimax-m3.1-flash"
+        ],
+        "fast": [
+          "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "z-ai/glm-5.3-flash",
+          "google/gemma-3-12b-it"
+        ]
       }
     },
     "openrouter-free": {
@@ -83,12 +100,23 @@
         }
       },
       "models": {
-        "coding": "gemini-2.5-flash"
+        "default": "gemini-2.5-flash",
+        "coding": "gemini-2.5-flash",
+        "fast": "gemini-2.5-flash-lite"
       },
       "model_fallbacks": {
+        "default": [
+          "gemini-3-flash-preview",
+          "gemini-2.5-pro",
+          "gemini-2.5-flash-lite"
+        ],
         "coding": [
           "gemini-3-flash-preview",
           "gemini-2.5-pro"
+        ],
+        "fast": [
+          "gemini-3-flash-preview",
+          "gemini-2.5-flash"
         ]
       }
     },
@@ -125,14 +153,17 @@
       "model_fallbacks": {
         "default": [
           "@cf/qwen/qwen3.8-27b",
-          "@cf/zai-org/glm-4.7-flash"
+          "@cf/zai-org/glm-4.7-flash",
+          "@cf/openai/gpt-oss-120b"
         ],
         "coding": [
           "@cf/qwen/qwen3.8-27b",
+          "@cf/openai/gpt-oss-120b",
           "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
         ],
         "fast": [
           "@cf/qwen/qwen3.8-27b",
+          "@cf/openai/gpt-oss-20b",
           "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
         ]
       }
@@ -143,9 +174,22 @@
         "enabled": false
       },
       "models": {
-        "default": "SpeakLeash/bielik-11b-v3.1-instruct:Q4_K_M",
-        "coding": "SpeakLeash/bielik-11b-v3.1-instruct:Q4_K_M",
-        "fast": "SpeakLeash/bielik-11b-v3.1-instruct:Q4_K_M"
+        "default": "Bielik-4.5B-v3.0-Instruct.Q4_K_M",
+        "coding": "Qwen3.5-9B-OBLITERATED.i1-Q4_K_M",
+        "fast": "Bielik-4.5B-v3.0-Instruct.Q4_K_M"
+      },
+      "model_fallbacks": {
+        "default": [
+          "Qwen3.5-9B-OBLITERATED.i1-Q4_K_M",
+          "Bielik-11B-v3.2-Instruct.Q4_K_M"
+        ],
+        "coding": [
+          "Bielik-11B-v3.2-Instruct.Q4_K_M",
+          "Bielik-4.5B-v3.0-Instruct.Q4_K_M"
+        ],
+        "fast": [
+          "Qwen3.5-9B-OBLITERATED.i1-Q4_K_M"
+        ]
       }
     }
   },
@@ -223,7 +267,7 @@
   "analytics": {
     "digest_enabled": true,
     "digest_provider": "ollama",
-    "digest_model": "bielik-direct:latest"
+    "digest_model": "Bielik-4.5B-v3.0-Instruct.Q4_K_M"
   },
   "pricing": {
     "max_input_per_mtok": 2,
@@ -377,7 +421,7 @@
   "memory": {
     "recall": {
       "ollama": {
-        "model": "bielik:latest",
+        "model": "Bielik-4.5B-v3.0-Instruct.Q4_K_M",
         "enabled": true,
         "timeout_s": 12
       },
