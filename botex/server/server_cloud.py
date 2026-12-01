@@ -1150,10 +1150,7 @@ def _edge_unavailable_message(workspace_ref: str) -> str:
 
 def _emit_edge_resolution_miss(task_id: str, workspace_ref: str) -> str:
     message = _edge_unavailable_message(workspace_ref)
-    logger.warning(
-        "edge resolution missed for %s; refusing cloud fallback",
-        mask_secrets(str(workspace_ref or "").strip()),
-    )
+    logger.warning("edge resolution missed; refusing cloud fallback")
     get_emitter(task_id).emit(
         EventKind.ERROR,
         reason="edge_session_unavailable",

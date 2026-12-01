@@ -581,7 +581,7 @@ def _resolve_edge_or_miss(workspace_dir: str, task_id: str = ""):
         f"Edge workspace '{raw}' has no live edge session; refusing cloud fallback. "
         "Reconnect the edge runner or pass a local workspace path explicitly."
     )
-    logger.warning("edge resolution missed for %s; refusing cloud fallback", mask_secrets(raw))
+    logger.warning("edge resolution missed; refusing cloud fallback")
     if task_id:
         get_emitter(task_id).emit(
             EventKind.ERROR,
