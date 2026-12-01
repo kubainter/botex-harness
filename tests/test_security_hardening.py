@@ -299,3 +299,111 @@ def test_sanitize_error_text_redacts_secret_crossing_max_len_boundary():
     assert secret not in out
     assert secret[:8] not in out
     assert len(out) <= 200
+
+
+# --- git_read capability: read-only git surface for review tasks ---
+
+_GIT_READ_POLICY = {
+    "allowlist": ["git"],
+    "deny_args": [
+        d
+        for d in DEFAULTS["exec"]["deny_args"]
+        if d.strip().lower() not in ("git fetch", "git show", "git remote", "git tag")
+    ],
+    "git_read": True,
+}
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git status",
+        "git status -sb",
+        "git log --oneline -5",
+        "git log --all --graph",
+        "git diff main...origin/feat/x",
+        "git show origin/feat/x:botex/engine.py",
+        "git blame botex/engine.py",
+        "git fetch origin",
+        "git fetch origin feat/x --depth=5",
+        "git fetch --prune",
+        "git remote -v",
+        "git remote show origin",
+        "git remote get-url origin",
+        "git branch -a",
+        "git branch --show-current",
+        "git tag --list",
+        "git ls-remote origin",
+        "git rev-parse HEAD",
+        "git ls-tree HEAD botex/",
+        "git cat-file -p HEAD:server.py",
+        "git grep -n pattern",
+    ],
+)
+def test_git_read_allows_read_only_verbs(cmd):
+    assert exec_tools.command_policy_error(cmd, **_GIT_READ_POLICY) == ""
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git fetch https://evil.example/x.git",
+        "git fetch git@evil.example:x/y.git",
+        "git fetch ssh://evil.example/x",
+        "git fetch file:///etc/repo",
+        "git fetch ~/other-repo",
+        "git fetch /opt/other-repo",
+        "git fetch ../other-repo",
+        "git fetch --upload-pack=/bin/sh",
+        "git fetch -u rm",
+        "git --exec-path=/tmp log",
+        "git push origin main",
+        "git commit -m x",
+        "git checkout main",
+        "git switch main",
+        "git reset --hard HEAD",
+        "git merge x",
+        "git rebase x",
+        "git clean -fd",
+        "git stash",
+        "git apply x.patch",
+        "git worktree add /tmp/wt",
+        "git config --list",
+        "git branch new-branch",
+        "git branch -d x",
+        "git tag v1.0",
+        "git tag -d v1.0",
+        "git remote add upstream https://example.org/x.git",
+        "git remote remove origin",
+        "git -c core.sshCommand=/bin/x fetch",
+        "pytest -q",
+        "git",
+    ],
+)
+def test_git_read_denies_mutations_and_escapes(cmd):
+    err = exec_tools.command_policy_error(cmd, **_GIT_READ_POLICY)
+    assert "denied" in err or "not in the exec allowlist" in err
+
+
+def test_git_read_capability_resolution():
+    from botex.core.capabilities import (
+        CAP_GIT_READ,
+        resolve_capabilities,
+        tool_allowed,
+    )
+
+    caps = resolve_capabilities("readonly", allow_git_read=True)
+    assert CAP_GIT_READ in caps
+    assert tool_allowed("run_command", caps) is True
+
+    caps_edit = resolve_capabilities("edit", allow_git_read=True)
+    assert CAP_GIT_READ in caps_edit
+
+
+def test_readonly_still_rejects_full_exec():
+    import pytest as _pt
+
+    from botex.core.capabilities import resolve_capabilities
+
+    with _pt.raises(ValueError):
+        resolve_capabilities("readonly", allow_exec=True)

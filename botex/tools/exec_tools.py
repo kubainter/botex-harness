@@ -113,6 +113,90 @@ def _node_inline_eval(args: List[str]) -> bool:
 
 _PWSH_BINARIES = frozenset({"pwsh", "pwsh-preview", "powershell"})
 
+# Read-only git surface for the ``git_read`` capability (code review etc.):
+# a curated verb allowlist plus per-verb argument hygiene. Everything not
+# listed — mutations, worktree escapes, helper-exec flags — stays denied.
+_GIT_READ_VERBS = frozenset(
+    {
+        "status",
+        "log",
+        "diff",
+        "show",
+        "blame",
+        "annotate",
+        "ls-remote",
+        "ls-tree",
+        "ls-files",
+        "cat-file",
+        "rev-parse",
+        "rev-list",
+        "describe",
+        "shortlog",
+        "reflog",
+        "branch",
+        "tag",
+        "grep",
+        "fetch",
+        "remote",
+    }
+)
+_GIT_LIST_ONLY_VERBS = frozenset({"branch", "tag"})
+_GIT_REMOTE_READ_SUBVERBS = frozenset({"-v", "show", "get-url"})
+_GIT_URLISH_RE = re.compile(r"(://|^[\w.-]+@[\w.-]+:|^file:|^~)", re.IGNORECASE)
+_GIT_ABS_PATH_RE = re.compile(r"^([/\\]|[A-Za-z]:[/\\])")
+
+
+def _git_read_policy(tokens: List[str]) -> str:
+    """Per-command gate for the ``git_read`` capability. ``command_policy_error``
+    runs this only after the allowlist/denylist pass, with the three broad
+    ``git fetch|show|remote`` deny entries lifted — this gate replaces them
+    with a positive verb allowlist and argument hygiene."""
+    if _binary_name(tokens[0]) != "git":
+        return ""
+    args = tokens[1:]
+    for tok in args:
+        low = tok.lower()
+        if low == "--exec-path" or low.startswith("--exec-path="):
+            return "denied: git_read forbids helper-exec flags (--exec-path)"
+    verb_idx = next((i for i, t in enumerate(args) if not t.startswith("-")), -1)
+    if verb_idx < 0:
+        return "denied: git_read requires an explicit read-only git verb"
+    verb = args[verb_idx].lower()
+    if verb not in _GIT_READ_VERBS:
+        return f"denied: git verb '{verb}' is outside the read-only allowlist"
+    tail = args[verb_idx + 1 :]
+    positional = [t for t in tail if not t.startswith("-")]
+    if verb == "fetch":
+        for tok in tail:
+            low = tok.lower()
+            if (
+                low in ("--upload-pack", "-u")
+                or low.startswith("--upload-pack=")
+                or _GIT_URLISH_RE.search(tok)
+                or _GIT_ABS_PATH_RE.match(tok)
+            ):
+                return "denied: git_read fetch accepts configured remote names only"
+    elif verb in _GIT_LIST_ONLY_VERBS:
+        deny_flags = {
+            "-d",
+            "-m",
+            "-c",
+            "-f",
+            "--delete",
+            "--move",
+            "--copy",
+            "--force",
+            "--set-upstream-to",
+            "--unset-upstream",
+        }
+        if positional or any(t.lower() in deny_flags for t in tail):
+            return f"denied: git_read {verb} is list-only"
+    elif verb == "remote":
+        sub = positional[0] if positional else "-v"
+        if sub.lower() not in _GIT_REMOTE_READ_SUBVERBS:
+            return "denied: git_read remote is read-only (bare/-v/show/get-url)"
+    return ""
+
 
 def _pwsh_param_name(token: str) -> str:
     """Normalize a PowerShell parameter token: strip dashes and ':value'/'=value' tails."""
@@ -156,7 +240,13 @@ def _pwsh_policy_error(args: List[str]) -> str:
     return ""
 
 
-def command_policy_error(command: str, *, allowlist: List[str], deny_args: List[str]) -> str:
+def command_policy_error(
+    command: str,
+    *,
+    allowlist: List[str],
+    deny_args: List[str],
+    git_read: bool = False,
+) -> str:
     """Return a policy error for a command, or an empty string if allowed."""
     try:
         tokens = _split_command(command)
@@ -183,6 +273,10 @@ def command_policy_error(command: str, *, allowlist: List[str], deny_args: List[
     hit = _deny_hit(tokens, deny_args)
     if hit:
         return f"Argument '{hit}' is denied by exec policy."
+    if git_read:
+        git_err = _git_read_policy(tokens)
+        if git_err:
+            return git_err
     return ""
 
 
@@ -217,12 +311,15 @@ async def run_command(
     deny_args: List[str],
     timeout_s: int = 120,
     max_output_bytes: int = 20000,
+    git_read: bool = False,
 ) -> Dict[str, Any]:
     """
     Execute ``command`` inside ``workspace_root`` under the configured policy.
     Returns a dict: ok, exit_code, stdout (masked, truncated), timed_out.
     """
-    policy_error = command_policy_error(command, allowlist=allowlist, deny_args=deny_args)
+    policy_error = command_policy_error(
+        command, allowlist=allowlist, deny_args=deny_args, git_read=git_read
+    )
     if policy_error:
         return {"ok": False, "error": policy_error}
 

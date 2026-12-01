@@ -320,5 +320,6 @@ class LocalToolExecutor(ToolExecutor):
                 deny_args=exec_cfg.get("deny_args", []),
                 timeout_s=int(exec_cfg.get("timeout_s", 120)),
                 max_output_bytes=int(exec_cfg.get("max_output_bytes", 20000)),
+                git_read=bool(exec_cfg.get("git_read")),
             )
         return {"ok": False, "error": f"Unsupported tool '{tool_name}'."}
