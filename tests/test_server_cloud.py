@@ -383,6 +383,136 @@ def test_tasks_lifecycle(client):
         assert task_entry["status"] in ("QUEUED", "RUNNING", "DONE")
 
 
+def test_create_task_rejects_edge_ref_without_live_session(client):
+    server_cloud._EDGE_SESSIONS.pop("host_missing:ws_1234abcd", None)
+    before = set(server_cloud._TASKS)
+
+    resp = client.post(
+        "/api/tasks",
+        json={
+            "task": "edge miss",
+            "mode": "readonly",
+            "provider": "openrouter",
+            "workspace_dir": "edge://host_missing/ws_1234abcd",
+        },
+    )
+
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert detail["status"] == "EDGE_SESSION_UNAVAILABLE"
+    assert "refusing cloud fallback" in detail["message"]
+    assert set(server_cloud._TASKS) == before
+
+
+def test_create_task_accepts_live_edge_session(client):
+    rec = server_cloud.DeviceTokenRecord(
+        jti="edgejti1",
+        device_id="host_edge01",
+        workspace_id="ws_abcdef123456",
+        digest_sha256="a" * 64,
+    )
+    sess = server_cloud._EdgeSession(
+        websocket=SimpleNamespace(),
+        token_record=rec,
+        device_id="host_edge01",
+        workspace_id="ws_abcdef123456",
+        capabilities={},
+    )
+    server_cloud._EDGE_SESSIONS[sess.session_key] = sess
+    try:
+        with patch("botex.server_cloud._run_task_worker", new=AsyncMock()):
+            resp = client.post(
+                "/api/tasks",
+                json={
+                    "task": "edge live",
+                    "mode": "readonly",
+                    "provider": "openrouter",
+                    "workspace_dir": "edge://host_edge01/ws_abcdef123456",
+                },
+            )
+        assert resp.status_code == 202
+        task_id = resp.json()["task_id"]
+        assert server_cloud._TASKS[task_id]["request"]["workspace_dir"] == (
+            "edge://host_edge01/ws_abcdef123456"
+        )
+    finally:
+        server_cloud._EDGE_SESSIONS.pop(sess.session_key, None)
+
+
+def test_run_task_worker_edge_session_lost_fails_closed(monkeypatch):
+    task_id = "edgelost01"
+    req = server_cloud.TaskCreateRequest(
+        task="edge lost",
+        mode="readonly",
+        provider="openrouter",
+        workspace_dir="edge://host_missing/ws_1234abcd",
+    )
+    server_cloud._TASKS[task_id] = {
+        "task_id": task_id,
+        "task": req.task,
+        "request": req.model_dump(exclude_none=True),
+        "status": "QUEUED",
+        "created_at": 0.0,
+        "finished_at": None,
+        "result": None,
+        "result_data": None,
+        "async_task": None,
+    }
+    monkeypatch.setattr(server_cloud, "_save_task_persistent", lambda *args, **kwargs: None)
+
+    async def forbidden_run(**kwargs):
+        raise AssertionError("cloud fallback must not execute")
+
+    monkeypatch.setattr(server_cloud, "run_botex_task", forbidden_run)
+    try:
+        asyncio.run(server_cloud._run_task_worker(task_id, req))
+        entry = server_cloud._TASKS[task_id]
+        assert entry["status"] == "FAILED"
+        assert entry["result_data"]["status"] == "EDGE_SESSION_UNAVAILABLE"
+        assert entry["result_data"]["execution_host"]["type"] == "unexecuted"
+        events = server_cloud.get_emitter(task_id).tail()
+        assert any(
+            ev["kind"] == "error" and ev["data"].get("reason") == "edge_session_unavailable"
+            for ev in events
+        )
+    finally:
+        server_cloud._TASKS.pop(task_id, None)
+
+
+def test_run_task_worker_records_cloud_execution_host(monkeypatch):
+    task_id = "cloudhost01"
+    req = server_cloud.TaskCreateRequest(
+        task="cloud telemetry",
+        mode="readonly",
+        provider="openrouter",
+        workspace_dir="",
+    )
+    server_cloud._TASKS[task_id] = {
+        "task_id": task_id,
+        "task": req.task,
+        "request": req.model_dump(exclude_none=True),
+        "status": "QUEUED",
+        "created_at": 0.0,
+        "finished_at": None,
+        "result": None,
+        "result_data": None,
+        "async_task": None,
+    }
+    monkeypatch.setattr(server_cloud, "_save_task_persistent", lambda *args, **kwargs: None)
+
+    async def fake_run(**kwargs):
+        return {"ok": True, "status": "DONE", "summary": "done"}
+
+    monkeypatch.setattr(server_cloud, "run_botex_task", fake_run)
+    try:
+        asyncio.run(server_cloud._run_task_worker(task_id, req))
+        entry = server_cloud._TASKS[task_id]
+        assert entry["status"] == "DONE"
+        assert entry["result_data"]["execution_host"] == {"type": "cloud"}
+    finally:
+        server_cloud._TASKS.pop(task_id, None)
+
+
 def test_task_detail_get_marks_collected(client):
     """DCP: GET /api/tasks/{id} returning a terminal payload marks the task
     collected (accounting-only) and clears it from the uncollected filter."""

@@ -72,7 +72,7 @@ targeted + integration tests.
 | `botex/core/meta_harness.py` | `SpiralTracker`, `classify_task_taxonomy`, `is_infra_failure`, `get_relevant_meta_lessons`, `extract_meta_lesson`, `pack_lessons_within_budget`, `+4 more` | `test_meta_harness.py` |
 | `botex/core/state.py` | `CanonicalAgentTurn`, `InFlightTaskState`, `save_inflight_checkpoint`, `load_inflight_checkpoints`, `clear_inflight_checkpoint` | `test_context_inclusion.py`, `test_edge_ws_gateway.py`, `test_state_checkpoint.py` |
 | `botex/core/swarm_store.py` | `migrate_swarm_store`, `get_swarm_store_conn`, `close_swarm_store_dbs`, `register_bot`, `get_bot`, `list_bots`, `+27 more` | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_edge_qos_daemon.py`, `test_edge_ws_gateway.py`, +4 more |
-| `botex/core/tool_executor.py` | `ToolExecutor`, `LocalToolExecutor`, `register_edge_executor_resolver`, `resolve_edge_executor` | `test_edge_ws_gateway.py`, `test_engine_memory_handoff.py`, `test_tool_executor.py` |
+| `botex/core/tool_executor.py` | `ToolExecutor`, `LocalToolExecutor`, `register_edge_executor_resolver`, `register_edge_workspace_registry`, `is_edge_workspace_reference`, `edge_executor_identity`, `+2 more` | `test_edge_ws_gateway.py`, `test_engine_memory_handoff.py`, `test_tool_executor.py` |
 | `botex/core/tracing.py` | `NullSpan`, `get_tracer`, `get_current_trace_id`, `start_span`, `resolve_tracing_config`, `init_tracing` | `test_tracing.py`, `test_tracing_wiring.py` |
 | `botex/core/work_orders.py` | `WorkOrderStatus`, `VerifySpec`, `HandoffPolicy`, `CostLedger`, `AttemptRecord`, `WorkOrder`, `+5 more` | `test_work_order_supervisor.py` |
 

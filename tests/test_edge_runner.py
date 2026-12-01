@@ -23,6 +23,7 @@ import json
 import logging
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -744,10 +745,65 @@ def test_start_task_local_workspace_unchanged(monkeypatch):
     assert seen[0]["workspace_dir"] == server.resolve_workspace("")
 
 
+def test_start_task_rejects_edge_ref_without_session(monkeypatch):
+    import server
+
+    monkeypatch.setattr(server, "resolve_edge_executor", lambda wid: None)
+
+    res = asyncio.run(
+        server.start_task(
+            task="t",
+            workspace_dir="edge://dev-missing/ws_1234abcd",
+            provider="openrouter",
+        )
+    )
+
+    assert res["ok"] is False
+    assert res["status"] == "EDGE_SESSION_UNAVAILABLE"
+    assert "refusing cloud fallback" in res["message"]
+    assert res["task_id"] not in server._TASKS
+
+
+def test_start_task_rejects_opaque_workspace_id_without_session(monkeypatch):
+    import server
+
+    monkeypatch.setattr(server, "resolve_edge_executor", lambda wid: None)
+
+    res = asyncio.run(
+        server.start_task(task="t", workspace_dir="ws_1234abcd", provider="openrouter")
+    )
+
+    assert res["status"] == "EDGE_SESSION_UNAVAILABLE"
+    assert res["task_id"] not in server._TASKS
+
+
+def test_run_subagent_rejects_edge_ref_without_session(monkeypatch):
+    import server
+
+    monkeypatch.setattr(server, "resolve_edge_executor", lambda wid: None)
+
+    result = asyncio.run(
+        server.run_subagent(
+            task="t",
+            workspace_dir="edge://dev-missing/ws_1234abcd",
+            provider="openrouter",
+        )
+    )
+
+    payload = result.structured_content
+    assert payload["status"] == "EDGE_SESSION_UNAVAILABLE"
+    assert payload["execution_host"] == {
+        "type": "unexecuted",
+        "reason": "edge_session_unavailable",
+    }
+
+
 def test_run_subagent_routes_edge_executor(monkeypatch):
     import server
 
-    sentinel = object()
+    sentinel = SimpleNamespace(
+        _session=SimpleNamespace(device_id="dev-edge", workspace_id="edge-ws-9")
+    )
     seen: list = []
     monkeypatch.setattr(server, "resolve_edge_executor", lambda wid: seen.append(wid) or sentinel)
     captured: dict = {}
@@ -772,6 +828,11 @@ def test_run_subagent_routes_edge_executor(monkeypatch):
     assert captured["workspace_dir"] == server.resolve_workspace("")
     assert captured["workspace_dir"] != "edge-ws-9"
     assert result.structured_content["status"] == "DONE"
+    assert result.structured_content["execution_host"] == {
+        "type": "edge",
+        "device_id": "dev-edge",
+        "workspace_id": "edge-ws-9",
+    }
 
 
 def test_run_subagent_local_path_no_executor(monkeypatch):
@@ -791,8 +852,9 @@ def test_run_subagent_local_path_no_executor(monkeypatch):
         }
 
     monkeypatch.setattr(server, "run_botex_task", fake_engine)
-    asyncio.run(server.run_subagent(task="t", workspace_dir="", provider="openrouter"))
+    result = asyncio.run(server.run_subagent(task="t", workspace_dir="", provider="openrouter"))
     assert captured["tool_executor"] is None
+    assert result.structured_content["execution_host"] == {"type": "cloud"}
 
 
 def test_cli_edge_loads_botex_env_file(tmp_path, monkeypatch):

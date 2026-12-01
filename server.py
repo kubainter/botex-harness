@@ -93,7 +93,7 @@ from botex.core.blackbox import (
 from botex.core.blackbox import (
     record_incident as _record_incident,
 )
-from botex.core.events import drop_emitter
+from botex.core.events import EventKind, drop_emitter, get_emitter
 from botex.core.swarm_store import (
     get_active_leases as _get_active_leases,
 )
@@ -156,8 +156,14 @@ from botex.server.task_store import (
 )
 
 try:
-    from botex.core.tool_executor import resolve_edge_executor
+    from botex.core.tool_executor import (
+        execution_host_metadata,
+        is_edge_workspace_reference,
+        resolve_edge_executor,
+    )
 except ImportError:
+    execution_host_metadata = None
+    is_edge_workspace_reference = None
     resolve_edge_executor = None
 
 mcp = MCPServer("BoteX-Harness")
@@ -560,6 +566,32 @@ def _resolve_call_origin(origin: str = "") -> str:
     return sanitize_origin_claim(origin or "") or get_mcp_client_origin("botex")
 
 
+def _resolve_edge_or_miss(workspace_dir: str, task_id: str = ""):
+    """Resolve a live edge executor; fail closed when the reference is explicitly edge-like."""
+    raw = str(workspace_dir or "").strip()
+    edge_exec = None
+    if resolve_edge_executor is not None and raw:
+        edge_exec = resolve_edge_executor(raw)
+    if edge_exec is not None:
+        return edge_exec, ""
+    is_edge_ref = bool(is_edge_workspace_reference(raw)) if is_edge_workspace_reference else False
+    if not raw or not is_edge_ref:
+        return None, ""
+    message = (
+        f"Edge workspace '{raw}' has no live edge session; refusing cloud fallback. "
+        "Reconnect the edge runner or pass a local workspace path explicitly."
+    )
+    logger.warning("edge resolution missed for %s; refusing cloud fallback", mask_secrets(raw))
+    if task_id:
+        get_emitter(task_id).emit(
+            EventKind.ERROR,
+            reason="edge_session_unavailable",
+            workspace_ref=raw,
+            message=message,
+        )
+    return None, message
+
+
 # ---------------------------------------------------------------------------
 # Tethered Bots visibility — Cloud Soul store + edge fast-cache fallbacks
 # ---------------------------------------------------------------------------
@@ -815,9 +847,16 @@ async def start_task(
         }
     effective_origin = _resolve_call_origin(origin)
     task_id = uuid.uuid4().hex[:12]
-    edge_exec = None
-    if resolve_edge_executor is not None and workspace_dir and str(workspace_dir).strip():
-        edge_exec = resolve_edge_executor(str(workspace_dir).strip())
+    edge_exec, edge_miss = _resolve_edge_or_miss(workspace_dir, task_id)
+    if edge_miss:
+        return {
+            "ok": False,
+            "task_id": task_id,
+            "status": "EDGE_SESSION_UNAVAILABLE",
+            "failure_kind": "workspace_or_security",
+            "message": edge_miss,
+            "origin": effective_origin,
+        }
     kwargs = {
         "task": task,
         "files": files,
@@ -1104,9 +1143,24 @@ async def run_subagent(
             structured_content=err_res,
         )
     provider = _resolved_prov
-    edge_exec = None
-    if resolve_edge_executor is not None and workspace_dir and str(workspace_dir).strip():
-        edge_exec = resolve_edge_executor(str(workspace_dir).strip())
+    edge_reject_id = uuid.uuid4().hex[:12]
+    edge_exec, edge_miss = _resolve_edge_or_miss(workspace_dir, edge_reject_id)
+    if edge_miss:
+        err_res = {
+            **_err_base,
+            "task_id": edge_reject_id,
+            "status": "EDGE_SESSION_UNAVAILABLE",
+            "failure_kind": "workspace_or_security",
+            "message": edge_miss,
+            "execution_host": {
+                "type": "unexecuted",
+                "reason": "edge_session_unavailable",
+            },
+        }
+        return CallToolResult(
+            content=[TextContent(type="text", text=_format_result_text(err_res))],
+            structured_content=err_res,
+        )
     # Edge workspaces are logical IDs — local checkpoints/offloads still need
     # a real dir, so fall back to the default workspace as local scratch.
     local_scratch = resolve_workspace("") if edge_exec is not None else None
@@ -1139,6 +1193,8 @@ async def run_subagent(
     )
 
     effective_origin = _resolve_call_origin(origin)
+    if execution_host_metadata is not None:
+        res["execution_host"] = execution_host_metadata(edge_exec, host_kind="cloud")
     res = _masked_result(res)
     res["origin"] = effective_origin
     res = _offload_report(

@@ -128,7 +128,10 @@ from botex.core.swarm_store import (
 )
 from botex.core.tool_executor import (
     ToolExecutor,
+    execution_host_metadata,
+    is_edge_workspace_reference,
     register_edge_executor_resolver,
+    register_edge_workspace_registry,
 )
 from botex.engine import run_botex_task
 from botex.events import EventKind, emitter_or_none, get_emitter
@@ -1109,9 +1112,55 @@ def _resolve_edge_session(workspace_ref: str) -> Optional[_EdgeSession]:
     return matches[0]
 
 
+def _registered_edge_workspace_ref(workspace_ref: str) -> bool:
+    raw = str(workspace_ref or "").strip()
+    if not raw:
+        return False
+    if raw in _EDGE_SESSIONS or any(s.workspace_id == raw for s in _EDGE_SESSIONS.values()):
+        return True
+    try:
+        tokens = _edge_token_store().list_tokens(include_revoked=True)
+    except Exception:
+        return False
+    if any(str(tok.get("workspace_id") or "") == raw for tok in tokens):
+        return True
+    if ":" in raw:
+        dev, ws = raw.split(":", 1)
+        return any(
+            str(tok.get("device_id") or "") == dev and str(tok.get("workspace_id") or "") == ws
+            for tok in tokens
+        )
+    return False
+
+
 def _resolve_active_edge_executor(workspace_ref: str) -> Optional[ToolExecutor]:
     sess = _resolve_edge_session(workspace_ref)
-    return sess.executor if sess is not None else None
+    if sess is None or not sess.is_live():
+        return None
+    return sess.executor
+
+
+def _edge_unavailable_message(workspace_ref: str) -> str:
+    raw = str(workspace_ref or "").strip()
+    return (
+        f"Edge workspace '{raw}' has no live edge session; refusing cloud fallback. "
+        "Reconnect the edge runner or pass a local workspace path explicitly."
+    )
+
+
+def _emit_edge_resolution_miss(task_id: str, workspace_ref: str) -> str:
+    message = _edge_unavailable_message(workspace_ref)
+    logger.warning(
+        "edge resolution missed for %s; refusing cloud fallback",
+        mask_secrets(str(workspace_ref or "").strip()),
+    )
+    get_emitter(task_id).emit(
+        EventKind.ERROR,
+        reason="edge_session_unavailable",
+        workspace_ref=str(workspace_ref or "").strip(),
+        message=message,
+    )
+    return message
 
 
 async def _close_sessions_for_jti(jti: str) -> int:
@@ -1454,6 +1503,7 @@ async def _analytics_digest_loop() -> None:
 @asynccontextmanager
 async def _base_lifespan(app: FastAPI):
     register_edge_executor_resolver(_resolve_active_edge_executor)
+    register_edge_workspace_registry(_registered_edge_workspace_ref)
     _INTERRUPTED_INFLIGHT_TASKS.clear()
     try:
         checkpoints = load_inflight_checkpoints(resolve_workspace(""))
@@ -1488,6 +1538,7 @@ async def _base_lifespan(app: FastAPI):
         yield
     finally:
         register_edge_executor_resolver(None)
+        register_edge_workspace_registry(None)
         if not warmup_task.done():
             try:
                 # Allow a short grace period for in-flight tasks to finish safely
@@ -2447,6 +2498,22 @@ async def _run_task_worker(task_id: str, req: TaskCreateRequest) -> None:
             )
         # Bounded concurrency: enforce engine semaphore
         edge_exec = _resolve_active_edge_executor(req.workspace_dir)
+        if edge_exec is None and is_edge_workspace_reference(req.workspace_dir):
+            edge_miss = _emit_edge_resolution_miss(task_id, req.workspace_dir)
+            persist_ws = ""
+            entry["status"] = "FAILED"
+            entry["result"] = edge_miss
+            entry["result_data"] = {
+                "ok": False,
+                "status": "EDGE_SESSION_UNAVAILABLE",
+                "failure_kind": "workspace_or_security",
+                "message": edge_miss,
+                "execution_host": {
+                    "type": "unexecuted",
+                    "reason": "edge_session_unavailable",
+                },
+            }
+            return
         effective_ws = (
             resolve_workspace("") if edge_exec is not None else resolve_workspace(req.workspace_dir)
         )
@@ -2480,6 +2547,7 @@ async def _run_task_worker(task_id: str, req: TaskCreateRequest) -> None:
                 progress_cb=lambda kind, **data: em.emit(kind, **data),
                 tool_executor=edge_exec,
             )
+            res["execution_host"] = execution_host_metadata(edge_exec, host_kind="cloud")
             entry["result_data"] = botex_server.mask_secrets_recursive(res)
             entry["result"] = mask_secrets(res.get("summary") or res.get("message") or "")
             entry["status"] = "DONE" if res.get("ok") else res.get("status", "FAILED")
@@ -2499,7 +2567,12 @@ async def _run_task_worker(task_id: str, req: TaskCreateRequest) -> None:
         masked_err = mask_secrets(str(exc))
         entry["status"] = "FAILED"
         entry["result"] = f"Task execution failed: {masked_err}"
-        entry["result_data"] = {"ok": False, "status": "ERROR", "error": masked_err}
+        entry["result_data"] = {
+            "ok": False,
+            "status": "ERROR",
+            "error": masked_err,
+            "execution_host": execution_host_metadata(edge_exec, host_kind="cloud"),
+        }
     finally:
         if isinstance(edge_exec, RemoteWssToolExecutor):
             edge_exec.clear_task_cache(task_id)
@@ -2574,6 +2647,19 @@ async def create_task(
         req.budget_limit_usd = 25.0
     if req.files and len(req.files) > 200:
         req.files = req.files[:200]
+
+    if _resolve_active_edge_executor(req.workspace_dir) is None and is_edge_workspace_reference(
+        req.workspace_dir
+    ):
+        edge_miss = _emit_edge_resolution_miss(uuid.uuid4().hex[:12], req.workspace_dir)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "ok": False,
+                "status": "EDGE_SESSION_UNAVAILABLE",
+                "message": edge_miss,
+            },
+        )
 
     task_id = uuid.uuid4().hex[:12]
     entry = {
