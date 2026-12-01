@@ -79,6 +79,15 @@
       </div>
     </div>
 
+    <!-- Stats degraded notice -->
+    <div
+      v-if="store.statsError"
+      role="status"
+      class="p-3 rounded-xl bg-amber-950/40 border border-amber-700/50 text-xs text-amber-200"
+    >
+      {{ t('truth.gate.statsError') }}
+    </div>
+
     <!-- Seed result notice -->
     <div
       v-if="store.seedMessage !== null"
