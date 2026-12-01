@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib
 import importlib.abc
 import importlib.util
+import os
 import sys
 from typing import Dict
 
@@ -92,6 +93,27 @@ class _AliasLoader(importlib.abc.Loader):
         pass
 
 
+class _CollidingAliasLoader(importlib.abc.Loader):
+    def __init__(self, canonical_name: str, name: str, domain: str):
+        self.canonical_name = canonical_name
+        self.name = name
+        self.domain = domain
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        pkg = sys.modules.get(__name__)
+        if pkg is None:
+            raise ImportError(f"parent package {__name__} is not initialized")
+        package_root = next(iter(pkg.__path__))
+        module.__path__ = [os.path.join(package_root, self.domain)]
+        mod = importlib.import_module(self.canonical_name)
+        mod.__path__ = module.__path__
+        sys.modules[module.__spec__.name] = mod
+        setattr(pkg, self.name, mod)
+
+
 class _LegacyFinder(importlib.abc.MetaPathFinder):
     def __init__(self, mapping: Dict[str, str]):
         self.mapping = mapping
@@ -101,14 +123,19 @@ class _LegacyFinder(importlib.abc.MetaPathFinder):
             parts = fullname.split(".")
             if len(parts) == 2:
                 name = parts[1]
-                # Never intercept domain package directory imports
-                if name in DOMAIN_PACKAGES:
+                # Never intercept non-colliding domain package directory imports.
+                if name in DOMAIN_PACKAGES and name not in COLLIDING_DOMAINS:
                     return None
                 if name in self.mapping:
                     domain = self.mapping[name]
                     canonical_name = f"botex.{domain}.{name}"
+                    loader_type = (
+                        _CollidingAliasLoader
+                        if name in COLLIDING_DOMAINS and name == domain
+                        else _AliasLoader
+                    )
                     return importlib.util.spec_from_loader(
-                        fullname, _AliasLoader(canonical_name, name, domain)
+                        fullname, loader_type(canonical_name, name, domain)
                     )
         return None
 
@@ -131,17 +158,3 @@ def __getattr__(name: str):
         globals()[name] = mod
         return mod
     raise AttributeError(f"module 'botex' has no attribute '{name}'")
-
-
-# Setup colliding aliases eagerly so domain packages and module aliases coexist
-for _cname in COLLIDING_DOMAINS:
-    try:
-        _can_name = f"botex.{_cname}.{_cname}"
-        _cmod = importlib.import_module(_can_name)
-        _dom = sys.modules.get(f"botex.{_cname}")
-        if _dom and hasattr(_dom, "__path__"):
-            _cmod.__path__ = _dom.__path__
-        sys.modules[f"botex.{_cname}"] = _cmod
-        globals()[_cname] = _cmod
-    except Exception:
-        pass

@@ -32,8 +32,13 @@ facade land in ``botex/__init__.py``.
 from __future__ import annotations
 
 import importlib
+import json
+import os
 import pkgutil
+import subprocess
 import sys
+import textwrap
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -138,3 +143,121 @@ def test_patch_via_legacy_path(name, attr):
     with patch(f"botex.{name}.{attr}") as mocked:
         assert getattr(canonical, attr) is mocked
     assert getattr(canonical, attr) is original
+
+
+def _run_fresh_import_probe(script: str) -> dict:
+    env = os.environ.copy()
+    root = Path(__file__).resolve().parents[1]
+    env["PYTHONPATH"] = str(root) + os.pathsep + env.get("PYTHONPATH", "")
+    env["BOTEX_DISABLE_DOTENV"] = "1"
+    proc = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(script)],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=root,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def test_import_botex_does_not_eagerly_load_colliding_domains_or_openai():
+    payload = _run_fresh_import_probe(
+        """
+        import json
+        import sys
+        import botex
+
+        print(json.dumps({
+            "providers": "botex.providers" in sys.modules,
+            "memory": "botex.memory" in sys.modules,
+            "skills": "botex.skills" in sys.modules,
+            "openai": "openai" in sys.modules,
+        }))
+        """
+    )
+    assert payload == {"providers": False, "memory": False, "skills": False, "openai": False}
+
+
+def test_colliding_from_imports_yield_legacy_modules_in_fresh_process():
+    payload = _run_fresh_import_probe(
+        """
+        import importlib
+        import json
+        import sys
+
+        expected = {
+            "providers": "normalize_response",
+            "memory": "save_memory",
+            "skills": "list_skills",
+        }
+        out = {}
+        for name, attr in expected.items():
+            namespace = {}
+            exec(f"from botex import {name}", namespace)
+            mod = namespace[name]
+            canonical = importlib.import_module(f"botex.{name}.{name}")
+            out[name] = {
+                "identity": mod is canonical,
+                "sys_identity": sys.modules[f"botex.{name}"] is canonical,
+                "attribute": hasattr(mod, attr),
+                "package_path": hasattr(mod, "__path__"),
+            }
+        out["openai_loaded"] = "openai" in sys.modules
+        print(json.dumps(out))
+        """
+    )
+    for name in ("providers", "memory", "skills"):
+        assert payload[name] == {
+            "identity": True,
+            "sys_identity": True,
+            "attribute": True,
+            "package_path": True,
+        }
+    assert payload["openai_loaded"] is False
+
+
+def test_colliding_submodule_imports_hit_domain_packages_in_fresh_process():
+    payload = _run_fresh_import_probe(
+        """
+        import json
+        import sys
+
+        cases = {
+            "providers": "analytics",
+            "memory": "embeddings",
+            "skills": "recipes",
+        }
+        out = {}
+        for domain, submodule in cases.items():
+            namespace = {}
+            exec(f"import botex.{domain}.{submodule} as mod", namespace)
+            mod = namespace["mod"]
+            parent = sys.modules[f"botex.{domain}"]
+            canonical = sys.modules[f"botex.{domain}.{domain}"]
+            out[domain] = {
+                "identity": parent is canonical,
+                "parent_legacy_attribute": hasattr(
+                    parent,
+                    {"providers": "normalize_response", "memory": "save_memory", "skills": "list_skills"}[domain],
+                ),
+                "submodule_file": mod.__file__.replace("\\\\", "/"),
+                "attached_to_parent": getattr(parent, submodule, None) is mod,
+            }
+        print(json.dumps(out))
+        """
+    )
+    for domain, submodule in {
+        "providers": "analytics",
+        "memory": "embeddings",
+        "skills": "recipes",
+    }.items():
+        assert payload[domain]["identity"] is True
+        assert payload[domain]["parent_legacy_attribute"] is True
+        assert payload[domain]["attached_to_parent"] is True
+        assert (
+            payload[domain]["submodule_file"]
+            .replace("\\", "/")
+            .endswith(f"botex/{domain}/{submodule}.py")
+        )
