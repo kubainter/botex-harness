@@ -492,25 +492,27 @@ function hashId(id: string): number {
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0
   return h >>> 0
 }
-function placeNode(n: GraphNode): { x: number; y: number; color: string } {
+function placeNode(n: GraphNode): { x: number; y: number; color: string; clusterId: string } {
   const h = hashId(n.id)
   const angle = ((h % 6283) / 1000) % (Math.PI * 2)
   const degree = n.in_degree + n.out_degree
+  const clusterId = getNodeClusterId(n)
   if (degree === 0) {
     const haloDist = 680 + (h % 160)
     return {
       x: Math.cos(angle) * haloDist,
       y: Math.sin(angle) * haloDist,
       color: clusterColorForNode(n),
+      clusterId,
     }
   }
-  const clusterId = getNodeClusterId(n)
   const center = CLUSTER_CENTER_SLOTS[hashId(`center:${clusterId}`) % CLUSTER_CENTER_SLOTS.length]
   const dist = 60 + ((h >>> 8) % 240)
   return {
     x: center[0] + Math.cos(angle) * dist,
     y: center[1] + Math.sin(angle) * dist,
     color: clusterColorForNode(n),
+    clusterId,
   }
 }
 // Active Galaxy Filter State
