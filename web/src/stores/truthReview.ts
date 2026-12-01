@@ -82,6 +82,7 @@ export const useTruthReviewStore = defineStore('truthReview', () => {
   }
 
   function init() {
+    submittingIds.value.clear()
     fetchProposals()
     fetchStats()
   }
