@@ -95,7 +95,7 @@
         </div>
       </div>
       <!-- Quick Node Search: title/id match → dim non-matches, Enter or pick centers it -->
-      <div class="relative pointer-events-auto w-[140px] sm:w-[190px] max-w-[44vw]">
+      <div class="relative pointer-events-auto w-[168px] sm:w-[200px] max-w-[52vw]">
         <svg class="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="11" cy="11" r="7" />
           <line x1="16.5" y1="16.5" x2="21" y2="21" />
@@ -184,6 +184,16 @@
           >
             <span>{{ t('memory.graph.hideDeprecated') }}</span>
             <span class="w-2 h-2 rounded-full" :class="hideDeprecated ? 'bg-rose-400' : 'bg-slate-600'" aria-hidden="true"></span>
+          </button>
+          <button
+            type="button"
+            class="w-full px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition flex items-center justify-between gap-2"
+            :class="hidePeriphery ? 'bg-violet-500/20 text-violet-200' : 'text-slate-300 hover:text-white hover:bg-botex-800/70'"
+            :aria-pressed="hidePeriphery"
+            @click="hidePeriphery = !hidePeriphery"
+          >
+            <span>{{ t('memory.graph.hidePeriphery') }}</span>
+            <span class="w-2 h-2 rounded-full" :class="hidePeriphery ? 'bg-violet-400' : 'bg-slate-600'" aria-hidden="true"></span>
           </button>
         </div>
       </div>
@@ -292,14 +302,24 @@
         <div class="text-[10px] text-slate-400 pt-0.5 italic">
           {{ isTooltipFocused ? t('memory.graph.tooltip.hintFocused') : t('memory.graph.tooltip.hintHover') }}
         </div>
-        <button
-          v-if="isTooltipFocused"
-          type="button"
-          class="w-full mt-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/20 border border-cyan-500/50 text-cyan-200 font-semibold text-[11px] hover:bg-cyan-500/35 active:bg-cyan-500/40 transition"
-          @click.stop="emitSelectNode(focusedNode)"
-        >
-          <span aria-hidden="true">📖</span> {{ t('memory.graph.openDetails') }}
-        </button>
+        <div v-if="isTooltipFocused" class="flex items-center gap-1.5 mt-1">
+          <button
+            type="button"
+            class="flex-1 px-2 py-1.5 rounded-lg border text-[11px] font-semibold transition"
+            :class="egoOnly ? 'bg-violet-500/25 border-violet-400/60 text-violet-200' : 'bg-botex-800/80 border-botex-700 text-slate-300 hover:text-white'"
+            :aria-pressed="egoOnly"
+            @click.stop="toggleEgoOnly"
+          >
+            {{ t('memory.graph.egoOnly') }}
+          </button>
+          <button
+            type="button"
+            class="flex-1 px-2 py-1.5 rounded-lg bg-cyan-500/20 border border-cyan-500/50 text-cyan-200 font-semibold text-[11px] hover:bg-cyan-500/35 active:bg-cyan-500/40 transition"
+            @click.stop="emitSelectNode(focusedNode)"
+          >
+            <span aria-hidden="true">📖</span> {{ t('memory.graph.openDetails') }}
+          </button>
+        </div>
       </div>
     </div>
     <!-- Bottom: Obsidian-Style Cluster Galaxy Navigator Ribbon -->
@@ -498,9 +518,11 @@ const activeClusterId = ref<string | null>(null)
 const hideReceipts = ref(true)
 const hideOrphans = ref(true)
 const hideDeprecated = ref(true)
+const hidePeriphery = ref(false)
+const egoOnly = ref(false)
 const showFilterPopover = ref(false)
 const activeNoiseFiltersCount = computed(
-  () => Number(hideReceipts.value) + Number(hideOrphans.value) + Number(hideDeprecated.value),
+  () => Number(hideReceipts.value) + Number(hideOrphans.value) + Number(hideDeprecated.value) + Number(hidePeriphery.value),
 )
 const showMoreClusters = ref(false)
 const showHealthPopover = ref(false)
@@ -535,14 +557,17 @@ function isDeprecatedNode(n: GraphNode): boolean {
   const norm = (n.status || '').toLowerCase()
   return norm === 'deprecated' || norm === 'superseded'
 }
-const baseVisibleNodes = computed<GraphNode[]>(() =>
-  props.nodes.filter(
+const baseVisibleNodes = computed<GraphNode[]>(() => {
+  const matches = searchMatchIds.value
+  return props.nodes.filter(
     (n) =>
-      (!hideReceipts.value || !isReceiptNode(n)) &&
-      (!hideOrphans.value || n.in_degree + n.out_degree > 0) &&
-      (!hideDeprecated.value || !isDeprecatedNode(n)),
-  ),
-)
+      (matches.size > 0 && matches.has(n.id)) ||
+      ((!hideReceipts.value || !isReceiptNode(n)) &&
+        (!hideOrphans.value || n.in_degree + n.out_degree > 0) &&
+        (!hideDeprecated.value || !isDeprecatedNode(n)) &&
+        (!hidePeriphery.value || n.in_degree + n.out_degree >= 2)),
+  )
+})
 const baseVisibleNodeIds = computed<Set<string>>(() => new Set(baseVisibleNodes.value.map((n) => n.id)))
 const baseVisibleEdges = computed<GraphEdge[]>(() => {
   const ids = baseVisibleNodeIds.value
@@ -564,9 +589,24 @@ const overflowClusters = computed(() => clusterList.value.slice(5))
 // Nodes outside the selected cluster are rendered hidden by the viewport.
 const EMPTY_SET: ReadonlySet<string> = new Set()
 const hiddenIds = computed<ReadonlySet<string>>(() => {
-  const id = activeClusterId.value
-  if (!id) return EMPTY_SET
-  return new Set(baseVisibleNodes.value.filter((n) => getNodeClusterId(n) !== id).map((n) => n.id))
+  const hidden = new Set<string>()
+  const clusterId = activeClusterId.value
+  if (clusterId) {
+    for (const n of baseVisibleNodes.value) {
+      if (getNodeClusterId(n) !== clusterId) hidden.add(n.id)
+    }
+  }
+  if (egoOnly.value && focusedId.value) {
+    const keep = new Set<string>([focusedId.value])
+    for (const e of baseVisibleEdges.value) {
+      if (e.source === focusedId.value) keep.add(e.target)
+      else if (e.target === focusedId.value) keep.add(e.source)
+    }
+    for (const n of baseVisibleNodes.value) {
+      if (!keep.has(n.id)) hidden.add(n.id)
+    }
+  }
+  return hidden.size > 0 ? hidden : EMPTY_SET
 })
 // DOM References
 const rootRef = ref<HTMLDivElement | null>(null)
@@ -717,8 +757,20 @@ function onFocusNode(id: string) {
   const pos = viewportRef.value?.nodeViewportPos(id)
   if (pos) tooltipPos.value = pos
 }
+function toggleEgoOnly() {
+  egoOnly.value = !egoOnly.value
+  if (egoOnly.value && focusedId.value) {
+    const egoIds = new Set<string>([focusedId.value])
+    for (const e of baseVisibleEdges.value) {
+      if (e.source === focusedId.value) egoIds.add(e.target)
+      else if (e.target === focusedId.value) egoIds.add(e.source)
+    }
+    viewportRef.value?.focusNodes(Array.from(egoIds))
+  }
+}
 function onBlurStage() {
   focusedId.value = null
+  egoOnly.value = false
 }
 function onCameraUpdated(ratio: number) {
   zoomPercent.value = Math.round(100 / Math.max(0.01, ratio))

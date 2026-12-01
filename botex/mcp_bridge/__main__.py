@@ -19,6 +19,8 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from botex import __version__ as _BOTEX_VERSION
+
 from .client import DEFAULT_POOL_SIZE, McpBridgeClient
 
 logger = logging.getLogger(__name__)
@@ -95,7 +97,7 @@ async def _dispatch(bridge: McpBridgeClient, req: Dict[str, Any]) -> None:
             {
                 "protocolVersion": params.get("protocolVersion", "2024-11-05"),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "botex-mcp-bridge", "version": "2.2.0"},
+                "serverInfo": {"name": "botex-mcp-bridge", "version": _BOTEX_VERSION},
             },
         )
     elif method.startswith("notifications/"):

@@ -62,8 +62,10 @@ def test_health_endpoint_public(client):
     assert resp.status_code == 200
     data = resp.json()
     assert data["status"] == "healthy"
-    assert data["version"] == "2.2.0"
-    assert app.version == "2.2.0"
+    from botex import __version__
+
+    assert data["version"] == __version__
+    assert app.version == __version__
     assert "uptime_s" in data
     assert "timestamp" in data
 
