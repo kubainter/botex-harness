@@ -142,15 +142,45 @@ _GIT_READ_VERBS = frozenset(
 )
 _GIT_LIST_ONLY_VERBS = frozenset({"branch", "tag"})
 _GIT_REMOTE_READ_SUBVERBS = frozenset({"-v", "show", "get-url"})
+_GIT_REFLOG_READ_SUBVERBS = frozenset({"show", "exists"})
 # Egress hygiene for remote-selecting verbs: URLs, remote-helper protocols
 # (``ext::``/``fd::``), scp-style ``host:path``, ``~/`` and ``file:`` are
 # never legitimate — only a configured remote name is.
 _GIT_URLISH_RE = re.compile(r"(://|^[\w+.-]+::|^[\w.-]+@[\w.-]+:|^file:|^~)", re.IGNORECASE)
-_GIT_ABS_PATH_RE = re.compile(r"^([/\\]|[A-Za-z]:[/\\])")
+_GIT_ABS_PATH_RE = re.compile(r"^([/\\]|[A-Za-z]:[/\\]|\.|~)")
 _GIT_EGRESS_VERBS = frozenset({"fetch", "ls-remote"})
 _GIT_CATFILE_READ_FLAGS = frozenset({"-p", "-t", "-s", "-e"})
+# Filesystem-layout disclosure surface of rev-parse.
 _GIT_REVPARSE_DENY_FLAGS = frozenset(
-    {"--git-dir", "--absolute-git-dir", "--show-toplevel", "--shared-index-path"}
+    {
+        "--git-dir",
+        "--absolute-git-dir",
+        "--show-toplevel",
+        "--shared-index-path",
+        "--git-common-dir",
+        "--show-cdup",
+        "--show-prefix",
+        "--show-superproject-working-tree",
+    }
+)
+_GIT_REVPARSE_DENY_PREFIXES = ("--git-path", "--resolve-git-dir")
+# fetch flags that mutate local state (ref deletion, forced updates, tag
+# writes) or redirect object transfer.
+_GIT_FETCH_DENY_FLAGS = frozenset(
+    {
+        "-u",
+        "-f",
+        "-p",
+        "-t",
+        "--force",
+        "--prune",
+        "-P",
+        "--prune-tags",
+        "--tags",
+        "--update-head-ok",
+        "--refmap",
+        "--unshallow",
+    }
 )
 
 
@@ -164,7 +194,9 @@ def _git_read_policy(tokens: List[str]) -> str:
     argument: git only honours ``-c``/``--config`` (pager/externalDiff/
     credential.helper exec), ``--git-dir``/``--work-tree``/``--namespace``
     (workspace escape) and ``--exec-path`` (binary swap) in front of the
-    verb, so none of them can reach the process through this gate."""
+    verb. The tail scan below still denies those tokens post-verb as a
+    second layer — plus flag-level file-I/O redirection (``--output=``,
+    ``--contents=``) that several read verbs accept."""
     if _binary_name(tokens[0]) != "git":
         return ""
     args = tokens[1:]
@@ -176,12 +208,21 @@ def _git_read_policy(tokens: List[str]) -> str:
     tail = args[1:]
     for tok in tail:
         low = tok.lower()
-        if (
-            low.startswith("--exec-path")
-            or low.startswith("--upload-pack")
-            or low.startswith("--git-dir")
-            or low.startswith("--work-tree")
-            or low.startswith("--namespace")
+        if low.startswith("-c") or low.startswith(
+            (
+                "--config",
+                "--exec-path",
+                "--upload-pack",
+                "--git-dir",
+                "--work-tree",
+                "--namespace",
+                "--output",
+                "--contents",
+                "--no-index",
+                "--ext-diff",
+                "--textconv",
+                "--open-files-in-pager",
+            )
         ):
             return f"denied: git_read forbids '{tok}'"
     positional = [t for t in tail if not t.startswith("-")]
@@ -189,12 +230,17 @@ def _git_read_policy(tokens: List[str]) -> str:
         for tok in tail:
             low = tok.lower()
             if (
-                low == "-u"
+                low in _GIT_FETCH_DENY_FLAGS
+                or low.startswith("--refmap=")
                 or ":" in tok
                 or _GIT_URLISH_RE.search(tok)
                 or _GIT_ABS_PATH_RE.match(tok)
             ):
                 return f"denied: git_read {verb} accepts configured remote names only"
+        # The remote operand is the first positional; a remote NAME never
+        # contains path separators — anything else is a local/remote path.
+        if positional and not re.fullmatch(r"[A-Za-z0-9][\w.-]*", positional[0]):
+            return f"denied: git_read {verb} accepts configured remote names only"
     elif verb in _GIT_LIST_ONLY_VERBS:
         deny_flags = {
             "-d",
@@ -208,8 +254,56 @@ def _git_read_policy(tokens: List[str]) -> str:
             "--set-upstream-to",
             "--unset-upstream",
         }
-        if positional or any(t.lower() in deny_flags for t in tail):
+        deny_flags = {
+            "-d",
+            "-m",
+            "-c",
+            "-f",
+            "--delete",
+            "--move",
+            "--copy",
+            "--force",
+            "--set-upstream-to",
+            "--unset-upstream",
+            "--edit-description",
+        }
+        if any(t.lower() in deny_flags for t in tail):
             return f"denied: git_read {verb} is list-only"
+        # Positional args are name patterns — legal only under a listing flag.
+        list_flags = {
+            "-l",
+            "--list",
+            "-a",
+            "--all",
+            "-r",
+            "--remotes",
+            "-v",
+            "-vv",
+            "--verbose",
+            "--contains",
+            "--merged",
+            "--no-merged",
+            "--points-at",
+        }
+        if positional and not any(
+            t.lower() in list_flags or t.lower().startswith("--format") for t in tail
+        ):
+            return f"denied: git_read {verb} positional args require a listing flag"
+    elif verb in ("blame", "annotate"):
+        blame_deny = {"-s", "--revs-file", "--ignore-revs-file"}
+        if any(
+            t.lower() in blame_deny or t.lower().startswith(("--revs-file=", "--ignore-revs-file="))
+            for t in tail
+        ):
+            return "denied: git_read blame flag reads files outside the repo"
+    elif verb == "grep":
+        # -f reads pattern files from arbitrary paths; -F (fixed strings) is
+        # legitimate, so the check stays case-sensitive.
+        if any(t == "-f" for t in tail):
+            return "denied: git_read grep -f reads pattern files from disk"
+    elif verb == "reflog":
+        if positional and positional[0].lower() not in _GIT_REFLOG_READ_SUBVERBS:
+            return "denied: git_read reflog is read-only (bare/show/exists)"
     elif verb == "remote":
         sub = positional[0] if positional else "-v"
         if sub.lower() not in _GIT_REMOTE_READ_SUBVERBS:
@@ -224,7 +318,8 @@ def _git_read_policy(tokens: List[str]) -> str:
             return "denied: git_read cat-file is limited to -p/-t/-s/-e"
     elif verb == "rev-parse":
         if any(
-            t.lower() in _GIT_REVPARSE_DENY_FLAGS or t.lower().startswith("--resolve-git-dir")
+            t.lower() in _GIT_REVPARSE_DENY_FLAGS
+            or t.lower().startswith(_GIT_REVPARSE_DENY_PREFIXES)
             for t in tail
         ):
             return "denied: git_read rev-parse flag leaks filesystem layout"
