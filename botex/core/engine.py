@@ -2588,6 +2588,9 @@ async def _run_botex_task_once_impl(
         cfg_exec = dict(load_config().get("exec", {}))
         if CAP_GIT_READ in caps and CAP_EXEC not in caps:
             cfg_exec["allowlist"] = ["git"]
+            # _deny_hit runs before _git_read_policy, so the broad verb-level
+            # denies would pre-empt the positive gate; only the four entries
+            # the gate re-admits are lifted — every other deny still applies.
             cfg_exec["deny_args"] = [
                 d
                 for d in cfg_exec.get("deny_args", [])

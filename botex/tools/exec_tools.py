@@ -142,40 +142,59 @@ _GIT_READ_VERBS = frozenset(
 )
 _GIT_LIST_ONLY_VERBS = frozenset({"branch", "tag"})
 _GIT_REMOTE_READ_SUBVERBS = frozenset({"-v", "show", "get-url"})
-_GIT_URLISH_RE = re.compile(r"(://|^[\w.-]+@[\w.-]+:|^file:|^~)", re.IGNORECASE)
+# Egress hygiene for remote-selecting verbs: URLs, remote-helper protocols
+# (``ext::``/``fd::``), scp-style ``host:path``, ``~/`` and ``file:`` are
+# never legitimate — only a configured remote name is.
+_GIT_URLISH_RE = re.compile(r"(://|^[\w+.-]+::|^[\w.-]+@[\w.-]+:|^file:|^~)", re.IGNORECASE)
 _GIT_ABS_PATH_RE = re.compile(r"^([/\\]|[A-Za-z]:[/\\])")
+_GIT_EGRESS_VERBS = frozenset({"fetch", "ls-remote"})
+_GIT_CATFILE_READ_FLAGS = frozenset({"-p", "-t", "-s", "-e"})
+_GIT_REVPARSE_DENY_FLAGS = frozenset(
+    {"--git-dir", "--absolute-git-dir", "--show-toplevel", "--shared-index-path"}
+)
 
 
 def _git_read_policy(tokens: List[str]) -> str:
     """Per-command gate for the ``git_read`` capability. ``command_policy_error``
-    runs this only after the allowlist/denylist pass, with the three broad
-    ``git fetch|show|remote`` deny entries lifted — this gate replaces them
-    with a positive verb allowlist and argument hygiene."""
+    runs this only after the allowlist/denylist pass, with the broad
+    ``git fetch|show|remote|tag`` deny entries lifted — this gate replaces
+    them with a positive verb allowlist and argument hygiene.
+
+    Global flags are rejected outright by requiring the verb as the first
+    argument: git only honours ``-c``/``--config`` (pager/externalDiff/
+    credential.helper exec), ``--git-dir``/``--work-tree``/``--namespace``
+    (workspace escape) and ``--exec-path`` (binary swap) in front of the
+    verb, so none of them can reach the process through this gate."""
     if _binary_name(tokens[0]) != "git":
         return ""
     args = tokens[1:]
-    for tok in args:
-        low = tok.lower()
-        if low == "--exec-path" or low.startswith("--exec-path="):
-            return "denied: git_read forbids helper-exec flags (--exec-path)"
-    verb_idx = next((i for i, t in enumerate(args) if not t.startswith("-")), -1)
-    if verb_idx < 0:
-        return "denied: git_read requires an explicit read-only git verb"
-    verb = args[verb_idx].lower()
+    if not args or args[0].startswith("-"):
+        return "denied: git_read forbids global flags; first arg must be a read-only verb"
+    verb = args[0].lower()
     if verb not in _GIT_READ_VERBS:
         return f"denied: git verb '{verb}' is outside the read-only allowlist"
-    tail = args[verb_idx + 1 :]
+    tail = args[1:]
+    for tok in tail:
+        low = tok.lower()
+        if (
+            low.startswith("--exec-path")
+            or low.startswith("--upload-pack")
+            or low.startswith("--git-dir")
+            or low.startswith("--work-tree")
+            or low.startswith("--namespace")
+        ):
+            return f"denied: git_read forbids '{tok}'"
     positional = [t for t in tail if not t.startswith("-")]
-    if verb == "fetch":
+    if verb in _GIT_EGRESS_VERBS:
         for tok in tail:
             low = tok.lower()
             if (
-                low in ("--upload-pack", "-u")
-                or low.startswith("--upload-pack=")
+                low == "-u"
+                or ":" in tok
                 or _GIT_URLISH_RE.search(tok)
                 or _GIT_ABS_PATH_RE.match(tok)
             ):
-                return "denied: git_read fetch accepts configured remote names only"
+                return f"denied: git_read {verb} accepts configured remote names only"
     elif verb in _GIT_LIST_ONLY_VERBS:
         deny_flags = {
             "-d",
@@ -195,6 +214,20 @@ def _git_read_policy(tokens: List[str]) -> str:
         sub = positional[0] if positional else "-v"
         if sub.lower() not in _GIT_REMOTE_READ_SUBVERBS:
             return "denied: git_read remote is read-only (bare/-v/show/get-url)"
+        for tok in positional[1:]:
+            if ":" in tok or _GIT_URLISH_RE.search(tok) or _GIT_ABS_PATH_RE.match(tok):
+                return "denied: git_read remote accepts configured remote names only"
+    elif verb == "cat-file":
+        if not positional or any(
+            t.startswith("-") and t.lower() not in _GIT_CATFILE_READ_FLAGS for t in tail
+        ):
+            return "denied: git_read cat-file is limited to -p/-t/-s/-e"
+    elif verb == "rev-parse":
+        if any(
+            t.lower() in _GIT_REVPARSE_DENY_FLAGS or t.lower().startswith("--resolve-git-dir")
+            for t in tail
+        ):
+            return "denied: git_read rev-parse flag leaks filesystem layout"
     return ""
 
 

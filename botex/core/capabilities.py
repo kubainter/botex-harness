@@ -27,7 +27,9 @@ CAP_NET = "net"
 # Read-only repository axis: run_command narrowed to a curated git read
 # allowlist (status/log/diff/show/fetch-remote-only/...). Unlike CAP_EXEC it
 # is safe to grant inside readonly/chat modes — it cannot mutate the repo
-# or the worktree, and stdout stays secret-masked.
+# or the worktree, and stdout stays secret-masked. It still flows through the
+# exec substrate, so exec.enabled=true is required; when CAP_EXEC is also
+# granted it takes precedence and the full (un-narrowed) exec policy applies.
 CAP_GIT_READ = "git_read"
 
 from dataclasses import dataclass
