@@ -595,6 +595,73 @@ export interface CuratorRunRequest {
 }
 
 // ---------------------------------------------------------------------------
+// Compiled-Truth Review Queue
+// ---------------------------------------------------------------------------
+
+export interface TruthProposal {
+  id: string
+  target_id: string
+  truth_text: string
+  sources: string[]
+  cluster_hash: string
+  cluster_size: number
+  prompt_version: string
+  model: string
+  confidence: string
+  legacy: boolean
+  status: 'pending' | 'accepted' | 'rejected' | 'auto'
+  created_at: string
+  decided_at: string
+  decided_by: string
+  applied: boolean
+  scope: string
+  current_section_text?: string
+  section_diff?: string
+}
+
+export interface TruthProposalsListResponse {
+  ok: boolean
+  proposals: TruthProposal[]
+  count: number
+}
+
+export interface TruthVersionStats {
+  prompt_version: string
+  accepted: number
+  rejected: number
+  pending: number
+  auto: number
+  decided: number
+  accept_rate: number | null
+}
+
+export interface TruthGateState {
+  ok: boolean
+  mode: 'auto' | 'review'
+  reason: string
+  prompt_version: string
+  decided: number
+  accept_rate: number | null
+  min_reviews: number
+}
+
+export interface TruthProposalStatsResponse {
+  ok: boolean
+  versions: TruthVersionStats[]
+  status_counts: Record<string, number>
+  gate?: TruthGateState
+}
+
+export interface TruthProposalDecideResponse {
+  ok: boolean
+  id: string
+  status: string
+  applied: boolean
+  target_id: string
+  error?: string
+}
+
+// ---------------------------------------------------------------------------
 // Creator Mode Dynamic Plugins & Vision Triage Types
 // ---------------------------------------------------------------------------
 

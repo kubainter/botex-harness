@@ -106,6 +106,14 @@
           >
             {{ approvalsCount }}
           </span>
+          <!-- Truth review queue badge -->
+          <span
+            v-if="!sidebarCollapsed && item.id === 'truth' && truthCount > 0"
+            class="px-2 py-0.5 rounded text-xs font-mono font-bold bg-violet-950 text-violet-300 border border-violet-500/40"
+            aria-hidden="true"
+          >
+            {{ truthCount }}
+          </span>
           <!-- Low budget warning badge -->
           <span
             v-if="!sidebarCollapsed && item.id === 'wallet' && isBudgetLow"
@@ -293,6 +301,9 @@
             <ApprovalsView
               v-else-if="currentView === 'approvals'"
             />
+            <TruthReviewView
+              v-else-if="currentView === 'truth'"
+            />
             <MemoryView
               v-else-if="currentView === 'memory'"
             />
@@ -354,6 +365,7 @@ import { storeToRefs } from 'pinia'
 import { authError } from './api/client'
 import { useAuthStore } from './stores/auth'
 import { useApprovalsStore } from './stores/approvals'
+import { useTruthReviewStore } from './stores/truthReview'
 import { useChatStore } from './stores/chat'
 import { useWalletStore } from './stores/wallet'
 import { useThemeStore } from './stores/theme'
@@ -366,6 +378,7 @@ import BotsView from './views/BotsView.vue'
 import HostsView from './views/HostsView.vue'
 import ChannelsView from './views/ChannelsView.vue'
 import ApprovalsView from './views/ApprovalsView.vue'
+import TruthReviewView from './views/TruthReviewView.vue'
 import MemoryView from './views/MemoryView.vue'
 import WalletView from './views/WalletView.vue'
 import SettingsView from './views/SettingsView.vue'
@@ -377,6 +390,7 @@ import {
   Server as ServerIcon,
   Hash as HashIcon,
   ShieldAlert as ShieldAlertIcon,
+  Sparkles as SparklesIcon,
   Database as DatabaseIcon,
   Wallet as WalletIcon,
   Settings as SettingsIcon,
@@ -387,6 +401,7 @@ import {
 
 const authStore = useAuthStore()
 const approvalsStore = useApprovalsStore()
+const truthStore = useTruthReviewStore()
 const chatStore = useChatStore()
 const walletStore = useWalletStore()
 const themeStore = useThemeStore()
@@ -395,6 +410,7 @@ const { lang, setUiLang, t } = useI18n()
 const { message: announcement } = useAnnouncer()
 
 const { count: approvalsCount, activeModalAction } = storeToRefs(approvalsStore)
+const { count: truthCount } = storeToRefs(truthStore)
 const { wsStatus } = storeToRefs(authStore)
 const { isBudgetLow } = storeToRefs(walletStore)
 
@@ -409,6 +425,7 @@ const navItems = [
   { id: 'hosts', labelKey: 'nav.hosts', shortKey: 'nav.hosts.short', icon: ServerIcon },
   { id: 'channels', labelKey: 'nav.channels', shortKey: 'nav.channels.short', icon: HashIcon },
   { id: 'approvals', labelKey: 'nav.approvals', shortKey: 'nav.approvals.short', icon: ShieldAlertIcon },
+  { id: 'truth', labelKey: 'nav.truth', shortKey: 'nav.truth.short', icon: SparklesIcon },
   { id: 'memory', labelKey: 'nav.memory', shortKey: 'nav.memory.short', icon: DatabaseIcon },
   { id: 'wallet', labelKey: 'nav.wallet', shortKey: 'nav.wallet.short', icon: WalletIcon },
   { id: 'settings', labelKey: 'nav.settings', shortKey: 'nav.settings.short', icon: SettingsIcon }
@@ -497,6 +514,7 @@ onMounted(() => {
   window.addEventListener('hashchange', onHashChange)
   authStore.init()
   approvalsStore.init()
+  truthStore.init()
   chatStore.init()
   walletStore.fetchWallet()
   stopSwarmRealtime = swarm.initRealtime()
