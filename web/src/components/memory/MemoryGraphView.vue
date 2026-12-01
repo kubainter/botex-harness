@@ -160,6 +160,16 @@
           <span class="w-1.5 h-1.5 rounded-full" :class="hideOrphans ? 'bg-amber-400' : 'bg-slate-500'" aria-hidden="true"></span>
           <span>{{ t('memory.graph.hideOrphans') }}</span>
         </button>
+        <button
+          type="button"
+          class="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border backdrop-blur-md shadow-xl transition flex items-center gap-1.5"
+          :class="hideDeprecated ? 'bg-rose-500/20 text-rose-200 border-rose-500/40' : 'bg-botex-900/90 text-slate-300 border-botex-700/80 hover:text-white'"
+          :aria-pressed="hideDeprecated"
+          @click="hideDeprecated = !hideDeprecated"
+        >
+          <span class="w-1.5 h-1.5 rounded-full" :class="hideDeprecated ? 'bg-rose-400' : 'bg-slate-500'" aria-hidden="true"></span>
+          <span>{{ t('memory.graph.hideDeprecated') }}</span>
+        </button>
       </div>
       </div>
       <!-- Controls: Zoom & Fit & Fullscreen Toggle -->
@@ -217,14 +227,14 @@
     <div ref="containerRef" class="w-full h-full relative cursor-grab active:cursor-grabbing touch-none overflow-hidden">
       <SigmaViewport
         ref="viewportRef"
-        :nodes="nodes"
-        :edges="edges"
+        :nodes="baseVisibleNodes"
+        :edges="baseVisibleEdges"
         :dataset-key="datasetKey"
         :place-node="placeNode"
         :hidden-ids="hiddenIds"
         :search-match-ids="searchMatchIds"
         :focused-id="focusedId"
-        :aria-label="t('memory.graph.ariaLabel') + ': ' + nodes.length + ' ' + t('memory.graph.units.nodes') + ', ' + edges.length + ' ' + t('memory.graph.units.edges')"
+        :aria-label="t('memory.graph.ariaLabel') + ': ' + baseVisibleNodes.length + ' ' + t('memory.graph.units.nodes') + ', ' + baseVisibleEdges.length + ' ' + t('memory.graph.units.edges')"
         @hover-node="onHoverNode"
         @focus-node="onFocusNode"
         @select-node="onSelectNode"
@@ -449,7 +459,7 @@ function placeNode(n: GraphNode): { x: number; y: number; color: string } {
   const angle = ((h % 6283) / 1000) % (Math.PI * 2)
   const degree = n.in_degree + n.out_degree
   if (degree === 0) {
-    const haloDist = 420 + (h % 140)
+    const haloDist = 680 + (h % 160)
     return {
       x: Math.cos(angle) * haloDist,
       y: Math.sin(angle) * haloDist,
@@ -458,7 +468,7 @@ function placeNode(n: GraphNode): { x: number; y: number; color: string } {
   }
   const clusterId = getNodeClusterId(n)
   const center = CLUSTER_CENTER_SLOTS[hashId(`center:${clusterId}`) % CLUSTER_CENTER_SLOTS.length]
-  const dist = 45 + ((h >>> 8) % 160)
+  const dist = 60 + ((h >>> 8) % 240)
   return {
     x: center[0] + Math.cos(angle) * dist,
     y: center[1] + Math.sin(angle) * dist,
@@ -468,7 +478,8 @@ function placeNode(n: GraphNode): { x: number; y: number; color: string } {
 // Active Galaxy Filter State
 const activeClusterId = ref<string | null>(null)
 const hideReceipts = ref(true)
-const hideOrphans = ref(false)
+const hideOrphans = ref(true)
+const hideDeprecated = ref(true)
 const showMoreClusters = ref(false)
 const showHealthPopover = ref(false)
 const NO_DATASET = Symbol('no-dataset')
@@ -492,16 +503,29 @@ function onSearchPick(id: string) {
   focusNodeById(id)
 }
 function isReceiptNode(n: GraphNode): boolean {
+  if (n.id.startsWith('mem_task_')) return true
   return (n.tags || []).some((tag) => {
     const norm = tag.toLowerCase()
-    return norm === 'task-receipt' || norm === 'auto-handoff'
+    return norm === 'task-receipt' || norm === 'auto-handoff' || norm === 'task_report' || norm === 'task-report'
   })
+}
+function isDeprecatedNode(n: GraphNode): boolean {
+  const norm = (n.status || '').toLowerCase()
+  return norm === 'deprecated' || norm === 'superseded'
 }
 const baseVisibleNodes = computed<GraphNode[]>(() =>
   props.nodes.filter(
-    (n) => (!hideReceipts.value || !isReceiptNode(n)) && (!hideOrphans.value || n.in_degree + n.out_degree > 0),
+    (n) =>
+      (!hideReceipts.value || !isReceiptNode(n)) &&
+      (!hideOrphans.value || n.in_degree + n.out_degree > 0) &&
+      (!hideDeprecated.value || !isDeprecatedNode(n)),
   ),
 )
+const baseVisibleNodeIds = computed<Set<string>>(() => new Set(baseVisibleNodes.value.map((n) => n.id)))
+const baseVisibleEdges = computed<GraphEdge[]>(() => {
+  const ids = baseVisibleNodeIds.value
+  return props.edges.filter((e) => ids.has(e.source) && ids.has(e.target))
+})
 const clusterList = computed(() => {
   const counts = new Map<string, number>()
   for (const n of baseVisibleNodes.value) {
@@ -515,20 +539,12 @@ const clusterList = computed(() => {
 })
 const visibleClusters = computed(() => clusterList.value.slice(0, 7))
 const overflowClusters = computed(() => clusterList.value.slice(7))
-// Nodes outside the selected cluster or hidden by noise toggles are rendered hidden by the viewport.
+// Nodes outside the selected cluster are rendered hidden by the viewport.
+const EMPTY_SET: ReadonlySet<string> = new Set()
 const hiddenIds = computed<ReadonlySet<string>>(() => {
   const id = activeClusterId.value
-  const hidden = new Set<string>()
-  for (const n of props.nodes) {
-    if (hideReceipts.value && isReceiptNode(n)) {
-      hidden.add(n.id)
-    } else if (hideOrphans.value && n.in_degree + n.out_degree === 0) {
-      hidden.add(n.id)
-    } else if (id && getNodeClusterId(n) !== id) {
-      hidden.add(n.id)
-    }
-  }
-  return hidden
+  if (!id) return EMPTY_SET
+  return new Set(baseVisibleNodes.value.filter((n) => getNodeClusterId(n) !== id).map((n) => n.id))
 })
 // DOM References
 const rootRef = ref<HTMLDivElement | null>(null)
