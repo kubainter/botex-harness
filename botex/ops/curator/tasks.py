@@ -252,6 +252,18 @@ def _task_purge_ephemeral(workspace_dir: str) -> Dict[str, Any]:
     return {"deleted": deleted}
 
 
+def _task_tag_taxonomy_sync(workspace_dir: str) -> Dict[str, Any]:
+    from botex.ops.curator.tag_taxonomy import normalize_vault_tags
+
+    return dict(normalize_vault_tags(workspace_dir=workspace_dir, scope="all"))
+
+
+def _task_staleness_hygiene(workspace_dir: str) -> Dict[str, Any]:
+    from botex.ops.curator.tag_taxonomy import soft_deprecate_stale_notes
+
+    return dict(soft_deprecate_stale_notes(workspace_dir=workspace_dir, scope="all"))
+
+
 DEFAULT_TASKS: Sequence[CuratorTask] = (
     CuratorTask("index_sync", TICK_INTERVAL_S, _task_index_sync),
     CuratorTask("frontmatter_repair", TICK_INTERVAL_S, _task_frontmatter_repair),
@@ -270,6 +282,8 @@ DEFAULT_TASKS: Sequence[CuratorTask] = (
     CuratorTask("temp_handoff_sweep", 3600.0, _task_temp_handoff_sweep),
     CuratorTask("dead_link_repair", 3600.0, _task_dead_link_repair),
     CuratorTask("purge_ephemeral_memories", 86400.0, _task_purge_ephemeral),
+    CuratorTask("tag_taxonomy_sync", 86400.0, _task_tag_taxonomy_sync),
+    CuratorTask("staleness_hygiene", 86400.0, _task_staleness_hygiene),
 )
 
 

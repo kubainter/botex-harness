@@ -1396,6 +1396,25 @@ class CuratorService:
                     )
             lines.append("")
 
+        tax_stats = analysis.get("taxonomy_stats")
+        stale_stats = analysis.get("staleness_stats")
+        if tax_stats or stale_stats:
+            lines.append("### Higiena Taksonomii i Starzenia Wiedzy")
+            if tax_stats:
+                lines.append(
+                    f"- Tag taxonomy sync: zaktualizowano **{tax_stats.get('updated', 0)}** "
+                    f"z {tax_stats.get('scanned', 0)} notatek "
+                    f"(tagi: {tax_stats.get('tags_normalized', 0)}, "
+                    f"projekty: {tax_stats.get('projects_inferred', 0)})."
+                )
+            if stale_stats:
+                lines.append(
+                    f"- Staleness hygiene: deprecated receipts=**{stale_stats.get('deprecated_receipts', 0)}**, "
+                    f"superseded handoffs=**{stale_stats.get('superseded_handoffs', 0)}**, "
+                    f"needs_review=**{stale_stats.get('needs_review_count', 0)}**."
+                )
+            lines.append("")
+
         lines.extend(
             [
                 "## Gwarancje Integralności (Invariants)",
@@ -2703,6 +2722,20 @@ class CuratorService:
             finally:
                 conn.close()
 
+            # 3b. Deterministic Tag Taxonomy & Staleness Soft-Deprecation
+            taxonomy_stats: Dict[str, Any] = {}
+            staleness_stats: Dict[str, Any] = {}
+            try:
+                from botex.ops.curator.tag_taxonomy import (
+                    normalize_vault_tags,
+                    soft_deprecate_stale_notes,
+                )
+
+                taxonomy_stats = normalize_vault_tags(str(self.ws_path), scope=scope)
+                staleness_stats = soft_deprecate_stale_notes(str(self.ws_path), scope=scope)
+            except Exception as exc:
+                logger.warning("Tag taxonomy / staleness hygiene notice: %s", exc)
+
             # 4. Refresh Obsidian markdown graph index
             try:
                 obsidian.export_graph_index_markdown(workspace_dir=str(self.ws_path), scope=scope)
@@ -2853,6 +2886,8 @@ class CuratorService:
                 except Exception as exc:
                     logger.warning("Recall briefing compilation notice: %s", exc)
             analysis["recall_briefings"] = briefing_stats
+            analysis["taxonomy_stats"] = taxonomy_stats
+            analysis["staleness_stats"] = staleness_stats
 
             assess = _compute_health_assessment(health)
             duration = time.time() - start_time
@@ -2935,6 +2970,8 @@ class CuratorService:
                 "lessons_promoted": int(promotion_stats.get("promoted", 0)),
                 "lessons_promoted_global": int(promotion_stats.get("promoted_global", 0)),
                 "proposals_generated": int(proposal_stats.get("generated", 0)),
+                "taxonomy_stats": taxonomy_stats,
+                "staleness_stats": staleness_stats,
                 "tier_used": tier_used,
                 "duration_seconds": round(duration, 3),
                 "lock_active": False,
