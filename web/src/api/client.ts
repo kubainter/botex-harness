@@ -75,21 +75,31 @@ export function setStoredBackendUrl(url: string): void {
 
 export function getStoredAccessToken(): string {
   if (typeof localStorage !== 'undefined') {
-    localStorage.removeItem(STORAGE_KEY_TOKEN)
+    const persisted = (localStorage.getItem(STORAGE_KEY_TOKEN) || '').trim()
+    if (persisted) return persisted
   }
-  if (typeof sessionStorage === 'undefined') return ''
-  return (sessionStorage.getItem(STORAGE_KEY_TOKEN) || '').trim()
+  if (typeof sessionStorage !== 'undefined') {
+    const sessionTok = (sessionStorage.getItem(STORAGE_KEY_TOKEN) || '').trim()
+    if (sessionTok) {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY_TOKEN, sessionTok)
+      }
+      return sessionTok
+    }
+  }
+  return ''
 }
 
 export function setStoredAccessToken(token: string): void {
-  if (typeof localStorage !== 'undefined') {
-    localStorage.removeItem(STORAGE_KEY_TOKEN)
-  }
-  if (typeof sessionStorage === 'undefined') return
   const clean = token.trim()
-  if (clean) {
-    sessionStorage.setItem(STORAGE_KEY_TOKEN, clean)
-  } else {
+  if (typeof localStorage !== 'undefined') {
+    if (clean) {
+      localStorage.setItem(STORAGE_KEY_TOKEN, clean)
+    } else {
+      localStorage.removeItem(STORAGE_KEY_TOKEN)
+    }
+  }
+  if (typeof sessionStorage !== 'undefined') {
     sessionStorage.removeItem(STORAGE_KEY_TOKEN)
   }
 }

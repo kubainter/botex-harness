@@ -19,6 +19,7 @@ export interface NodePlacement {
   x: number
   y: number
   color: string
+  clusterId?: string
 }
 const props = defineProps<{
   nodes: GraphNode[]
@@ -51,9 +52,10 @@ type NodeAttrs = {
   color: string
   label: string
   kind: string
+  clusterId: string
   fixed?: boolean
 }
-type EdgeAttrs = { kind: string }
+type EdgeAttrs = { kind: string; weight: number }
 type CustomNodeState = { isFocused: boolean; isDimmed: boolean; isSearchMatch: boolean; isHubLabel: boolean }
 type CustomEdgeState = { isDimmed: boolean }
 type Renderer = Sigma<NodeAttrs, EdgeAttrs, Attributes, CustomNodeState, CustomEdgeState>
@@ -99,7 +101,14 @@ function nodeAttrs(n: GraphNode): NodeAttrs {
     color: place.color,
     label: n.title || n.id,
     kind: n.kind,
+    clusterId: place.clusterId || '',
   }
+}
+function edgeWeight(source: string, target: string): number {
+  if (!graph) return 1
+  const sc = graph.getNodeAttribute(source, 'clusterId')
+  const tc = graph.getNodeAttribute(target, 'clusterId')
+  return sc && tc && sc === tc ? 3.5 : 0.18
 }
 function stopLayout() {
   if (layoutStopTimer) {
@@ -334,6 +343,7 @@ function runLayout(durationMs: number, onlyNewNodes: boolean) {
       adjustSizes: true,
       gravity: 0.03,
       strongGravityMode: false,
+      edgeWeightInfluence: 1,
       slowDown: 1.5,
     },
   })
@@ -384,7 +394,7 @@ function syncGraph() {
     for (const n of props.nodes) graph.addNode(n.id, nodeAttrs(n))
     for (const e of props.edges) {
       if (graph.hasNode(e.source) && graph.hasNode(e.target) && !graph.hasEdge(e.source, e.target)) {
-        graph.addEdge(e.source, e.target, { kind: e.kind })
+        graph.addEdge(e.source, e.target, { kind: e.kind, weight: edgeWeight(e.source, e.target) })
       }
     }
     // Owed a fit-to-content once the first non-empty layout settles under this
@@ -428,7 +438,7 @@ function syncGraph() {
   for (const key of droppedEdges) graph.dropEdge(key)
   for (const e of props.edges) {
     if (graph.hasNode(e.source) && graph.hasNode(e.target) && !graph.hasEdge(e.source, e.target)) {
-      graph.addEdge(e.source, e.target, { kind: e.kind })
+      graph.addEdge(e.source, e.target, { kind: e.kind, weight: edgeWeight(e.source, e.target) })
     }
   }
   // Genuinely new nodes get a short pinned layout pass; cached nodes return to
