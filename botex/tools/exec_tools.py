@@ -253,18 +253,6 @@ def _git_read_policy(tokens: List[str]) -> str:
             "--force",
             "--set-upstream-to",
             "--unset-upstream",
-        }
-        deny_flags = {
-            "-d",
-            "-m",
-            "-c",
-            "-f",
-            "--delete",
-            "--move",
-            "--copy",
-            "--force",
-            "--set-upstream-to",
-            "--unset-upstream",
             "--edit-description",
         }
         if any(t.lower() in deny_flags for t in tail):
