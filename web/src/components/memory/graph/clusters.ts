@@ -40,39 +40,61 @@ export const CLUSTER_PALETTE = [
   '#94a3b8',
 ] as const
 
-const FALLBACK_DEFS: Record<string, ClusterDefinition> = {
+export type CanonicalDomainKey =
+  | 'architecture'
+  | 'security'
+  | 'lessons'
+  | 'decisions'
+  | 'review'
+  | 'modding'
+  | 'tasks'
+  | 'general'
+
+const CANONICAL_DOMAIN_DEFS: Record<CanonicalDomainKey, ClusterDefinition> = {
   architecture: {
-    id: 'kw:architecture',
+    id: 'domain:architecture',
     label: 'Architecture',
     labelKey: 'memory.graph.clusterNames.architecture',
     color: CLUSTER_PALETTE[0],
   },
   security: {
-    id: 'kw:security',
+    id: 'domain:security',
     label: 'Security',
     labelKey: 'memory.graph.clusterNames.security',
     color: CLUSTER_PALETTE[1],
   },
+  lessons: {
+    id: 'domain:lessons',
+    label: 'Lessons',
+    labelKey: 'memory.graph.clusterNames.lessons',
+    color: CLUSTER_PALETTE[3],
+  },
+  decisions: {
+    id: 'domain:decisions',
+    label: 'Decisions',
+    labelKey: 'memory.graph.clusterNames.decisions',
+    color: CLUSTER_PALETTE[5],
+  },
   review: {
-    id: 'kw:review',
+    id: 'domain:review',
     label: 'Review',
     labelKey: 'memory.graph.clusterNames.review',
     color: CLUSTER_PALETTE[4],
   },
   modding: {
-    id: 'kw:modding',
+    id: 'domain:modding',
     label: 'Modding',
     labelKey: 'memory.graph.clusterNames.modding',
     color: CLUSTER_PALETTE[2],
   },
   tasks: {
-    id: 'kw:tasks',
+    id: 'domain:tasks',
     label: 'Tasks',
     labelKey: 'memory.graph.clusterNames.tasks',
     color: CLUSTER_PALETTE[8],
   },
   general: {
-    id: 'kw:general',
+    id: 'domain:general',
     label: 'Knowledge',
     labelKey: 'memory.graph.clusterNames.general',
     color: CLUSTER_PALETTE[11],
@@ -82,8 +104,26 @@ const FALLBACK_DEFS: Record<string, ClusterDefinition> = {
 const CR_TOKEN_RE = /\bcr\b/
 const HANDOFF_TOKEN_RE = /(?:^|[^\p{L}\p{N}_-])handoff(?![\p{L}\p{N}_-])/u
 
-function fallbackClusterKey(node: GraphNode): string {
+export function resolveCanonicalDomain(node: GraphNode): CanonicalDomainKey {
   const tStr = ((node.tags || []).join(' ') + ' ' + (node.id || '') + ' ' + (node.title || '')).toLowerCase()
+  if (
+    tStr.includes('task-receipt') ||
+    tStr.includes('auto-handoff') ||
+    tStr.includes('task_report') ||
+    node.id.startsWith('mem_task_')
+  ) {
+    return 'tasks'
+  }
+  if (
+    tStr.includes('security') ||
+    tStr.includes('codeql') ||
+    tStr.includes('cwe') ||
+    tStr.includes('taint') ||
+    tStr.includes('alert') ||
+    tStr.includes('audit')
+  ) {
+    return 'security'
+  }
   if (
     tStr.includes('vps') ||
     tStr.includes('oracle') ||
@@ -91,26 +131,35 @@ function fallbackClusterKey(node: GraphNode): string {
     tStr.includes('harness') ||
     tStr.includes('infra') ||
     tStr.includes('systemd') ||
+    tStr.includes('cloud-edge') ||
+    /\bedge\b/.test(tStr) ||
     (tStr.includes('bielik') && !tStr.includes('eval'))
   ) {
     return 'architecture'
   }
   if (
-    tStr.includes('security') ||
-    tStr.includes('codeql') ||
-    tStr.includes('cwe') ||
-    tStr.includes('taint') ||
-    tStr.includes('alert')
+    tStr.includes('lesson') ||
+    tStr.includes('meta-harness') ||
+    tStr.includes('self-improvement') ||
+    tStr.includes('swarm-brainstorm')
   ) {
-    return 'security'
+    return 'lessons'
   }
-  // CR is a real review abbreviation. Handoff is topical only as a standalone
-  // token; in `auto-handoff` it is receipt metadata, not a subject.
+  if (
+    tStr.includes('decision') ||
+    tStr.includes('synthesis') ||
+    tStr.includes('synteza') ||
+    /\badr\b/.test(tStr) ||
+    tStr.includes('compiled_truth')
+  ) {
+    return 'decisions'
+  }
   if (
     tStr.includes('review') ||
     tStr.includes('devin') ||
-    HANDOFF_TOKEN_RE.test(tStr) ||
+    tStr.includes('trio') ||
     tStr.includes('sprint') ||
+    HANDOFF_TOKEN_RE.test(tStr) ||
     CR_TOKEN_RE.test(tStr)
   ) {
     return 'review'
@@ -120,99 +169,17 @@ function fallbackClusterKey(node: GraphNode): string {
     tStr.includes('skellige') ||
     tStr.includes('witcher') ||
     tStr.includes('wiedźmin') ||
+    tStr.includes('mcme') ||
+    tStr.includes('pyrkon') ||
     tStr.includes('rpg') ||
     tStr.includes('sandbox')
   ) {
     return 'modding'
   }
-  if (
-    node.id.startsWith('mem_task_') ||
-    tStr.includes('task_') ||
-    tStr.includes('receipt') ||
-    tStr.includes('audit')
-  ) {
+  if (tStr.includes('task_') || tStr.includes('receipt')) {
     return 'tasks'
   }
   return 'general'
-}
-
-function hashString(input: string): number {
-  let h = 2166136261
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i)
-    h = Math.imul(h, 16777619)
-  }
-  return h >>> 0
-}
-
-function clusterColor(id: string): string {
-  return CLUSTER_PALETTE[hashString(id) % CLUSTER_PALETTE.length]
-}
-
-const LABEL_STOP_WORDS = new Set([
-  'a',
-  'an',
-  'and',
-  'are',
-  'as',
-  'at',
-  'by',
-  'czy',
-  'dla',
-  'do',
-  'for',
-  'from',
-  'i',
-  'in',
-  'is',
-  'jak',
-  'memory',
-  'mem',
-  'na',
-  'nie',
-  'note',
-  'notes',
-  'o',
-  'of',
-  'on',
-  'or',
-  'oraz',
-  'po',
-  'receipt',
-  'report',
-  'raport',
-  'się',
-  'sie',
-  'task',
-  'the',
-  'to',
-  'w',
-  'we',
-  'with',
-  'z',
-])
-
-function isIdLikeToken(token: string): boolean {
-  return token.length >= 6 && /^[a-f0-9]+$/i.test(token) && /\d/.test(token) && /[a-f]/i.test(token)
-}
-
-function meaningfulToken(text: string): string {
-  const tokens = text.match(/[\p{L}\p{N}]+/gu) || []
-  for (const token of tokens) {
-    const lower = token.toLowerCase()
-    if (token.length < 2 || LABEL_STOP_WORDS.has(lower) || !/\p{L}/u.test(token) || isIdLikeToken(token)) continue
-    const trimmed = token.length > 18 ? `${token.slice(0, 17)}…` : token
-    return trimmed.charAt(0).toUpperCase() + trimmed.slice(1)
-  }
-  return ''
-}
-
-function degreeSorted<T extends { id: string }>(members: T[], degrees: Map<string, number>): T[] {
-  return [...members].sort((a, b) => {
-    const byDegree = (degrees.get(b.id) || 0) - (degrees.get(a.id) || 0)
-    if (byDegree !== 0) return byDegree
-    return a.id.localeCompare(b.id)
-  })
 }
 
 function finalizePartition(
@@ -235,9 +202,21 @@ function assignFallback(
   assignments: Map<string, string>,
   definitions: Map<string, ClusterDefinition>,
 ) {
-  const definition = FALLBACK_DEFS[fallbackClusterKey(node)]
+  const definition = CANONICAL_DOMAIN_DEFS[resolveCanonicalDomain(node)]
   assignments.set(node.id, definition.id)
   definitions.set(definition.id, definition)
+}
+
+function pickMajorityDomain(members: GraphNode[]): CanonicalDomainKey {
+  const votes = new Map<CanonicalDomainKey, number>()
+  for (const member of members) {
+    const domain = resolveCanonicalDomain(member)
+    votes.set(domain, (votes.get(domain) || 0) + 1)
+  }
+  const substantive = [...votes.entries()].filter(([domain]) => domain !== 'tasks' && domain !== 'general')
+  const pool = substantive.length > 0 ? substantive : [...votes.entries()]
+  pool.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  return pool[0]?.[0] ?? 'general'
 }
 
 function computeRawPartition(
@@ -277,12 +256,11 @@ function computeRawPartition(
   }
 
   for (const members of groups.values()) {
-    const representative = degreeSorted(members, degrees)[0]
-    if (!representative) continue
-    const id = `community:${representative.id}`
-    const label = meaningfulToken(representative.title) || meaningfulToken(representative.id) || representative.id
-    definitions.set(id, { id, label, color: clusterColor(id) })
-    for (const member of members) assignments.set(member.id, id)
+    if (members.length === 0) continue
+    const domain = pickMajorityDomain(members)
+    const definition = CANONICAL_DOMAIN_DEFS[domain]
+    definitions.set(definition.id, definition)
+    for (const member of members) assignments.set(member.id, definition.id)
   }
 
   for (const node of nodes) {

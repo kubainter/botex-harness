@@ -57,7 +57,7 @@ type EdgeAttrs = { kind: string }
 type CustomNodeState = { isFocused: boolean; isDimmed: boolean; isSearchMatch: boolean }
 type CustomEdgeState = { isDimmed: boolean }
 type Renderer = Sigma<NodeAttrs, EdgeAttrs, Attributes, CustomNodeState, CustomEdgeState>
-const LAYOUT_RUN_MS = 2600
+const LAYOUT_RUN_MS = 3200
 const LAYOUT_ADD_MS = 1400
 const CAMERA_ANIM_MS = 300
 let graph: Graph<NodeAttrs, EdgeAttrs> | null = null
@@ -84,7 +84,8 @@ let hoveredId: string | null = null
 function nodeAttrs(n: GraphNode): NodeAttrs {
   const cached = positionCache.get(n.id)
   const place = props.placeNode(n)
-  const radius = Math.min(24, Math.max(12, 11 + (n.in_degree + n.out_degree) * 2))
+  const deg = n.in_degree + n.out_degree
+  const radius = Math.min(10, Math.max(3.5, 3.5 + Math.log1p(deg) * 2.1))
   return {
     x: cached ? cached.x : place.x,
     y: cached ? cached.y : place.y,
@@ -138,6 +139,56 @@ function freezeFrame(fit: boolean) {
   renderer.refresh()
   if (fit) renderer.getCamera().reset({ duration: prefersReducedMotion ? 0 : 250 })
 }
+function relaxOverlaps(targetGraph: Graph<NodeAttrs, EdgeAttrs>, minGap = 6) {
+  const entries: Array<{ id: string; x: number; y: number; size: number; fixed: boolean }> = []
+  targetGraph.forEachNode((id, a) => {
+    entries.push({ id, x: a.x, y: a.y, size: a.size, fixed: Boolean(a.fixed) })
+  })
+  const n = entries.length
+  if (n < 2) return
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < n; i++) {
+      const a = entries[i]
+      for (let j = i + 1; j < n; j++) {
+        const b = entries[j]
+        const minDist = minGap + a.size + b.size
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        const distSq = dx * dx + dy * dy
+        if (distSq >= minDist * minDist) continue
+        let dist = Math.sqrt(distSq)
+        if (dist < 1e-4) {
+          const angle = ((i * 131 + j * 17) % 360) * (Math.PI / 180)
+          dx = Math.cos(angle)
+          dy = Math.sin(angle)
+          dist = 1
+        }
+        const push = (minDist - dist) * 0.5
+        const ux = (dx / dist) * push
+        const uy = (dy / dist) * push
+        if (!a.fixed && !b.fixed) {
+          a.x -= ux
+          a.y -= uy
+          b.x += ux
+          b.y += uy
+        } else if (!a.fixed) {
+          a.x -= ux * 2
+          a.y -= uy * 2
+        } else if (!b.fixed) {
+          b.x += ux * 2
+          b.y += uy * 2
+        }
+      }
+    }
+  }
+  for (const entry of entries) {
+    if (!entry.fixed) {
+      targetGraph.setNodeAttribute(entry.id, 'x', entry.x)
+      targetGraph.setNodeAttribute(entry.id, 'y', entry.y)
+    }
+  }
+}
+
 function runLayout(durationMs: number, onlyNewNodes: boolean) {
   if (!graph || graph.order === 0) return
   stopLayout()
@@ -149,15 +200,20 @@ function runLayout(durationMs: number, onlyNewNodes: boolean) {
   layout = new FA2Layout(graph, {
     settings: {
       ...inferSettings(graph),
+      barnesHutOptimize: true,
+      scalingRatio: 12,
       adjustSizes: true,
-      gravity: 0.08,
-      slowDown: 2,
+      gravity: 0.02,
+      slowDown: 1.5,
     },
   })
   layout.start()
   layoutStopTimer = setTimeout(() => {
     layoutStopTimer = null
     stopLayout()
+    if (graph && graph.order > 0) {
+      relaxOverlaps(graph, 6)
+    }
     if (onlyNewNodes) {
       graph?.forEachNode((_id, a) => {
         a.fixed = undefined
@@ -378,11 +434,11 @@ function initRenderer() {
         {
           x: { attribute: 'x' },
           y: { attribute: 'y' },
-          size: { attribute: 'size', defaultValue: 12 },
+          size: { attribute: 'size', defaultValue: 5 },
           color: { attribute: 'color', defaultValue: '#64748b' },
           opacity: { attribute: 'opacity', defaultValue: 1 },
           label: { attribute: 'label' },
-          labelSize: 13,
+          labelSize: 12,
           labelColor: '#e2e8f0',
           cursor: 'pointer',
         },
@@ -391,7 +447,7 @@ function initRenderer() {
           then: {
             labelVisibility: 'visible',
             backdropVisibility: 'visible',
-            backdropColor: 'rgba(250, 204, 21, 0.85)',
+            backdropColor: 'rgba(15, 23, 42, 0.88)',
             backdropArea: 'node',
             backdropPadding: 6,
             depth: 'topNodes',
@@ -403,7 +459,7 @@ function initRenderer() {
           then: {
             labelVisibility: 'visible',
             backdropVisibility: 'visible',
-            backdropColor: 'rgba(34, 211, 238, 0.9)',
+            backdropColor: 'rgba(15, 23, 42, 0.88)',
             backdropArea: 'node',
             backdropPadding: 5,
             depth: 'topNodes',
@@ -421,17 +477,17 @@ function initRenderer() {
       ],
       edges: [
         {
-          size: { attribute: 'size', defaultValue: 1.4 },
+          size: { attribute: 'size', defaultValue: 0.8 },
           color: { attribute: 'color', defaultValue: '#38bdf8' },
-          opacity: { attribute: 'opacity', defaultValue: 0.5 },
+          opacity: { attribute: 'opacity', defaultValue: 0.16 },
         },
         {
           whenState: 'isHighlighted',
-          then: { depth: 'topEdges', opacity: 0.95 },
+          then: { depth: 'topEdges', opacity: 0.9 },
         },
         {
           whenState: 'isDimmed',
-          then: { opacity: 0.07 },
+          then: { opacity: 0.04 },
         },
         {
           whenState: 'isHidden',
@@ -445,7 +501,7 @@ function initRenderer() {
       enableNodeDrag: true,
       enableEdgeEvents: false,
       renderEdgeLabels: false,
-      labelRenderedSizeThreshold: 9,
+      labelRenderedSizeThreshold: 6.5,
       labelDensity: 1,
       // For a 12 px-radius planet, ratio 4 still leaves a 12 px visual diameter;
       // padding makes the effective hit circle >=24 CSS px at fit-all zoom.
