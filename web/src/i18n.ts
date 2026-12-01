@@ -458,6 +458,8 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'memory.graph.hideReceipts': 'Hide receipts',
     'memory.graph.hideOrphans': 'Hide orphans',
     'memory.graph.hideDeprecated': 'Hide archived',
+    'memory.graph.hidePeriphery': 'Hide 1-link leaves',
+    'memory.graph.egoOnly': '1-hop only',
     'memory.graph.filters': 'Filters',
     'memory.graph.moreClusters': '+{count} more',
 
@@ -952,6 +954,8 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'memory.graph.hideReceipts': 'Ukryj raporty',
     'memory.graph.hideOrphans': 'Ukryj sieroty',
     'memory.graph.hideDeprecated': 'Ukryj archiwalne',
+    'memory.graph.hidePeriphery': 'Ukryj luźne liście',
+    'memory.graph.egoOnly': 'Tylko sąsiedzi',
     'memory.graph.filters': 'Filtry',
     'memory.graph.moreClusters': '+{count} więcej',
 

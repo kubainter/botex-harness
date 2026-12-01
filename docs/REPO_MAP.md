@@ -44,7 +44,7 @@ targeted + integration tests.
 |---|---|
 | `botex.core` | `botex.edge`, `botex.memory`, `botex.ops`, `botex.providers`, `botex.server`, `botex.skills`, `botex.tools` |
 | `botex.edge` | `botex.core`, `botex.ops`, `botex.server`, `botex.tools`, `root` |
-| `botex.mcp_bridge` | *(none)* |
+| `botex.mcp_bridge` | `root` |
 | `botex.memory` | `botex.ops`, `botex.server`, `botex.tools`, `root` |
 | `botex.ops` | `botex.core`, `botex.memory`, `botex.providers`, `botex.server`, `botex.skills`, `botex.tools`, `root` |
 | `botex.providers` | `botex.core`, `botex.server`, `botex.skills`, `botex.tools` |

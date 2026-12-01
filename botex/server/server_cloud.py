@@ -34,6 +34,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
+from botex import __version__ as _BOTEX_VERSION
+
 # Ensure repository root is on sys.path
 try:
     from botex.config import PROJECT_ROOT as _PROJECT_ROOT
@@ -1628,7 +1630,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="BoteX Cloud Gateway & Remote MCP",
     description="FastAPI service for autonomous code harness, Remote MCP SSE, and interactive chat.",
-    version="2.2.0",
+    version=_BOTEX_VERSION,
     lifespan=lifespan,
 )
 
@@ -2185,7 +2187,7 @@ async def get_health() -> Dict[str, Any]:
     now = time.time()
     return {
         "status": "healthy",
-        "version": "2.2.0",
+        "version": _BOTEX_VERSION,
         "uptime_s": round(now - START_TIME, 2),
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "catalog_drift": _catalog_drift_health(),
@@ -6323,7 +6325,7 @@ async def edge_bridge_websocket(websocket: WebSocket) -> None:
                 "type": "hello_ack",
                 "device_id": session.device_id,
                 "workspace_id": session.workspace_id,
-                "server_version": "2.2.0",
+                "server_version": _BOTEX_VERSION,
                 "min_client_version": "2.1.0",
                 "heartbeat_s": int(_EDGE_PING_INTERVAL_S),
             }

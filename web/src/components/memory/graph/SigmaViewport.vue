@@ -54,10 +54,10 @@ type NodeAttrs = {
   fixed?: boolean
 }
 type EdgeAttrs = { kind: string }
-type CustomNodeState = { isFocused: boolean; isDimmed: boolean; isSearchMatch: boolean }
+type CustomNodeState = { isFocused: boolean; isDimmed: boolean; isSearchMatch: boolean; isHubLabel: boolean }
 type CustomEdgeState = { isDimmed: boolean }
 type Renderer = Sigma<NodeAttrs, EdgeAttrs, Attributes, CustomNodeState, CustomEdgeState>
-const LAYOUT_RUN_MS = 3500
+const LAYOUT_RUN_MS = 3200
 const LAYOUT_ADD_MS = 1400
 const CAMERA_ANIM_MS = 300
 let graph: Graph<NodeAttrs, EdgeAttrs> | null = null
@@ -76,11 +76,17 @@ let needsFraming = false
 const appliedHiddenNodes = new Set<string>()
 const appliedDimmedNodes = new Set<string>()
 const appliedMatchNodes = new Set<string>()
+const appliedHubNodes = new Set<string>()
 const appliedHiddenEdges = new Set<string>()
 const appliedDimmedEdges = new Set<string>()
 const appliedLitEdges = new Set<string>()
 let appliedFocusedId: string | null = null
 let hoveredId: string | null = null
+function truncateLabel(raw: string, maxChars = 26): string {
+  const chars = Array.from(raw.trim())
+  if (chars.length <= maxChars) return chars.join('')
+  return `${chars.slice(0, maxChars).join('').trimEnd()}…`
+}
 function nodeAttrs(n: GraphNode): NodeAttrs {
   const cached = positionCache.get(n.id)
   const place = props.placeNode(n)
@@ -145,52 +151,168 @@ function freezeFrame(fit: boolean) {
   renderer.refresh()
   if (fit) renderer.getCamera().reset({ duration: prefersReducedMotion ? 0 : 250 })
 }
-function relaxOverlaps(targetGraph: Graph<NodeAttrs, EdgeAttrs>, minGap = 10) {
+function relaxOverlaps(targetGraph: Graph<NodeAttrs, EdgeAttrs>, minGap = 12) {
   const entries: Array<{ id: string; x: number; y: number; size: number; fixed: boolean }> = []
   targetGraph.forEachNode((id, a) => {
     entries.push({ id, x: a.x, y: a.y, size: a.size, fixed: Boolean(a.fixed) })
   })
   const n = entries.length
   if (n < 2) return
-  for (let pass = 0; pass < 5; pass++) {
+  let minX = Infinity,
+    maxX = -Infinity,
+    minY = Infinity,
+    maxY = -Infinity,
+    maxSize = 0
+  for (const entry of entries) {
+    minX = Math.min(minX, entry.x)
+    maxX = Math.max(maxX, entry.x)
+    minY = Math.min(minY, entry.y)
+    maxY = Math.max(maxY, entry.y)
+    maxSize = Math.max(maxSize, entry.size)
+  }
+  const diag = Math.hypot(maxX - minX, maxY - minY)
+  const effectiveGap = Math.max(minGap, diag * 0.018)
+  const cellSize = Math.max(1, effectiveGap + maxSize * 2)
+  for (let pass = 0; pass < 12; pass++) {
+    const grid = new Map<string, number[]>()
+    const cellX = new Array<number>(n)
+    const cellY = new Array<number>(n)
+    for (let i = 0; i < n; i++) {
+      const cx = Math.floor(entries[i].x / cellSize)
+      const cy = Math.floor(entries[i].y / cellSize)
+      cellX[i] = cx
+      cellY[i] = cy
+      const key = `${cx},${cy}`
+      const bucket = grid.get(key)
+      if (bucket) bucket.push(i)
+      else grid.set(key, [i])
+    }
+    let maxDisplacement = 0
     for (let i = 0; i < n; i++) {
       const a = entries[i]
-      for (let j = i + 1; j < n; j++) {
-        const b = entries[j]
-        const minDist = minGap + a.size + b.size
-        let dx = b.x - a.x
-        let dy = b.y - a.y
-        const distSq = dx * dx + dy * dy
-        if (distSq >= minDist * minDist) continue
-        let dist = Math.sqrt(distSq)
-        if (dist < 1e-4) {
-          const angle = ((i * 131 + j * 17) % 360) * (Math.PI / 180)
-          dx = Math.cos(angle)
-          dy = Math.sin(angle)
-          dist = 1
-        }
-        const push = (minDist - dist) * 0.5
-        const ux = (dx / dist) * push
-        const uy = (dy / dist) * push
-        if (!a.fixed && !b.fixed) {
-          a.x -= ux
-          a.y -= uy
-          b.x += ux
-          b.y += uy
-        } else if (!a.fixed) {
-          a.x -= ux * 2
-          a.y -= uy * 2
-        } else if (!b.fixed) {
-          b.x += ux * 2
-          b.y += uy * 2
+      const cx = cellX[i]
+      const cy = cellY[i]
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oy = -1; oy <= 1; oy++) {
+          const bucket = grid.get(`${cx + ox},${cy + oy}`)
+          if (!bucket) continue
+          for (const j of bucket) {
+            if (j <= i) continue
+            const b = entries[j]
+            const minDist = effectiveGap + a.size + b.size
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            const distSq = dx * dx + dy * dy
+            if (distSq >= minDist * minDist) continue
+            let dist = Math.sqrt(distSq)
+            if (dist < 1e-4) {
+              const angle = ((i * 131 + j * 17) % 360) * (Math.PI / 180)
+              dx = Math.cos(angle)
+              dy = Math.sin(angle)
+              dist = 1
+            }
+            const push = (minDist - dist) * 0.5
+            const ux = (dx / dist) * push
+            const uy = (dy / dist) * push
+            if (!a.fixed && !b.fixed) {
+              a.x -= ux
+              a.y -= uy
+              b.x += ux
+              b.y += uy
+              maxDisplacement = Math.max(maxDisplacement, Math.abs(ux), Math.abs(uy))
+            } else if (!a.fixed) {
+              a.x -= ux * 2
+              a.y -= uy * 2
+              maxDisplacement = Math.max(maxDisplacement, Math.abs(ux * 2), Math.abs(uy * 2))
+            } else if (!b.fixed) {
+              b.x += ux * 2
+              b.y += uy * 2
+              maxDisplacement = Math.max(maxDisplacement, Math.abs(ux * 2), Math.abs(uy * 2))
+            }
+          }
         }
       }
     }
+    if (maxDisplacement < 0.25) break
   }
   for (const entry of entries) {
     if (!entry.fixed) {
       targetGraph.setNodeAttribute(entry.id, 'x', entry.x)
       targetGraph.setNodeAttribute(entry.id, 'y', entry.y)
+    }
+  }
+}
+function percentile(values: number[], ratio: number): number {
+  const sorted = [...values].sort((a, b) => a - b)
+  const index = (sorted.length - 1) * ratio
+  const lower = Math.floor(index)
+  const upper = Math.ceil(index)
+  if (lower === upper) return sorted[lower]
+  return sorted[lower] + (sorted[upper] - sorted[lower]) * (index - lower)
+}
+function clampOutlierComponents(targetGraph: Graph<NodeAttrs, EdgeAttrs>) {
+  const entries: Array<{ id: string; x: number; y: number }> = []
+  targetGraph.forEachNode((id, a) => {
+    entries.push({ id, x: a.x, y: a.y })
+  })
+  if (entries.length < 8) return
+  const centerX = percentile(entries.map((entry) => entry.x), 0.5)
+  const centerY = percentile(entries.map((entry) => entry.y), 0.5)
+  const p90Radius = percentile(
+    entries.map((entry) => Math.hypot(entry.x - centerX, entry.y - centerY)),
+    0.9,
+  )
+  if (!Number.isFinite(p90Radius) || p90Radius <= 0) return
+  const maxRadius = p90Radius * 1.35
+  const adjacency = new Map<string, string[]>()
+  const addLink = (from: string, to: string) => {
+    const list = adjacency.get(from)
+    if (list) list.push(to)
+    else adjacency.set(from, [to])
+  }
+  targetGraph.forEachEdge((_key, _attrs, source, target) => {
+    if (source === target) return
+    addLink(source, target)
+    addLink(target, source)
+  })
+  const indexById = new Map<string, number>()
+  entries.forEach((entry, index) => indexById.set(entry.id, index))
+  const visited = new Set<string>()
+  for (const entry of entries) {
+    if (visited.has(entry.id)) continue
+    const component: string[] = []
+    const stack = [entry.id]
+    visited.add(entry.id)
+    while (stack.length > 0) {
+      const id = stack.pop()!
+      component.push(id)
+      for (const neighbor of adjacency.get(id) ?? []) {
+        if (visited.has(neighbor) || !indexById.has(neighbor)) continue
+        visited.add(neighbor)
+        stack.push(neighbor)
+      }
+    }
+    if (component.length > 2) continue
+    let cx = 0,
+      cy = 0
+    for (const id of component) {
+      const item = entries[indexById.get(id)!]
+      cx += item.x
+      cy += item.y
+    }
+    cx /= component.length
+    cy /= component.length
+    const dx = cx - centerX
+    const dy = cy - centerY
+    const radius = Math.hypot(dx, dy)
+    if (radius <= maxRadius || radius < 1e-6) continue
+    const scale = maxRadius / radius
+    const targetX = centerX + dx * scale
+    const targetY = centerY + dy * scale
+    for (const id of component) {
+      const item = entries[indexById.get(id)!]
+      targetGraph.setNodeAttribute(id, 'x', targetX + (item.x - cx))
+      targetGraph.setNodeAttribute(id, 'y', targetY + (item.y - cy))
     }
   }
 }
@@ -208,11 +330,11 @@ function runLayout(durationMs: number, onlyNewNodes: boolean) {
       ...inferSettings(graph),
       linLogMode: true,
       barnesHutOptimize: true,
-      scalingRatio: 28,
+      scalingRatio: 38,
       adjustSizes: true,
-      gravity: 0.015,
+      gravity: 0.03,
       strongGravityMode: false,
-      slowDown: 1.2,
+      slowDown: 1.5,
     },
   })
   layout.start()
@@ -220,7 +342,8 @@ function runLayout(durationMs: number, onlyNewNodes: boolean) {
     layoutStopTimer = null
     stopLayout()
     if (graph && graph.order > 0) {
-      relaxOverlaps(graph, 10)
+      clampOutlierComponents(graph)
+      relaxOverlaps(graph)
     }
     if (onlyNewNodes) {
       graph?.forEachNode((_id, a) => {
@@ -250,6 +373,7 @@ function syncGraph() {
     appliedHiddenNodes.clear()
     appliedDimmedNodes.clear()
     appliedMatchNodes.clear()
+    appliedHubNodes.clear()
     appliedHiddenEdges.clear()
     appliedDimmedEdges.clear()
     appliedLitEdges.clear()
@@ -349,11 +473,17 @@ function applyVisualState() {
   const spotlight = root ? new Set<string>([root, ...graph.neighbors(root)]) : null
   const dimmed = new Set<string>()
   const matchSet = new Set<string>()
+  const hubSet = new Set<string>()
+  const hubLimit = typeof window !== 'undefined' && window.innerWidth < 640 ? 8 : 14
+  const hubCandidates: Array<{ id: string; degree: number }> = []
   graph.forEachNode((id) => {
     if (hidden.has(id)) return
     if (searchActive && matches.has(id)) matchSet.add(id)
     if ((searchActive && !matches.has(id)) || (spotlight !== null && !spotlight.has(id))) dimmed.add(id)
+    hubCandidates.push({ id, degree: graph!.inDegree(id) + graph!.outDegree(id) })
   })
+  hubCandidates.sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id))
+  for (const candidate of hubCandidates.slice(0, hubLimit)) hubSet.add(candidate.id)
   const hiddenE = new Set<string>()
   const dimmedE = new Set<string>()
   const litE = new Set<string>()
@@ -383,6 +513,12 @@ function applyVisualState() {
     appliedMatchNodes,
     matchSet,
     (ids, v) => renderer!.setNodesState(ids, { isSearchMatch: v }),
+    (id) => graph!.hasNode(id),
+  )
+  diffApply(
+    appliedHubNodes,
+    hubSet,
+    (ids, v) => renderer!.setNodesState(ids, { isHubLabel: v }),
     (id) => graph!.hasNode(id),
   )
   diffApply(
@@ -418,7 +554,7 @@ function initRenderer() {
   if (!el) return
   graph = new Graph<NodeAttrs, EdgeAttrs>({ multi: false, type: 'directed' })
   renderer = new Sigma<NodeAttrs, EdgeAttrs, Attributes, CustomNodeState, CustomEdgeState>(graph, el, {
-    customNodeState: { isFocused: false, isDimmed: false, isSearchMatch: false },
+    customNodeState: { isFocused: false, isDimmed: false, isSearchMatch: false, isHubLabel: false },
     customEdgeState: { isDimmed: false },
     primitives: {
       depthLayers: ['edges', 'topEdges', 'nodes', 'topNodes'],
@@ -448,10 +584,23 @@ function initRenderer() {
           size: { attribute: 'size', defaultValue: 5 },
           color: { attribute: 'color', defaultValue: '#64748b' },
           opacity: { attribute: 'opacity', defaultValue: 1 },
-          label: { attribute: 'label' },
+          label: (attrs, state) =>
+            state.isHovered || state.isFocused || state.isSearchMatch ? attrs.label : truncateLabel(attrs.label),
           labelSize: 12,
           labelColor: '#e2e8f0',
           cursor: 'pointer',
+        },
+        {
+          whenState: 'isHubLabel',
+          then: {
+            labelVisibility: 'visible',
+            backdropVisibility: 'visible',
+            backdropColor: 'rgba(15, 23, 42, 0.82)',
+            backdropArea: 'label',
+            backdropPadding: 5,
+            backdropCornerRadius: 5,
+            labelDepth: 'topNodes',
+          },
         },
         {
           whenState: 'isSearchMatch',
@@ -485,6 +634,14 @@ function initRenderer() {
           whenState: 'isHidden',
           then: { visibility: 'hidden', labelVisibility: 'hidden', backdropVisibility: 'hidden' },
         },
+        {
+          when: (_attrs, state, graphState, currentGraph) =>
+            currentGraph.order > 250 &&
+            (graphState.isPanning || graphState.isZooming) &&
+            !state.isHovered &&
+            !state.isFocused,
+          then: { labelVisibility: 'hidden', backdropVisibility: 'hidden' },
+        },
       ],
       edges: [
         {
@@ -512,8 +669,8 @@ function initRenderer() {
       enableNodeDrag: true,
       enableEdgeEvents: false,
       renderEdgeLabels: false,
-      labelRenderedSizeThreshold: 6.5,
-      labelDensity: 1,
+      labelRenderedSizeThreshold: 8,
+      labelDensity: 0.07,
       // For a 12 px-radius planet, ratio 4 still leaves a 12 px visual diameter;
       // padding makes the effective hit circle >=24 CSS px at fit-all zoom.
       // Zooming farther in than 0.12 adds no useful precision, while graphs
@@ -561,6 +718,7 @@ function initRenderer() {
   })
   resizeObserver = new ResizeObserver(() => {
     renderer?.resize()
+    applyVisualState()
   })
   resizeObserver.observe(el)
 }
