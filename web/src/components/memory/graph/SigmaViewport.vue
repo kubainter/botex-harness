@@ -57,7 +57,7 @@ type EdgeAttrs = { kind: string }
 type CustomNodeState = { isFocused: boolean; isDimmed: boolean; isSearchMatch: boolean }
 type CustomEdgeState = { isDimmed: boolean }
 type Renderer = Sigma<NodeAttrs, EdgeAttrs, Attributes, CustomNodeState, CustomEdgeState>
-const LAYOUT_RUN_MS = 3200
+const LAYOUT_RUN_MS = 3500
 const LAYOUT_ADD_MS = 1400
 const CAMERA_ANIM_MS = 300
 let graph: Graph<NodeAttrs, EdgeAttrs> | null = null
@@ -112,21 +112,27 @@ function snapshotPositions() {
   })
 }
 function computeGraphBBox() {
-  let minX = Infinity,
-    maxX = -Infinity,
-    minY = Infinity,
-    maxY = -Infinity
-  graph?.forEachNode((_id, a) => {
-    minX = Math.min(minX, a.x - a.size)
-    maxX = Math.max(maxX, a.x + a.size)
-    minY = Math.min(minY, a.y - a.size)
-    maxY = Math.max(maxY, a.y + a.size + 20)
-  })
-  if (!Number.isFinite(minX)) return { x: [-400, 400] as [number, number], y: [-300, 300] as [number, number] }
+  const accumulate = (skipHidden: boolean) => {
+    let minX = Infinity,
+      maxX = -Infinity,
+      minY = Infinity,
+      maxY = -Infinity
+    graph?.forEachNode((id, a) => {
+      if (skipHidden && props.hiddenIds.has(id)) return
+      minX = Math.min(minX, a.x - a.size)
+      maxX = Math.max(maxX, a.x + a.size)
+      minY = Math.min(minY, a.y - a.size)
+      maxY = Math.max(maxY, a.y + a.size + 20)
+    })
+    return { minX, maxX, minY, maxY }
+  }
+  let bbox = accumulate(true)
+  if (!Number.isFinite(bbox.minX) && graph && graph.order > 0) bbox = accumulate(false)
+  if (!Number.isFinite(bbox.minX)) return { x: [-400, 400] as [number, number], y: [-300, 300] as [number, number] }
   const PAD = 80
   return {
-    x: [minX - PAD, maxX + PAD] as [number, number],
-    y: [minY - PAD, maxY + PAD] as [number, number],
+    x: [bbox.minX - PAD, bbox.maxX + PAD] as [number, number],
+    y: [bbox.minY - PAD, bbox.maxY + PAD] as [number, number],
   }
 }
 // Freeze the world frame on the settled layout so later client-side filtering
@@ -139,14 +145,14 @@ function freezeFrame(fit: boolean) {
   renderer.refresh()
   if (fit) renderer.getCamera().reset({ duration: prefersReducedMotion ? 0 : 250 })
 }
-function relaxOverlaps(targetGraph: Graph<NodeAttrs, EdgeAttrs>, minGap = 6) {
+function relaxOverlaps(targetGraph: Graph<NodeAttrs, EdgeAttrs>, minGap = 10) {
   const entries: Array<{ id: string; x: number; y: number; size: number; fixed: boolean }> = []
   targetGraph.forEachNode((id, a) => {
     entries.push({ id, x: a.x, y: a.y, size: a.size, fixed: Boolean(a.fixed) })
   })
   const n = entries.length
   if (n < 2) return
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 5; pass++) {
     for (let i = 0; i < n; i++) {
       const a = entries[i]
       for (let j = i + 1; j < n; j++) {
@@ -200,11 +206,13 @@ function runLayout(durationMs: number, onlyNewNodes: boolean) {
   layout = new FA2Layout(graph, {
     settings: {
       ...inferSettings(graph),
+      linLogMode: true,
       barnesHutOptimize: true,
-      scalingRatio: 12,
+      scalingRatio: 28,
       adjustSizes: true,
-      gravity: 0.02,
-      slowDown: 1.5,
+      gravity: 0.015,
+      strongGravityMode: false,
+      slowDown: 1.2,
     },
   })
   layout.start()
@@ -212,7 +220,7 @@ function runLayout(durationMs: number, onlyNewNodes: boolean) {
     layoutStopTimer = null
     stopLayout()
     if (graph && graph.order > 0) {
-      relaxOverlaps(graph, 6)
+      relaxOverlaps(graph, 10)
     }
     if (onlyNewNodes) {
       graph?.forEachNode((_id, a) => {
@@ -302,7 +310,10 @@ function syncGraph() {
   // Genuinely new nodes get a short pinned layout pass; cached nodes return to
   // their settled positions without disturbing the frame. A pending first
   // framing waits for the settle rather than fitting mid-layout.
-  if (addedNew && !layout?.isRunning() && graph.order > 0) {
+  if (dropped.length > 0 && !addedNew && !layout?.isRunning() && graph.order > 0) {
+    freezeFrame(true)
+    needsFraming = false
+  } else if (addedNew && !layout?.isRunning() && graph.order > 0) {
     runLayout(LAYOUT_ADD_MS, true)
   } else if (needsFraming && graph.order > 0 && !layout?.isRunning()) {
     freezeFrame(true)
