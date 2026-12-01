@@ -177,7 +177,8 @@ evicted) once `_TASKS` gains a bound of its own.
 
 ### Memory reranker/basal retrieval tier — frozen
 Frozen on 2026-12-01 after the zero-code Polish Memory Vault poligon (cloud vault
-`mem_4dacc457`, design `mem_1bf8df90`). On the Oracle 4-vCPU ARM VPS, FTS5 already
+`mem_4dacc457`, design `mem_1bf8df90`; trigger-gated re-entry plan
+`plans/077-memory-reranker-basal-tier-freeze.md`). On the Oracle 4-vCPU ARM VPS, FTS5 already
 reached recall@5=1.0 and recall@1=0.95 on the 20-query labeled corpus; both
 `bge-reranker-v2-m3` and `basal-2.0-mini` reached 1.0/1.0, so neither met the
 pre-agreed +15-point quality gate. basal was accurate but cost ~43s/query even at
