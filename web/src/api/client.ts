@@ -46,7 +46,10 @@ import type {
   SwarmChannelInfo,
   ChannelMessageInfo,
   ChannelCreatePayload,
-  ChannelMessagePayload
+  ChannelMessagePayload,
+  TruthProposalsListResponse,
+  TruthProposalStatsResponse,
+  TruthProposalDecideResponse
 } from './types'
 
 
@@ -548,6 +551,63 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body)
     })
+  },
+
+  // 10a. Compiled-Truth Review Queue
+  async listTruthProposals(params?: {
+    status?: string
+    scope?: string
+    workspace_dir?: string
+    limit?: number
+  }): Promise<TruthProposalsListResponse> {
+    const q = new URLSearchParams()
+    if (params?.status) q.set('status', params.status)
+    if (params?.scope) q.set('scope', params.scope)
+    if (params?.workspace_dir) q.set('workspace_dir', params.workspace_dir)
+    if (params?.limit) q.set('limit', String(params.limit))
+    const qs = q.toString()
+    return request<TruthProposalsListResponse>(`/api/truth-proposals${qs ? '?' + qs : ''}`)
+  },
+
+  async getTruthProposalStats(params?: {
+    scope?: string
+    workspace_dir?: string
+  }): Promise<TruthProposalStatsResponse> {
+    const q = new URLSearchParams()
+    if (params?.scope) q.set('scope', params.scope)
+    if (params?.workspace_dir) q.set('workspace_dir', params.workspace_dir)
+    const qs = q.toString()
+    return request<TruthProposalStatsResponse>(`/api/truth-proposals/stats${qs ? '?' + qs : ''}`)
+  },
+
+  async decideTruthProposal(
+    proposalId: string,
+    decision: 'accept' | 'reject',
+    workspaceDir?: string
+  ): Promise<TruthProposalDecideResponse> {
+    return request<TruthProposalDecideResponse>(
+      `/api/truth-proposals/${encodeURIComponent(proposalId)}/decide`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ decision, workspace_dir: workspaceDir || '.' })
+      }
+    )
+  },
+
+  async seedLegacyTruthProposals(params?: {
+    scope?: string
+    workspace_dir?: string
+  }): Promise<{ ok: boolean; seeded: number; skipped: number; errors: number }> {
+    return request<{ ok: boolean; seeded: number; skipped: number; errors: number }>(
+      '/api/truth-proposals/seed-legacy',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          workspace_dir: params?.workspace_dir || '.',
+          scope: params?.scope || 'all'
+        })
+      }
+    )
   },
 
   // 11. Creator Mode Dynamic Plugins & Vision Triage
