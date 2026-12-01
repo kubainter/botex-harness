@@ -7,6 +7,7 @@ export const useTruthReviewStore = defineStore('truthReview', () => {
   const proposals = ref<TruthProposal[]>([])
   const gate = ref<TruthGateState | null>(null)
   const versions = ref<TruthVersionStats[]>([])
+  const statsError = ref<boolean>(false)
   const isLoading = ref<boolean>(false)
   const submittingIds = ref<Set<string>>(new Set())
   const isSeeding = ref<boolean>(false)
@@ -33,8 +34,11 @@ export const useTruthReviewStore = defineStore('truthReview', () => {
       const res = await api.getTruthProposalStats({ scope: 'all' })
       gate.value = res.gate || null
       versions.value = res.versions || []
+      statsError.value = false
     } catch {
-      // Stats are supplementary - the queue itself stays usable without them.
+      // Stats are supplementary - the queue itself stays usable without them,
+      // but the gate panel must not silently show stale autonomy state.
+      statsError.value = true
     }
   }
 
@@ -78,6 +82,7 @@ export const useTruthReviewStore = defineStore('truthReview', () => {
   }
 
   function init() {
+    submittingIds.value.clear()
     fetchProposals()
     fetchStats()
   }
@@ -86,6 +91,7 @@ export const useTruthReviewStore = defineStore('truthReview', () => {
     proposals,
     gate,
     versions,
+    statsError,
     count,
     isLoading,
     submittingIds,
