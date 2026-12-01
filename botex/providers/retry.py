@@ -25,8 +25,6 @@ import re
 import time
 from typing import Any, Awaitable, Callable, Dict, Optional
 
-from openai import APIConnectionError, APITimeoutError
-
 try:
     from botex.tools.security import mask_secrets
 except (ImportError, ValueError):
@@ -128,6 +126,8 @@ def _is_server_side_failure(provider: Any, exc: BaseException) -> bool:
     executing server-side (it subclasses APIConnectionError, so it is
     checked first).
     """
+    from openai import APIConnectionError, APITimeoutError
+
     if isinstance(exc, APITimeoutError):
         return False
     try:

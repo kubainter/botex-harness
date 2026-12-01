@@ -29,7 +29,19 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Type
 
 import httpx2
-from openai import APIConnectionError, APITimeoutError, AsyncOpenAI, RateLimitError
+
+
+def _async_openai_factory() -> Any:
+    from openai import AsyncOpenAI
+
+    return AsyncOpenAI
+
+
+def _openai_exception_types() -> Tuple[type, type, type]:
+    from openai import APIConnectionError, APITimeoutError, RateLimitError
+
+    return APIConnectionError, APITimeoutError, RateLimitError
+
 
 try:
     from botex.server.config import app_headers, load_config
@@ -713,11 +725,13 @@ class BaseProvider:
     def get_client(
         self,
         api_key: Optional[str] = None,
-        client_factory: Any = AsyncOpenAI,
+        client_factory: Any = None,
         provider_cfg: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ) -> Any:
         """Instantiate an AsyncOpenAI-compatible client with injected factory."""
+        if client_factory is None:
+            client_factory = _async_openai_factory()
         merged_cfg = {**self.config, **(provider_cfg or {})}
         base_url = merged_cfg.get("base_url") or self.base_url
 
@@ -876,11 +890,10 @@ class BaseProvider:
         """Query provider credits. Default implementation returns unsupported."""
         return CreditsInfo(supported=False, provider=self.name)
 
-    # Exceptions treated as unbilled rate-limit pressure by the shared
-    # retry layer (botex/retry.py). Every provider here talks through the
-    # OpenAI SDK, so the tuple holds RateLimitError; a provider on a
-    # different SDK widens it with its own exception class.
-    rate_limit_exceptions: Tuple[type, ...] = (RateLimitError,)
+    # Provider-specific additions to the SDK's rate-limit exception type.
+    # The OpenAI class itself is resolved lazily in is_retryable so importing
+    # this adapter does not pay the SDK startup cost.
+    rate_limit_exceptions: Tuple[type, ...] = ()
 
     def is_retryable(self, exc: BaseException) -> bool:
         """Whether ``exc`` is a transient, unbilled failure safe to retry.
@@ -891,11 +904,12 @@ class BaseProvider:
         server-side and a retry could double-bill it). Arbitrary 5xx are
         never retried for the same reason.
         """
-        if isinstance(exc, APITimeoutError):
+        api_connection_error, api_timeout_error, rate_limit_error = _openai_exception_types()
+        if isinstance(exc, api_timeout_error):
             return False
-        if isinstance(exc, self.rate_limit_exceptions):
+        if isinstance(exc, self.rate_limit_exceptions + (rate_limit_error,)):
             return True
-        if isinstance(exc, APIConnectionError):
+        if isinstance(exc, api_connection_error):
             return True
         return status_code_of(exc) == 429
 
@@ -2011,7 +2025,7 @@ def build_async_client(
     provider_name: str,
     provider_cfg: Dict[str, Any],
     api_key: Optional[str] = None,
-    client_factory: Any = AsyncOpenAI,
+    client_factory: Any = None,
 ) -> Any:
     """Construct the provider client via ProviderRegistry."""
     provider = ProviderRegistry.get(provider_name, provider_cfg or {})
