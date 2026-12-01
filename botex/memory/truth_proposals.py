@@ -8,12 +8,13 @@ a high acceptance rate earns back auto-apply, a drop below the revoke rate
 sends it back to manual review.
 """
 
+import difflib
 import json
 import logging
 import re
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from botex import memory as _mem
 
@@ -138,6 +139,73 @@ def _find_target_vault(workspace_dir: str, target_id: str):
         if _mem._find_existing_memory_file(mem_dir, target_id) is not None:
             return mem_dir, sc
     return None, ""
+
+
+def _extract_ct_section(raw: str) -> Tuple[Optional[str], str]:
+    """Extract the Compiled Truth section text and curator hash from a note.
+
+    Fence-aware boundary scan mirroring `patch_memory_section`: a heading
+    inside a code fence must not terminate the section early. Returns
+    (section_text_without_marker, cluster_hash); text is None when absent.
+    """
+    match = re.search(r"^#{1,6}\s*Compiled Truth\b.*$", raw, re.MULTILINE | re.IGNORECASE)
+    if not match:
+        return None, ""
+    header_level = len(re.match(r"^(#{1,6})", match.group(0)).group(1))
+    rest = raw[match.end() :]
+    lines = rest.splitlines(keepends=True)
+    in_fence = False
+    fence_marker = ""
+    end_offset = len(rest)
+    pos = 0
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            marker = stripped[:3]
+            if not in_fence:
+                in_fence = True
+                fence_marker = marker
+            elif marker == fence_marker:
+                in_fence = False
+        elif not in_fence and re.match(rf"^#{{1,{header_level}}}\s+\S", line):
+            end_offset = pos
+            break
+        pos += len(line)
+    section_text = rest[:end_offset]
+    hash_match = re.search(r"<!--\s*curator:ct\s+([0-9a-f]+)\s*-->", section_text)
+    cluster_hash = hash_match.group(1) if hash_match else ""
+    section_text = re.sub(r"<!--\s*curator:ct\s+[0-9a-f]+\s*-->", "", section_text).strip()
+    return section_text, cluster_hash
+
+
+def _augment_row_review_context(out: Dict[str, Any], mem_dir: Any) -> None:
+    """Attach current note section text and a unified diff for the review UI.
+
+    The diff exists only when the note already carries a Compiled Truth
+    section whose content diverges from the proposal — the re-compilation
+    review case. Fresh additions and already-live sections render as plain
+    prose in the client instead.
+    """
+    target_path = _mem._find_existing_memory_file(mem_dir, out["target_id"])
+    if target_path is None or not target_path.exists():
+        return
+    try:
+        raw = target_path.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return
+    current, _hash = _extract_ct_section(raw)
+    if current is None:
+        return
+    out["current_section_text"] = current
+    if current.strip() != str(out["truth_text"]).strip():
+        diff_lines = difflib.unified_diff(
+            current.splitlines(),
+            str(out["truth_text"]).splitlines(),
+            fromfile="current",
+            tofile="proposed",
+            lineterm="",
+        )
+        out["section_diff"] = "\n".join(diff_lines)
 
 
 def create_proposal(
@@ -286,7 +354,9 @@ def list_proposals(
                         (status_filter, cap),
                     ).fetchall()
                 for row in rows:
-                    items.append(_row_to_dict(row, sc))
+                    out = _row_to_dict(row, sc)
+                    _augment_row_review_context(out, mem_dir)
+                    items.append(out)
             finally:
                 conn.close()
         except Exception as exc:
@@ -300,43 +370,6 @@ def _fetch_proposal_row(conn: Any, proposal_id: str):
     return conn.execute(
         "SELECT * FROM truth_proposals WHERE id = ? LIMIT 1;", (proposal_id,)
     ).fetchone()
-
-
-def get_proposal(
-    workspace_dir: str = ".",
-    proposal_id: str = "",
-    scope: str = "all",
-) -> Dict[str, Any]:
-    """Read one proposal plus current target-note context for the review UI."""
-    clean_id = str(proposal_id or "").strip()
-    if not clean_id:
-        return {"ok": False, "error": "Missing proposal_id"}
-    for mem_dir, sc in _scope_dirs(workspace_dir, scope):
-        if not mem_dir.exists():
-            continue
-        try:
-            conn = _mem._get_index_db(mem_dir)
-            try:
-                _ensure_truth_table(conn)
-                row = _fetch_proposal_row(conn, clean_id)
-                if row is None:
-                    continue
-                out = _row_to_dict(row, sc)
-                target_path = _mem._find_existing_memory_file(mem_dir, out["target_id"])
-                if target_path is not None and target_path.exists():
-                    raw = target_path.read_text(encoding="utf-8", errors="replace")
-                    meta, body = _mem._parse_frontmatter(raw)
-                    out["target_title"] = str(meta.get("title") or out["target_id"])
-                    out["target_body_preview"] = body[:1500]
-                    out["target_has_ct_section"] = bool(
-                        re.search(r"^#{1,6}\s*Compiled Truth\b", raw, re.MULTILINE | re.IGNORECASE)
-                    )
-                return {"ok": True, "proposal": out}
-            finally:
-                conn.close()
-        except Exception as exc:
-            logger.debug("truth_proposals get skipped vault %s: %s", mem_dir, type(exc).__name__)
-    return {"ok": False, "error": f"Proposal '{clean_id}' not found"}
 
 
 def decide_proposal(
@@ -535,13 +568,7 @@ def evaluate_auto_gate(
 
 
 def seed_legacy(workspace_dir: str = ".", scope: str = "all") -> Dict[str, Any]:
-    """Retro-seed review rows for notes already carrying curator CT sections.
-
-    The extraction regex intentionally stops at the next same-or-higher-level
-    heading without fence-awareness: worst case the queue displays a slightly
-    clipped text, while any actual un-apply re-computes boundaries through the
-    fence-aware `patch_memory_section` path.
-    """
+    """Retro-seed review rows for notes already carrying curator CT sections."""
     seeded = 0
     skipped = 0
     errors = 0
@@ -563,19 +590,10 @@ def seed_legacy(workspace_dir: str = ".", scope: str = "all") -> Dict[str, Any]:
             if (sc, target_id) in seen_targets:
                 continue
             seen_targets.add((sc, target_id))
-            match = re.search(r"^#{1,6}\s*Compiled Truth\b.*$", raw, re.MULTILINE | re.IGNORECASE)
-            if not match:
-                continue
-            header_level = len(re.match(r"^(#{1,6})", match.group(0)).group(1))
-            rest = raw[match.end() :]
-            boundary = re.search(rf"^#{{1,{header_level}}}\s+\S", rest, re.MULTILINE)
-            section_text = rest[: boundary.start()] if boundary else rest
-            section_text = re.sub(r"<!--\s*curator:ct\s+[0-9a-f]+\s*-->", "", section_text).strip()
+            section_text, cluster_hash = _extract_ct_section(raw)
             if not section_text:
                 skipped += 1
                 continue
-            hash_match = re.search(r"<!--\s*curator:ct\s+([0-9a-f]+)\s*-->", raw)
-            cluster_hash = hash_match.group(1) if hash_match else ""
             links = sorted(set(re.findall(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]", section_text)))
             res = create_proposal(
                 workspace_dir=workspace_dir,
