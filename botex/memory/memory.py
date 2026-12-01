@@ -1829,10 +1829,13 @@ def patch_memory_section(
     new_content: str = "",
     scope: str = "local",
     append: bool = False,
+    remove: bool = False,
 ) -> Dict[str, Any]:
     """
     Surgically replaces or appends content to a specific Markdown section (e.g. '## Compiled Truth')
     without modifying YAML frontmatter, other sections, or the Timeline audit trail.
+    ``remove=True`` deletes the section entirely (human reject path of the
+    truth-review pipeline) and is idempotent when the section is absent.
     """
     clean_id = sanitize_for_storage(str(memory_id).strip())
     if not clean_id:
@@ -1902,13 +1905,21 @@ def patch_memory_section(
                 current_pos += len(line)
 
             end_idx = start_idx + end_offset
-            if append:
+            if remove:
+                eol = "\r\n" if "\r\n" in body else "\n"
+                head = body[: match.start()].rstrip("\r\n")
+                tail = body[end_idx:].lstrip("\r\n")
+                new_body = head + (eol * 2 + tail if tail else eol)
+            elif append:
                 existing_sec = body[start_idx:end_idx].rstrip()
                 updated_sec = f"{existing_sec}\n\n{clean_new_content}\n\n"
+                new_body = body[:start_idx] + updated_sec + body[end_idx:]
             else:
                 updated_sec = f"\n\n{clean_new_content}\n\n"
-            new_body = body[:start_idx] + updated_sec + body[end_idx:]
+                new_body = body[:start_idx] + updated_sec + body[end_idx:]
         else:
+            if remove:
+                return {"ok": True, "id": clean_id, "section": norm_sec, "removed": False}
             timeline_match = re.search(
                 r"^(#{1,6}\s+Timeline\b.*$)", body, re.MULTILINE | re.IGNORECASE
             )
@@ -1920,7 +1931,7 @@ def patch_memory_section(
                 new_body = body.rstrip() + section_block
 
         if "compiled" in norm_sec.lower():
-            meta["compiled_truth"] = True
+            meta["compiled_truth"] = not remove
 
         meta["links"] = extract_wikilinks(new_body)
 
@@ -1944,6 +1955,7 @@ def patch_memory_section(
             "path": str(file_path),
             "compiled_truth": bool(meta.get("compiled_truth")),
             "links": meta.get("links", []),
+            "removed": bool(remove),
         }
     except Exception as exc:
         return {"ok": False, "error": f"Failed to patch section: {exc}"}
