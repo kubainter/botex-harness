@@ -123,7 +123,7 @@
         v-for="proposal in proposals"
         :key="proposal.id"
         :proposal="proposal"
-        :is-submitting="store.isSubmitting"
+        :is-submitting="store.submittingIds.has(proposal.id)"
         @decide="onDecide"
       />
     </div>

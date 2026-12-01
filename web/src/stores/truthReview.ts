@@ -8,7 +8,7 @@ export const useTruthReviewStore = defineStore('truthReview', () => {
   const gate = ref<TruthGateState | null>(null)
   const versions = ref<TruthVersionStats[]>([])
   const isLoading = ref<boolean>(false)
-  const isSubmitting = ref<boolean>(false)
+  const submittingIds = ref<Set<string>>(new Set())
   const isSeeding = ref<boolean>(false)
   const errorMessage = ref<string | null>(null)
   const seedMessage = ref<string | null>(null)
@@ -43,7 +43,8 @@ export const useTruthReviewStore = defineStore('truthReview', () => {
   }
 
   async function decide(proposalId: string, decision: 'accept' | 'reject'): Promise<boolean> {
-    isSubmitting.value = true
+    if (submittingIds.value.has(proposalId)) return false
+    submittingIds.value.add(proposalId)
     errorMessage.value = null
     try {
       await api.decideTruthProposal(proposalId, decision)
@@ -55,7 +56,7 @@ export const useTruthReviewStore = defineStore('truthReview', () => {
       errorMessage.value = err?.message || 'Failed to submit decision'
       return false
     } finally {
-      isSubmitting.value = false
+      submittingIds.value.delete(proposalId)
     }
   }
 
@@ -87,7 +88,7 @@ export const useTruthReviewStore = defineStore('truthReview', () => {
     versions,
     count,
     isLoading,
-    isSubmitting,
+    submittingIds,
     isSeeding,
     errorMessage,
     seedMessage,
