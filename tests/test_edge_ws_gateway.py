@@ -144,7 +144,9 @@ def test_edge_ws_handshake_ping_and_revocation(_isolated_cloud_state):
             assert ack["type"] == "hello_ack"
             assert ack["device_id"] == "box1"
             assert ack["workspace_id"] == "ws1"
-            assert ack["server_version"] == "2.2.0"
+            from botex import __version__
+
+            assert ack["server_version"] == __version__
             assert ack["min_client_version"] == "2.1.0"
 
             ws.send_json({"type": "ping", "ts": 123.0})
@@ -786,7 +788,9 @@ def test_edge_ws_v5_workspaces_manifest_root_stripping_and_limits_ingest(monkeyp
             )
             ack = ws.receive_json()
             assert ack["type"] == "hello_ack"
-            assert ack["server_version"] == "2.2.0"
+            from botex import __version__
+
+            assert ack["server_version"] == __version__
             assert ack["min_client_version"] == "2.1.0"
 
             # Query GET /workspaces while ws_main01 is connected
