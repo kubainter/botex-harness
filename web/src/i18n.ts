@@ -449,10 +449,15 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'memory.graph.degree': 'Degree',
     'memory.graph.clusterNames.architecture': 'Architecture',
     'memory.graph.clusterNames.security': 'Security',
+    'memory.graph.clusterNames.lessons': 'Lessons',
+    'memory.graph.clusterNames.decisions': 'Decisions',
     'memory.graph.clusterNames.review': 'Review',
     'memory.graph.clusterNames.modding': 'Modding',
     'memory.graph.clusterNames.tasks': 'Tasks',
     'memory.graph.clusterNames.general': 'Knowledge',
+    'memory.graph.hideReceipts': 'Hide receipts',
+    'memory.graph.hideOrphans': 'Hide orphans',
+    'memory.graph.moreClusters': '+{count} more',
 
     // Wallet View
     'wallet.title': 'Budget & Model Catalog',
@@ -936,10 +941,15 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'memory.graph.degree': 'Stopień',
     'memory.graph.clusterNames.architecture': 'Architektura',
     'memory.graph.clusterNames.security': 'Bezpieczeństwo',
+    'memory.graph.clusterNames.lessons': 'Lekcje',
+    'memory.graph.clusterNames.decisions': 'Decyzje',
     'memory.graph.clusterNames.review': 'Review',
     'memory.graph.clusterNames.modding': 'Modding',
     'memory.graph.clusterNames.tasks': 'Zadania',
     'memory.graph.clusterNames.general': 'Wiedza',
+    'memory.graph.hideReceipts': 'Ukryj raporty',
+    'memory.graph.hideOrphans': 'Ukryj sieroty',
+    'memory.graph.moreClusters': '+{count} więcej',
 
     // Wallet View
     'wallet.title': 'Budżet i katalog modeli',
