@@ -276,11 +276,11 @@ If a model refuses a task, burns its token limit without output, or hits provide
 
 ```json
 "model_fallbacks": {
-  "default": ["anthropic/claude-sonnet-4", "qwen/qwen3-coder", "deepseek/deepseek-v3.2"],
-  "auto-beta": ["anthropic/claude-sonnet-4", "qwen/qwen3-coder", "deepseek/deepseek-v3.2"],
-  "coding": ["anthropic/claude-sonnet-4", "qwen/qwen3-coder", "deepseek/deepseek-v3.2"],
-  "review": ["openai/gpt-5.4", "google/gemini-2.5-pro", "deepseek/deepseek-r1"],
-  "fast": ["qwen/qwen3-coder-flash", "openai/gpt-4o-mini", "deepseek/deepseek-v3.2"]
+  "default": ["z-ai/glm-4.6", "qwen/qwen3-coder", "deepseek/deepseek-v3.2"],
+  "auto-beta": ["z-ai/glm-4.6", "qwen/qwen3-coder", "deepseek/deepseek-v3.2"],
+  "coding": ["z-ai/glm-4.6", "qwen/qwen3-coder", "deepseek/deepseek-v3.2"],
+  "review": ["moonshotai/kimi-k2", "deepseek/deepseek-v3.2", "qwen/qwen3-coder"],
+  "fast": ["qwen/qwen3-coder", "deepseek/deepseek-v3.2", "z-ai/glm-4.6"]
 }
 ```
 
@@ -445,7 +445,7 @@ botex cloud --host 0.0.0.0 --port 8000
 ```
 *Zero-Friction Local mode runs unauthenticated when `BOTEX_ACCESS_TOKEN` is unset. Set `BOTEX_ACCESS_TOKEN` in `.env` to enforce Bearer token verification on all protected endpoints.*
 
-REST surface (all under `/api/`): `health`, `wallet`, `key/status`, `analytics` (+`POST analytics/digest`), `models`, `models/recommended`, `recipes`, `skills` (+`/{name}`), `tasks` (+`/{id}`, `/{id}/cancel`, `/{id}/events` SSE), `approvals` (+`/{id}/decide`), `memory` (+`/graph`, `/backlinks`), `curator/status`, `curator/run`, `rate_limits`, `chat` (+`/abort`, `/sessions`, `/sessions/{id}`, `/sessions/{id}/save_to_memory`), and WebSocket `/api/chat/ws`. `/api/health` and the PWA shell stay public; all other `/api/*` routes require Bearer authentication.
+REST surface (all under `/api/`): `health`, `wallet`, `key/status`, `analytics` (+`POST analytics/digest`), `models`, `models/recommended`, `recipes`, `skills` (+`/{name}`), `tasks` (+`/{id}`, `/{id}/cancel`, `/{id}/events` SSE), `approvals` (+`/{id}/decide`), `memory` (+`/graph`, `/backlinks`, `/projects`), `curator/status`, `curator/run`, `learning/status`, `rate_limits`, `chat` (+`/abort`, `/sessions`, `/sessions/{id}`, `/sessions/{id}/save_to_memory`), `bots` (+`/{slug}`, `/{slug}/brief`, `/{slug}/pause`, `/{slug}/resume`), `swarm` (`/orders` +`/{id}/dispatch`, `/{id}/fence`, `/{id}/pause`, `/{id}/resume`, `/{id}/cancel`; `/channels` +`/{id}/messages`; `/leases/renew`), `edge` (`/tokens` +`/upgrade`, `/devices`, `/hosts/{id}/harnesses`, `/hosts/{id}/workspaces`, `/delegate`), `plugins` (+`POST /resolve`), `vision/inspect`, plus WebSocket `/api/chat/ws` and `/api/edge/ws`. `/api/health` and the PWA shell stay public; all other `/api/*` routes require Bearer authentication.
 
 ### Maintenance & Observability
 
@@ -540,7 +540,7 @@ botex/                 Domain subpackages (legacy flat imports like `botex.engin
     i18n.py / ui.py      CLI localization & ANSI styling
 web/                   Vue 3 + Vite + Pinia + Tailwind CSS PWA frontend
 skills/                Caller-side SKILL.md (botex) + server-side skill packs
-tests/                 Comprehensive test suite (1344 tests across 67 files)
+tests/                 Comprehensive test suite (2572 tests across 112 files)
 deploy/oracle-vps/     systemd units & one-click installer for Oracle A1.Flex ARM64
 docs/
   TUTORIAL.md          Architecture deep dive and technical walkthrough
