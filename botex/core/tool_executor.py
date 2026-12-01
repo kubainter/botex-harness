@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
+import re
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
@@ -106,6 +107,8 @@ def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
 
 
 _EDGE_EXECUTOR_RESOLVER: Optional[Callable[[str], Optional[ToolExecutor]]] = None
+_EDGE_WORKSPACE_REGISTRY: Optional[Callable[[str], bool]] = None
+_OPAQUE_EDGE_WORKSPACE_RE = re.compile(r"^ws_[0-9a-f]{8,12}$")
 
 
 def register_edge_executor_resolver(
@@ -114,6 +117,56 @@ def register_edge_executor_resolver(
     """Register (or clear) the cloud edge-bridge resolver for logical edge workspaces."""
     global _EDGE_EXECUTOR_RESOLVER
     _EDGE_EXECUTOR_RESOLVER = resolver
+
+
+def register_edge_workspace_registry(
+    registry: Optional[Callable[[str], bool]],
+) -> None:
+    """Register the cloud-side lookup for non-opaque custom edge workspace ids."""
+    global _EDGE_WORKSPACE_REGISTRY
+    _EDGE_WORKSPACE_REGISTRY = registry
+
+
+def is_edge_workspace_reference(workspace_ref: str) -> bool:
+    """True when ``workspace_ref`` is explicitly or structurally an edge workspace reference."""
+    raw = str(workspace_ref or "").strip()
+    if not raw:
+        return False
+    if raw.startswith("edge://"):
+        return True
+    if raw.startswith("edge:") and raw.count(":") >= 2:
+        return True
+    if _OPAQUE_EDGE_WORKSPACE_RE.fullmatch(raw):
+        return True
+    registry = _EDGE_WORKSPACE_REGISTRY
+    if registry is None:
+        return False
+    try:
+        return bool(registry(raw))
+    except Exception:
+        return False
+
+
+def edge_executor_identity(executor: Optional["ToolExecutor"]) -> tuple[str, str]:
+    """Return ``(device_id, workspace_id)`` for a remote edge executor, if known."""
+    if executor is None:
+        return ("", "")
+    sess = getattr(executor, "_session", None)
+    dev = str(getattr(executor, "device_id", "") or getattr(sess, "device_id", "") or "").strip()
+    ws = str(
+        getattr(executor, "workspace_id", "") or getattr(sess, "workspace_id", "") or ""
+    ).strip()
+    return (dev, ws)
+
+
+def execution_host_metadata(
+    executor: Optional["ToolExecutor"], *, host_kind: str = "cloud"
+) -> Dict[str, Any]:
+    """Build result telemetry identifying edge vs non-edge execution."""
+    dev, ws = edge_executor_identity(executor)
+    if executor is not None:
+        return {"type": "edge", "device_id": dev, "workspace_id": ws}
+    return {"type": str(host_kind or "cloud")}
 
 
 def resolve_edge_executor(workspace_id: str) -> Optional[ToolExecutor]:
