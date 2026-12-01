@@ -138,6 +138,29 @@
           </button>
         </div>
       </div>
+      <!-- Quick Constellation Noise Toggles -->
+      <div class="flex items-center gap-1.5 pointer-events-auto flex-wrap">
+        <button
+          type="button"
+          class="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border backdrop-blur-md shadow-xl transition flex items-center gap-1.5"
+          :class="hideReceipts ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/40' : 'bg-botex-900/90 text-slate-300 border-botex-700/80 hover:text-white'"
+          :aria-pressed="hideReceipts"
+          @click="hideReceipts = !hideReceipts"
+        >
+          <span class="w-1.5 h-1.5 rounded-full" :class="hideReceipts ? 'bg-cyan-400' : 'bg-slate-500'" aria-hidden="true"></span>
+          <span>{{ t('memory.graph.hideReceipts') }}</span>
+        </button>
+        <button
+          type="button"
+          class="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border backdrop-blur-md shadow-xl transition flex items-center gap-1.5"
+          :class="hideOrphans ? 'bg-amber-500/20 text-amber-200 border-amber-500/40' : 'bg-botex-900/90 text-slate-300 border-botex-700/80 hover:text-white'"
+          :aria-pressed="hideOrphans"
+          @click="hideOrphans = !hideOrphans"
+        >
+          <span class="w-1.5 h-1.5 rounded-full" :class="hideOrphans ? 'bg-amber-400' : 'bg-slate-500'" aria-hidden="true"></span>
+          <span>{{ t('memory.graph.hideOrphans') }}</span>
+        </button>
+      </div>
       </div>
       <!-- Controls: Zoom & Fit & Fullscreen Toggle -->
       <div class="flex items-center space-x-1.5 pointer-events-auto shrink-0">
@@ -254,33 +277,63 @@
       </div>
     </div>
     <!-- Bottom: Obsidian-Style Cluster Galaxy Navigator Ribbon -->
-    <div class="absolute bottom-2.5 left-2.5 right-2.5 z-10 flex items-center justify-between pointer-events-none">
+    <div class="absolute bottom-2.5 left-2.5 right-2.5 z-10 flex items-center justify-between pointer-events-none gap-2">
       <!-- Galaxy Selector Pills -->
-      <div class="flex items-center gap-1.5 p-1 bg-botex-900/90 backdrop-blur-md border border-botex-700/80 rounded-xl shadow-2xl pointer-events-auto overflow-x-auto max-w-[calc(100%-80px)] no-scrollbar">
+      <div class="relative flex items-center flex-wrap gap-1.5 p-1 bg-botex-900/90 backdrop-blur-md border border-botex-700/80 rounded-xl shadow-2xl pointer-events-auto max-w-[calc(100%-80px)]">
         <button
           type="button"
           class="px-2.5 py-1 rounded-lg text-xs font-medium transition flex items-center space-x-1.5 shrink-0"
           :class="activeClusterId === null ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-semibold shadow-sm' : 'text-slate-300 hover:text-white hover:bg-botex-800/80'"
           :aria-pressed="activeClusterId === null"
-          @click="selectCluster(null)"
+          @click="selectCluster(null); showMoreClusters = false"
         >
           <span aria-hidden="true">✨</span>
-          <span>{{ t('memory.graph.all') }} ({{ nodes.length }})</span>
+          <span>{{ t('memory.graph.all') }} ({{ baseVisibleNodes.length }})</span>
         </button>
         <button
-          v-for="c in clusterList"
+          v-for="c in visibleClusters"
           :key="c.id"
           type="button"
           class="px-2.5 py-1 rounded-lg text-xs font-medium transition flex items-center space-x-1.5 shrink-0"
           :class="activeClusterId === c.id ? 'bg-botex-800 text-white border font-semibold shadow-sm' : 'text-slate-300 hover:text-white hover:bg-botex-800/60'"
           :style="activeClusterId === c.id ? { borderColor: `${c.color}80`, color: c.color } : {}"
           :aria-pressed="activeClusterId === c.id"
-          @click="selectCluster(c.id)"
+          @click="selectCluster(c.id); showMoreClusters = false"
         >
           <span class="w-2 h-2 rounded-full inline-block" :style="{ backgroundColor: c.color }" aria-hidden="true"></span>
           <span>{{ clusterLabel(c) }}</span>
           <span class="text-[10px] opacity-75 font-mono">({{ c.count }})</span>
         </button>
+        <div v-if="overflowClusters.length > 0" class="relative shrink-0">
+          <button
+            type="button"
+            class="px-2.5 py-1 rounded-lg text-xs font-medium transition flex items-center space-x-1 text-slate-300 hover:text-white hover:bg-botex-800/80 border border-botex-700/60"
+            :aria-expanded="showMoreClusters"
+            @click="showMoreClusters = !showMoreClusters"
+          >
+            <span>{{ t('memory.graph.moreClusters').replace('{count}', String(overflowClusters.length)) }}</span>
+          </button>
+          <div
+            v-if="showMoreClusters"
+            class="absolute bottom-full right-0 mb-2 z-30 min-w-[180px] p-1.5 rounded-xl border border-botex-700 bg-botex-900/95 backdrop-blur-md shadow-2xl space-y-1"
+          >
+            <button
+              v-for="c in overflowClusters"
+              :key="c.id"
+              type="button"
+              class="w-full px-2.5 py-1.5 rounded-lg text-xs font-medium transition flex items-center justify-between gap-2"
+              :class="activeClusterId === c.id ? 'bg-botex-800 text-white font-semibold' : 'text-slate-300 hover:text-white hover:bg-botex-800/60'"
+              :style="activeClusterId === c.id ? { color: c.color } : {}"
+              @click="selectCluster(c.id); showMoreClusters = false"
+            >
+              <span class="flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full inline-block" :style="{ backgroundColor: c.color }" aria-hidden="true"></span>
+                <span>{{ clusterLabel(c) }}</span>
+              </span>
+              <span class="text-[10px] opacity-75 font-mono">({{ c.count }})</span>
+            </button>
+          </div>
+        </div>
       </div>
       <!-- Quick Reset Indicator -->
       <div class="pointer-events-auto shrink-0 bg-botex-900/90 backdrop-blur-md border border-botex-700/80 rounded-xl px-2.5 py-1 text-[11px] text-slate-300 font-mono shadow-xl hidden md:flex items-center space-x-1">
@@ -392,10 +445,19 @@ function hashId(id: string): number {
   return h >>> 0
 }
 function placeNode(n: GraphNode): { x: number; y: number; color: string } {
-  const clusterId = getNodeClusterId(n)
-  const center = CLUSTER_CENTER_SLOTS[hashId(`center:${clusterId}`) % CLUSTER_CENTER_SLOTS.length]
   const h = hashId(n.id)
   const angle = ((h % 6283) / 1000) % (Math.PI * 2)
+  const degree = n.in_degree + n.out_degree
+  if (degree === 0) {
+    const haloDist = 420 + (h % 140)
+    return {
+      x: Math.cos(angle) * haloDist,
+      y: Math.sin(angle) * haloDist,
+      color: clusterColorForNode(n),
+    }
+  }
+  const clusterId = getNodeClusterId(n)
+  const center = CLUSTER_CENTER_SLOTS[hashId(`center:${clusterId}`) % CLUSTER_CENTER_SLOTS.length]
   const dist = 45 + ((h >>> 8) % 160)
   return {
     x: center[0] + Math.cos(angle) * dist,
@@ -405,6 +467,9 @@ function placeNode(n: GraphNode): { x: number; y: number; color: string } {
 }
 // Active Galaxy Filter State
 const activeClusterId = ref<string | null>(null)
+const hideReceipts = ref(true)
+const hideOrphans = ref(false)
+const showMoreClusters = ref(false)
 const showHealthPopover = ref(false)
 const NO_DATASET = Symbol('no-dataset')
 let lastDatasetKey: string | undefined | typeof NO_DATASET = NO_DATASET
@@ -426,13 +491,44 @@ function onSearchEnter() {
 function onSearchPick(id: string) {
   focusNodeById(id)
 }
-const clusterList = computed(() => partition.value.clusters)
-// Nodes outside the selected cluster are rendered hidden by the viewport.
-const EMPTY_SET: ReadonlySet<string> = new Set()
+function isReceiptNode(n: GraphNode): boolean {
+  return (n.tags || []).some((tag) => {
+    const norm = tag.toLowerCase()
+    return norm === 'task-receipt' || norm === 'auto-handoff'
+  })
+}
+const baseVisibleNodes = computed<GraphNode[]>(() =>
+  props.nodes.filter(
+    (n) => (!hideReceipts.value || !isReceiptNode(n)) && (!hideOrphans.value || n.in_degree + n.out_degree > 0),
+  ),
+)
+const clusterList = computed(() => {
+  const counts = new Map<string, number>()
+  for (const n of baseVisibleNodes.value) {
+    const cid = getNodeClusterId(n)
+    counts.set(cid, (counts.get(cid) || 0) + 1)
+  }
+  return partition.value.clusters
+    .map((c) => ({ ...c, count: counts.get(c.id) || 0 }))
+    .filter((c) => c.count > 0)
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+})
+const visibleClusters = computed(() => clusterList.value.slice(0, 7))
+const overflowClusters = computed(() => clusterList.value.slice(7))
+// Nodes outside the selected cluster or hidden by noise toggles are rendered hidden by the viewport.
 const hiddenIds = computed<ReadonlySet<string>>(() => {
   const id = activeClusterId.value
-  if (!id) return EMPTY_SET
-  return new Set(props.nodes.filter((n) => getNodeClusterId(n) !== id).map((n) => n.id))
+  const hidden = new Set<string>()
+  for (const n of props.nodes) {
+    if (hideReceipts.value && isReceiptNode(n)) {
+      hidden.add(n.id)
+    } else if (hideOrphans.value && n.in_degree + n.out_degree === 0) {
+      hidden.add(n.id)
+    } else if (id && getNodeClusterId(n) !== id) {
+      hidden.add(n.id)
+    }
+  }
+  return hidden
 })
 // DOM References
 const rootRef = ref<HTMLDivElement | null>(null)
