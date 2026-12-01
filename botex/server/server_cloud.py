@@ -32,7 +32,7 @@ import uuid
 from collections import Counter, OrderedDict, deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 # Ensure repository root is on sys.path
 try:
@@ -435,6 +435,16 @@ class CuratorRunRequest(BaseModel):
     force: bool = False
     model_override: Optional[str] = None
     notify_telegram: Optional[bool] = None
+
+
+class TruthProposalDecideRequest(BaseModel):
+    decision: Literal["accept", "reject"]
+    workspace_dir: str = "."
+
+
+class TruthProposalSeedRequest(BaseModel):
+    workspace_dir: str = "."
+    scope: str = "all"
 
 
 class PluginResolveRequest(BaseModel):
@@ -4866,6 +4876,98 @@ async def trigger_curator_run_endpoint(
         notify_telegram=body.notify_telegram,
         max_batches=1,
     )
+    return botex_server.mask_secrets_recursive(res)
+
+
+# ---------------------------------------------------------------------------
+# Compiled-Truth Review Queue (human-in-the-loop proposals)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/truth-proposals")
+async def list_truth_proposals_endpoint(
+    status: str = Query(default="pending"),
+    scope: str = Query(default="all"),
+    workspace_dir: str = Query(default="."),
+    limit: int = Query(default=200),
+) -> Dict[str, Any]:
+    """List compiled-truth review proposals (pending by default) across scopes."""
+    from botex.memory import truth_proposals
+
+    ws = resolve_workspace(workspace_dir)
+    res = await asyncio.to_thread(
+        truth_proposals.list_proposals,
+        workspace_dir=ws,
+        scope=scope,
+        status=status,
+        limit=limit,
+    )
+    return botex_server.mask_secrets_recursive(res)
+
+
+@app.get("/api/truth-proposals/stats")
+async def truth_proposals_stats_endpoint(
+    scope: str = Query(default="all"),
+    workspace_dir: str = Query(default="."),
+) -> Dict[str, Any]:
+    """Per-prompt-version accept/reject aggregation plus the autonomy gate state."""
+    from botex.config import load_config
+    from botex.memory import truth_proposals
+    from botex.ops.curator.prompts import COMPILED_TRUTH_PROMPT_VERSION
+
+    ws = resolve_workspace(workspace_dir)
+    stats = await asyncio.to_thread(truth_proposals.version_stats, workspace_dir=ws, scope=scope)
+    try:
+        curator_cfg = load_config().get("curator") or {}
+    except Exception:
+        curator_cfg = {}
+    gate = await asyncio.to_thread(
+        truth_proposals.evaluate_auto_gate,
+        ws,
+        scope,
+        COMPILED_TRUTH_PROMPT_VERSION,
+        int(curator_cfg.get("truth_auto_min_reviews", 10) or 10),
+        float(curator_cfg.get("truth_auto_accept_rate", 0.8) or 0.8),
+        float(curator_cfg.get("truth_auto_revoke_rate", 0.5) or 0.5),
+    )
+    stats["gate"] = gate
+    return botex_server.mask_secrets_recursive(stats)
+
+
+@app.post("/api/truth-proposals/seed-legacy")
+async def seed_legacy_truth_proposals_endpoint(body: TruthProposalSeedRequest) -> Dict[str, Any]:
+    """Retro-seed review rows for notes already carrying curator-applied CT sections."""
+    from botex.memory import truth_proposals
+
+    ws = resolve_workspace(body.workspace_dir)
+    res = await asyncio.to_thread(truth_proposals.seed_legacy, workspace_dir=ws, scope=body.scope)
+    return botex_server.mask_secrets_recursive(res)
+
+
+@app.post("/api/truth-proposals/{proposal_id}/decide")
+async def decide_truth_proposal_endpoint(
+    proposal_id: str, body: TruthProposalDecideRequest
+) -> Dict[str, Any]:
+    """Apply a human accept/reject decision; provenance comes from server context."""
+    from botex.memory import truth_proposals
+
+    ws = resolve_workspace(body.workspace_dir)
+    origin = _sanitize_mcp_client_origin(MCP_CLIENT_ORIGIN.get("")) or "cloud_api"
+    res = await asyncio.to_thread(
+        truth_proposals.decide_proposal,
+        workspace_dir=ws,
+        proposal_id=proposal_id,
+        decision=body.decision,
+        origin=origin,
+    )
+    if not res.get("ok"):
+        detail = str(res.get("error") or "decision_failed")
+        code = (
+            status.HTTP_404_NOT_FOUND
+            if "not found" in detail.lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=code, detail="Truth proposal decision failed.")
     return botex_server.mask_secrets_recursive(res)
 
 

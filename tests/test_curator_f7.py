@@ -36,6 +36,36 @@ from botex.ops.curator.curator_service import (
 from botex.ops.migrate_projects import SENTINEL_FILENAME, migrate_memory_dir
 
 
+def _seed_truth_autonomy(ws: str, count: int = 10, accepts: int = 10) -> None:
+    """Seed human accept evidence so the ct-v1 gate earns auto-apply mode.
+
+    Compiled-truth synthesis defaults to review-queue proposals; only a prompt
+    version with enough human accepts auto-applies. Tests exercising the
+    auto-apply disk effects seed that evidence on a sacrificial note first.
+    """
+    from botex.memory import truth_proposals as tp
+
+    save_memory(
+        workspace_dir=ws,
+        memory_id="ct_seed_note",
+        title="Seed",
+        content="seed body",
+        kind="context",
+        project="botex",
+        status="active",
+    )
+    for i in range(count):
+        res = tp.create_proposal(
+            workspace_dir=ws,
+            target_id="ct_seed_note",
+            truth_text=f"seed truth {i}",
+            cluster_hash=f"seedhash{i:02d}",
+            prompt_version="ct-v1",
+        )
+        verdict = "accept" if i < accepts else "reject"
+        tp.decide_proposal(workspace_dir=ws, proposal_id=res["id"], decision=verdict)
+
+
 def _write_raw_note(mem_dir, stem: str, frontmatter: str, body: str) -> None:
     (mem_dir / f"{stem}.md").write_text(f"---\n{frontmatter}\n---\n\n{body}\n", encoding="utf-8")
 
@@ -736,6 +766,10 @@ async def test_run_compiled_truth_phase_marker_checking_and_patch_call(tmp_path)
     )
     svc._infer_compiled_truth = AsyncMock(return_value=fake_truth_output)
 
+    # Earn auto-apply autonomy for ct-v1 (human accept evidence) so the phase
+    # patches directly instead of queueing review proposals.
+    _seed_truth_autonomy(str(ws))
+
     # 1. First run: synthesizes compiled truth and applies patch
     res1 = await svc._run_compiled_truth_phase(health, apply_truth=True, max_clusters=1)
     assert res1["ok"] is True
@@ -963,6 +997,8 @@ async def test_compiled_truth_source_brackets_and_alias_citation_cleaning(tmp_pa
     )
     svc._infer_compiled_truth = AsyncMock(return_value=llm_payload)
 
+    _seed_truth_autonomy(str(ws))
+
     res = await svc._run_compiled_truth_phase(health, apply_truth=True, max_clusters=1)
     assert res["ok"] is True
     assert res["clusters_compiled"] == 1
@@ -977,3 +1013,83 @@ async def test_compiled_truth_source_brackets_and_alias_citation_cleaning(tmp_pa
     assert "[[sub_1|Subsystem One]]" in body
     assert "[[sub_2]]" in body
     assert "phantom_ghost" not in body
+
+
+@pytest.mark.anyio
+async def test_compiled_truth_review_mode_queues_proposal_without_patching(tmp_path):
+    """Without human accept evidence the gate stays in review mode: synthesis
+    becomes a pending proposal, the note is NOT patched, and repeat runs skip
+    inference entirely (proposal_exists)."""
+    from botex.memory import truth_proposals as tp
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    save_memory(
+        workspace_dir=str(ws),
+        memory_id="review_hub",
+        title="Review Hub",
+        content="Primary decision node.",
+        kind="decision",
+        tags=["mesh"],
+        project="botex",
+        status="active",
+    )
+    for i in (1, 2, 3):
+        save_memory(
+            workspace_dir=str(ws),
+            memory_id=f"revnode_{i}",
+            title=f"Evidence {i}",
+            content=f"Evidence {i} pointing to [[review_hub]].",
+            kind="context",
+            tags=["mesh"],
+            project="botex",
+            status="active",
+        )
+
+    health = find_graph_health(workspace_dir=str(ws), scope="local")
+    svc = CuratorService(workspace_dir=str(ws))
+    svc._infer_compiled_truth = AsyncMock(
+        return_value=json.dumps(
+            {
+                "compiled_truth": "Synteza z [[revnode_1]].",
+                "sources": ["revnode_1"],
+                "confidence": "HIGH",
+            }
+        )
+    )
+
+    res1 = await svc._run_compiled_truth_phase(health, apply_truth=True, max_clusters=1)
+    assert res1["ok"] is True
+    assert res1["clusters_compiled"] == 1
+    assert res1["gate"]["mode"] == "review"
+    rec = res1["compiled"][0]
+    assert rec["review_mode"] == "review"
+    assert rec["applied"] is False
+    assert rec["proposal_id"]
+
+    hub_path = ws / ".botex" / "memory" / "review_hub.md"
+    raw = hub_path.read_text(encoding="utf-8")
+    assert "Compiled Truth" not in raw
+
+    listing = tp.list_proposals(workspace_dir=str(ws), status="pending")
+    assert listing["count"] == 1
+    prop = listing["proposals"][0]
+    assert prop["target_id"] == "review_hub"
+    assert prop["prompt_version"] == "ct-v1"
+    assert prop["applied"] is False
+
+    # Second run: same cluster hash already has a proposal -> inference skipped
+    svc._infer_compiled_truth = AsyncMock(side_effect=AssertionError("inference must be skipped"))
+    health2 = find_graph_health(workspace_dir=str(ws), scope="local")
+    res2 = await svc._run_compiled_truth_phase(health2, apply_truth=True, max_clusters=1)
+    assert res2["clusters_compiled"] == 0
+    skipped_map = {s["target_id"]: s["reason"] for s in res2["skipped"]}
+    assert skipped_map.get("review_hub") == "proposal_exists"
+
+    # Human accepts -> section appears, matching the auto-apply end state
+    out = tp.decide_proposal(workspace_dir=str(ws), proposal_id=prop["id"], decision="accept")
+    assert out["ok"] is True
+    raw_after = hub_path.read_text(encoding="utf-8")
+    assert "## Compiled Truth" in raw_after
+    assert "Synteza z [[revnode_1]]." in raw_after

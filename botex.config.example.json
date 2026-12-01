@@ -404,6 +404,9 @@
   "curator": {
     "briefings_enabled": true,
     "briefings_max_per_night": 8,
-    "briefings_min_notes": 5
+    "briefings_min_notes": 5,
+    "truth_auto_min_reviews": 10,
+    "truth_auto_accept_rate": 0.8,
+    "truth_auto_revoke_rate": 0.5
   }
 }

@@ -154,6 +154,12 @@ def build_recall_user_prompt(query: str, nodes: list[dict]) -> str:
     )
 
 
+# Version of the compiled-truth synthesis contract (prompt + output schema).
+# Bump on ANY semantic edit: human accept/reject evidence is aggregated per
+# version and gates re-autonomization, so mixing evidence across incompatible
+# prompts would corrupt the reward signal.
+COMPILED_TRUTH_PROMPT_VERSION = "ct-v1"
+
 COMPILED_TRUTH_SYSTEM_PROMPT = """You are the BoteX Knowledge Graph Synthesizer.
 Your role is to synthesize a high-integrity, authoritative "Compiled Truth" section for an entity or decision note based strictly on the provided cluster of related notes.
 

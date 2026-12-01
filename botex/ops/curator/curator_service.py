@@ -1589,9 +1589,30 @@ class CuratorService:
         deadline: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Synthesize authoritative ## Compiled Truth on mature hub entities/decisions."""
+        from botex.config import load_config
+        from botex.memory import truth_proposals
+        from botex.ops.curator.prompts import COMPILED_TRUTH_PROMPT_VERSION
+
         edges = health.get("edges", []) or []
         all_nodes = health.get("all_nodes", []) or []
         node_by_id = {str(n.get("id")): n for n in all_nodes if n.get("id")}
+
+        # Human-in-the-loop gate: compilations default to review-queue
+        # proposals; auto-apply is earned per prompt version from human
+        # accept/reject evidence (see memory.truth_proposals).
+        try:
+            curator_cfg = load_config().get("curator") or {}
+        except Exception:
+            curator_cfg = {}
+        gate = truth_proposals.evaluate_auto_gate(
+            workspace_dir=str(self.ws_path),
+            scope="all",
+            prompt_version=COMPILED_TRUTH_PROMPT_VERSION,
+            min_reviews=int(curator_cfg.get("truth_auto_min_reviews", 10) or 10),
+            accept_rate=float(curator_cfg.get("truth_auto_accept_rate", 0.8) or 0.8),
+            revoke_rate=float(curator_cfg.get("truth_auto_revoke_rate", 0.5) or 0.5),
+        )
+        auto_apply = bool(gate.get("mode") == "auto")
 
         # 1. Compute in-degree from edges (deduplicating incoming edges and excluding self-loops)
         in_deg: Dict[str, int] = {}
@@ -1753,6 +1774,16 @@ class CuratorService:
                     skipped_records.append({"target_id": target_id, "reason": "hash_unchanged"})
                     continue
 
+            # Review-queue dedupe: a proposal already covering this exact
+            # cluster state (any status) makes re-synthesis pure noise.
+            if apply_truth and truth_proposals.has_proposal_for_cluster(
+                workspace_dir=str(self.ws_path),
+                target_id=target_id,
+                cluster_hash=cluster_hash,
+            ):
+                skipped_records.append({"target_id": target_id, "reason": "proposal_exists"})
+                continue
+
             # Load constituent note contents (truncated to 1000 chars)
             cluster_for_prompt: List[Dict[str, Any]] = []
             for cn in cluster_nodes:
@@ -1821,7 +1852,9 @@ class CuratorService:
                     clean_sources.append(allowed_lower[s_id.lower()])
             sources = clean_sources
 
-            if apply_truth:
+            llm_confidence = str(parsed.get("confidence") or "").strip()
+            applied_now = False
+            if apply_truth and auto_apply:
                 patch_res = memory.patch_memory_section(
                     workspace_dir=str(self.ws_path),
                     memory_id=target_id,
@@ -1838,6 +1871,30 @@ class CuratorService:
                         }
                     )
                     continue
+                applied_now = True
+
+            proposal_res: Dict[str, Any] = {"ok": False}
+            if apply_truth:
+                proposal_res = truth_proposals.create_proposal(
+                    workspace_dir=str(self.ws_path),
+                    target_id=target_id,
+                    truth_text=truth_text,
+                    sources=sources,
+                    cluster_hash=cluster_hash,
+                    cluster_size=len(cluster_nodes),
+                    prompt_version=COMPILED_TRUTH_PROMPT_VERSION,
+                    model="",
+                    confidence=llm_confidence,
+                    legacy=False,
+                    status="auto" if applied_now else "pending",
+                    applied=applied_now,
+                )
+                if not proposal_res.get("ok"):
+                    logger.info(
+                        "Compiled truth proposal store failed for %s: %s",
+                        target_id,
+                        proposal_res.get("error"),
+                    )
 
             compiled_records.append(
                 {
@@ -1845,7 +1902,9 @@ class CuratorService:
                     "cluster_size": len(cluster_nodes),
                     "cluster_hash": cluster_hash,
                     "sources": sources,
-                    "applied": apply_truth,
+                    "applied": applied_now,
+                    "review_mode": "auto" if applied_now else "review",
+                    "proposal_id": proposal_res.get("id") or "",
                 }
             )
 
@@ -1855,6 +1914,13 @@ class CuratorService:
             "clusters_compiled": len(compiled_records),
             "compiled": compiled_records,
             "skipped": skipped_records,
+            "gate": {
+                "mode": gate.get("mode"),
+                "reason": gate.get("reason"),
+                "prompt_version": COMPILED_TRUTH_PROMPT_VERSION,
+                "decided": gate.get("decided"),
+                "accept_rate": gate.get("accept_rate"),
+            },
         }
 
     async def _run_briefing_phase(self, deadline: Optional[float] = None) -> Dict[str, Any]:
