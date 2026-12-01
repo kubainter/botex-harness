@@ -22,6 +22,7 @@ The main directories and modules are:
 *   **`botex/memory/` & `botex/ops/`** - Two-tier Memory Vault (`memory.py`: local `.botex/memory/` + global `~/.botex/memory/`, wikilink graph, lesson lifecycle), `embeddings.py`, `obsidian.py`, `ops/curator/` (`CuratorService` nightly synthesis, step 6d lesson promotion, step 6e PR-only skill crystallization, step 6f recall briefings, `recall_curator.py` 4-tier cascade, `recall_briefing.py` pre-compiled per-project briefings served as zero-LLM first-line recall when coverage+freshness pass), `ops/maintenance.py`.
 *   **`botex/skills/` & `skills/`** - Server-side Skill Vault (`skills.py`, `skillspector_gate.py`, `recipes.py`, `recipes/*.md`) and caller-side packs (`skills/botex/SKILL.md` + `architecture-planner`, `build-resolver`, `code-review`, `security-audit`, `tdd-verification`).
 *   **`botex/server/`** - FastAPI Cloud Gateway & Remote MCP (`server_cloud.py`, REST/WS `/api/*`, origin hardening), `task_store.py` (persistent task registry restore), `chat.py` (SSE/WS streaming), `config.py` (layered config, `mtime` hot-reload, workspace containment), `plugins.py` (ZeroTrust subprocess runner), `i18n.py`, `ui.py`.
+*   **`botex/mcp_bridge/`** - MCP client bridge multiplexing (`client.py`, `__main__.py`; `botex mcp-bridge` / `botex-mcp-bridge` console script): pool of concurrent SSE sessions to Cloud with a stateless `/mcp/http` read path (see `docs/MCP_BRIDGE.md`).
 *   **`web/`** - Vue 3 + Vite + Pinia + Tailwind CSS PWA frontend for the Cloud Gateway.
 *   **`tests/`** - Pytest suite (80+ files; see `docs/REPO_MAP.md` for live module→test mapping; live integration in `test_live_e2e.py`).
 *   **`docs/`** - Documentation (`REPO_MAP.md`, `IMPORT_MAP.md`, `EDGE_BRIDGE.md`, `TUTORIAL.md`, `TELEGRAM_NOTIFICATIONS.md`).
@@ -41,7 +42,7 @@ BoteX records its own runs and feeds the evidence back deterministically. Learni
 
 *   **Tethered Bots & Supervisor:** `swarm_store.py` (`SWARM_SCHEMA_VERSION=5`, versioned SQLite WAL) tracks bots, leases, and `WorkOrder` handoffs with unit-separated `CostLedger` and `botex night-pulse` + REST `/api/swarm/orders/{order_id}/fence` lifecycle controls.
 *   **Hardened Thin Edge Bridge:** Outbound compressed WSS bridge (`--edge-daemon` QoS Control Lane on `127.0.0.1` loopback), `host_os_driver` (Win64/POSIX), local capability signing (`delegate_local:<ws>`), and `verify_gate.py` (`PATHEXT`, Test-Taint Guard, `supervisor_ledger.jsonl`).
-*   **VPS Topology:** Oracle Cloud VPS (4 vCPU / 24 GB RAM) runs `botex-cloud.service` alongside warm Ollama without OOM, backed by a private bare Git swarm remote for epoch checkpoints.
+*   **VPS Topology:** Oracle Cloud VPS (4 vCPU / 24 GB RAM) runs `botex-cloud.service` alongside the warm local llama.cpp router (`bielik.service`, dual-warm models via `deploy/oracle-vps/models-preset.ini`) without OOM, backed by a private bare Git swarm remote for epoch checkpoints.
 
 ## 2. Tools and Commands
 
@@ -145,7 +146,7 @@ External engine bridges and sandboxes (context-mode, ue4ss-bridge, tw3se-bridge,
 
 ### 6.4. Memory Vault & Zero-Bloat Knowledge Recall (`recall_memory`)
 - When querying project context, architectural decisions, or prior lessons from BoteX Memory Vault, ALWAYS use `recall_memory(query="...")` first via direct MCP.
-- `recall_memory` performs automatic 1-hop graph expansion (wikilinks + backlinks) and server-side curator synthesis (hedged 4-tier cascade: local bielik:latest → NVIDIA → Gemini → OR-free), returning concise facts and cited sources in 1 turn without token-stuffing agent history.
+- `recall_memory` performs automatic 1-hop graph expansion (wikilinks + backlinks) and server-side curator synthesis (hedged 4-tier cascade: local Bielik-4.5B-v3.0-Instruct.Q4_K_M → NVIDIA → Gemini → OR-free), returning concise facts and cited sources in 1 turn without token-stuffing agent history.
 - **Vault Locality (Cloud-First):** Shared swarm knowledge lives in **BoteX Cloud** (`scope="global"`, `project="swarm"`). Physical vault location follows the called server endpoint (`botex` cloud vs `botex-local`), not `scope` alone. Never pass local Windows `workspace_dir` paths (`C:\Users\...`) to a remote Linux VPS for swarm queries — use `scope="global"`, `project="swarm"`, `workspace_dir=""` (remote `save_memory` also auto-populates `origin` from `X-Agent-Id`/`X-Host` headers or the `origin` parameter).
 - Local notes (`scope="local"`) are reserved for workspace-private context or ephemeral `temp-handoff` entries (`tags=["temp-handoff"]`, `expires: YYYY-MM-DD`), which are swept automatically by the Curator.
 - Swarm knowledge is also reachable via `scope="swarm"` (optional third read-only root, configured in `paths.swarm_memory_dir`); `scope="all"` includes it when configured.

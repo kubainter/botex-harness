@@ -1,6 +1,6 @@
 # BoteX Import Map (v2.1.0 modularization)
 
-Legacy alias spellings are **load-bearing** for BoteX itself (`server.py`, `deploy/oracle-vps/botex-cloud.service:23` → `botex.server_cloud:app`). The shim in `botex/__init__.py` is test-guarded (`tests/test_module_aliases.py`); every future move must update both this map and the alias test.
+Legacy alias spellings are **load-bearing** for BoteX itself (`server.py`, `deploy/oracle-vps/botex-cloud.service:24` → `botex.server_cloud:app`). The shim in `botex/__init__.py` is test-guarded (`tests/test_module_aliases.py`); every future move must update both this map and the alias test.
 
 **Rule for agents (incl. swarm workers):** in NEW code use the canonical (left) spelling. Both spellings resolve to the same module object (`sys.modules` graft, identity test-asserted).
 
@@ -16,6 +16,9 @@ Legacy alias spellings are **load-bearing** for BoteX itself (`server.py`, `depl
 | `botex.core.tracing` | `botex.tracing` | — |
 | `botex.core.context_inclusion` | `botex.context_inclusion` | — |
 | `botex.core.state` | `botex.state` | in-flight checkpoints |
+| `botex.core.tool_executor` | `botex.tool_executor` | local/edge tool execution abstraction |
+| `botex.core.device_tokens` | `botex.device_tokens` | edge device tokens, JTI revocation |
+| `botex.core.swarm_store` | `botex.swarm_store` | SQLite WAL swarm store (bots, leases, work orders, channels) |
 | `botex.memory.memory` | `botex.memory` | vault engine, FTS, recall context |
 | `botex.memory.curator` | `botex.curator` | knowledge-graph curator |
 | `botex.memory.embeddings` | `botex.embeddings` | — |
@@ -41,6 +44,7 @@ Legacy alias spellings are **load-bearing** for BoteX itself (`server.py`, `depl
 | `botex.server.ui` | `botex.ui` | — |
 | `botex.skills.recipes` | `botex.recipes` | recipe prompts |
 | `botex.skills.skills` | `botex.skills` | skill vault |
+| `botex.skills.skillspector_gate` | `botex.skillspector_gate` | SkillSpector pre-flight audit gate |
 | `botex.tools.file_tools` | `botex.file_tools` | — |
 | `botex.tools.net_tools` | `botex.net_tools` | **SSRF guards live here** |
 | `botex.tools.patch_engine` | `botex.patch_engine` | — |

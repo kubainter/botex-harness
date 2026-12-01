@@ -99,7 +99,7 @@ Kurator przejrzy graf pamięci, zaktualizuje notatkę `curator_health_status.md`
 
 ### Uruchomienie przez CLI
 ```bash
-python -m ops.curator.curator_service --force --notify
+python -m botex.ops.curator.curator_service --force --notify
 ```
 Lub na serwerze:
 ```bash

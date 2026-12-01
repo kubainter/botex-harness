@@ -203,7 +203,7 @@ Notes link to each other through `[[wikilinks]]`, forming a navigable knowledge 
 
 Standard Memory Vault flow: one-shot synthesized query via `recall_memory` (preferred for agentic swarms to cut token bloat by up to 98.8%), or classical multi-turn `search_memory` -> `read_memory` -> `patch_memory_section` or `save_memory` -> optional `find_graph_health`.
 
-`recall_memory` runs a hedged curator cascade configured in `memory.recall` (Schema v2): local Bielik (`bielik:latest` by default) synthesizes first; NVIDIA hedges in only after `hedge_s` of silence, then Gemini and an OpenRouter `:free` model follow sequentially. A prompt-size guard skips the local tier when gathered context exceeds `num_ctx_guard_tokens`. On llama.cpp-style hosts (no native `/api/tags`, working `/v1/models`) the local tier uses the OpenAI shim directly and sends the model-specific no-reasoning template kwargs. Every response carries `recall_status` (`SYNTHESIZED` / `ZERO_NODES_FOUND` / `FALLBACK_MODELS_FAILED`), `tier_attempts` with per-tier timings, and `workspace_searched` — check these before assuming the vault lacks an answer.
+`recall_memory` runs a hedged curator cascade configured in `memory.recall` (Schema v2): local Bielik (`Bielik-4.5B-v3.0-Instruct.Q4_K_M` by default) synthesizes first; NVIDIA hedges in only after `hedge_s` of silence, then Gemini and an OpenRouter `:free` model follow sequentially. A prompt-size guard skips the local tier when gathered context exceeds `num_ctx_guard_tokens`. On llama.cpp-style hosts (no native `/api/tags`, working `/v1/models`) the local tier uses the OpenAI shim directly and sends the model-specific no-reasoning template kwargs. Every response carries `recall_status` (`SYNTHESIZED` / `ZERO_NODES_FOUND` / `FALLBACK_MODELS_FAILED`), `tier_attempts` with per-tier timings, and `workspace_searched` — check these before assuming the vault lacks an answer.
 
 Notes carry a lifecycle `status` (`candidate` -> `active` -> `deprecated`/`superseded`) and a `confidence` score. Engine-extracted `kind="lesson"` notes start as `candidate` at 0.4; `search_memory` filters on `status` and defaults to `"active"` (pass `"all"` to include deprecated/superseded). Promotion to `active` is the Curator's evidence-gated job (see §11), not a write-tool parameter.
 
@@ -357,5 +357,5 @@ botex serve
 python -m pytest tests/
 ```
 
-Runs the complete hermetic test suite (1344 tests across 67 files). All socket access is hermetically mocked.
+Runs the complete hermetic test suite (2572 tests across 112 files). All socket access is hermetically mocked.
 A secondary, opt-in suite `tests/test_live_e2e.py` runs against live provider APIs when `OPENROUTER_API_TESTS_KEY` is provided.

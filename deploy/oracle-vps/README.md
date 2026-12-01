@@ -11,7 +11,8 @@ To automatically install, configure and launch BoteX with all services on a clea
 # From repository root directory on the VPS:
 sudo bash deploy/oracle-vps/install.sh
 
-# Or to also compile llama.cpp and download Bielik-11B-v3.1 Q4_K_M (~6.26 GiB):
+# Or to also compile llama.cpp and download Bielik-11B-v3.2 Q4_K_M (~6.26 GiB)
+# plus the Bielik-4.5B-v3.0 Q8_0 chat model (~4.71 GiB):
 sudo bash deploy/oracle-vps/install.sh --with-bielik
 ```
 
@@ -24,17 +25,17 @@ The script will automatically configure dependencies, Python venv, user permissi
 | File | Install to | Purpose |
 |---|---|---|
 | `install.sh` | CLI runner | One-click automated production installer |
-| `botex-cloud.service` | `/etc/systemd/system/` | Uvicorn `botex.server_cloud:app` (legacy alias of `botex.server.server_cloud`), 1 worker, `0.0.0.0:8000`, pinned to OCPU 0 |
-| `bielik.service` | `/etc/systemd/system/` | `llama-server` for Bielik-11B-v3.1 Q4_K_M, `127.0.0.1:8080`, `-c 8192`, OCPUs 1-2 at idle priority |
+| `botex-cloud.service` | `/etc/systemd/system/` | Uvicorn `botex.server_cloud:app` (legacy alias of `botex.server.server_cloud`), 1 worker, `127.0.0.1:8000`, pinned to OCPU 0 |
+| `bielik.service` | `/etc/systemd/system/` | `llama-server` router for Bielik-11B-v3.2 Q4_K_M, `127.0.0.1:8080`, `--models-max 2` dual-warm via `models-preset.ini` (Bielik-4.5B chat + Qwen3.5-9B curator slots stay warm), ctx per preset, all OCPUs at idle priority |
 | `botex-maintenance.service` | `/etc/systemd/system/` | `oneshot` background maintenance: SQLite WAL checkpoints, Obsidian graph indexing, log cleanup |
 | `botex-maintenance.timer` | `/etc/systemd/system/` | Periodic trigger: runs 5 min after boot, then every 30 minutes |
 | `botex-maintenance.sh` | `/usr/local/sbin/` (chmod 755) | Maintenance runner: index synchronization, WAL truncation, graph audit |
-| `botex-nightly-curator.service` | `/etc/systemd/system/` | `oneshot` Nightly Knowledge Graph Curator & Memory Vault Compactor (Bielik LLM) |
+| `botex-nightly-curator.service` | `/etc/systemd/system/` | `oneshot` Nightly Knowledge Graph Curator & Memory Vault Compactor (local llama.cpp router) |
 | `botex-nightly-curator.timer` | `/etc/systemd/system/` | Daily trigger: runs at 03:30 AM with concurrency collision guard |
 | `botex-curator.sh` | `/usr/local/sbin/` (chmod 755) | Curator runner: topology enrichment, orphan elimination, persistent audit trail |
 
-CPU partitioning: OCPU 0 = BoteX, OCPUs 1-2 = Bielik, maintenance runs at `SCHED_IDLE` / nice 19 so it never competes with live agent workloads.
-RAM budget: BoteX <= 6 GiB (cap), Bielik <= 10 GiB (cap, ~8.5 GiB with context in 4-bit quantization), maintenance <= 4 GiB (cap).
+CPU partitioning: OCPU 0 = BoteX (`CPUAffinity=0`); Bielik runs on all 4 OCPUs at idle scheduling priority; maintenance runs at `SCHED_IDLE` / nice 19 so it never competes with live agent workloads.
+RAM budget: BoteX <= 6 GiB (cap), Bielik <= 12 GiB (cap; dual-warm ~2.7 GiB chat + ~5.3 GiB curator weights plus quantized KV), maintenance <= 4 GiB (cap).
 
 The nightly curator also runs the self-improvement steps: it promotes verified `candidate` lessons to `active` (confidence >= 0.8 plus >= 2 distinct clean-run confirmations) and writes `learned-*` skill drafts into `/opt/botex/.botex/proposals/` (covered by `ReadWritePaths=/opt/botex`). Drafts are PR-only and never touch live `skills/` or `botex/skills/recipes/`; `promote_to_global` stays off because the CLI does not expose it. Memory provenance (`origin`) on `POST /api/memory` is derived server-side from sanitized `X-Agent-Id`/`X-Host` headers; callers cannot claim reserved origins (`human`, `human-curated`, `operator`, `curator`).
 
@@ -77,13 +78,18 @@ sudo cmake -B build
 sudo cmake --build build --config Release -j4        # ARM NEON auto-detected
 sudo chown -R botex:botex /opt/llama.cpp
 
-# Bielik-11B-v3.1-Instruct GGUF, quantization Q4_K_M (~6.26 GiB, optimized for 18 GiB RAM):
-sudo -u botex curl -fL -o /opt/bielik/models/Bielik-11B-v3.1-instruct.Q4_K_M.gguf \
-  https://huggingface.co/speakleash/Bielik-11B-v3.1-Instruct-GGUF/resolve/main/Bielik-11B-v3.1-Instruct.Q4_K_M.gguf
+# Bielik-11B-v3.2-Instruct GGUF, quantization Q4_K_M (~6.26 GiB, on-demand heavy batch model):
+sudo -u botex curl -fL -o /opt/bielik/models/Bielik-11B-v3.2-Instruct.Q4_K_M.gguf \
+  https://huggingface.co/speakleash/Bielik-11B-v3.2-Instruct-GGUF/resolve/main/Bielik-11B-v3.2-Instruct.Q4_K_M.gguf
+
+# Bielik-4.5B-v3.0-Instruct Q8_0 (~4.71 GiB, on-demand chat model):
+sudo -u botex curl -fL -o /opt/bielik/models/Bielik-4.5B-v3.0-Instruct.Q8_0.gguf \
+  https://huggingface.co/speakleash/Bielik-4.5B-v3.0-Instruct-GGUF/resolve/main/Bielik-4.5B-v3.0-Instruct.Q8_0.gguf
 ```
 
-If the GGUF filename differs, fix `BIELIK_MODEL` in `bielik.service`
-(or drop an override into `/etc/systemd/system/bielik.service.d/`).
+The router loads models through `--models-preset`; if GGUF filenames differ,
+adjust `deploy/oracle-vps/models-preset.ini` (`bielik.service` only pins
+`BIELIK_BIN` and `BIELIK_MODELS_DIR`).
 A distro `llama.cpp` package works too - point `BIELIK_BIN` at
 `/usr/bin/llama-server`.
 
@@ -113,7 +119,7 @@ sudo systemctl enable --now botex-maintenance.timer
    - **Wytyczne dla Bielika w roli Administratora Vaulta (`botex/server/chat.py`):**
      - Bielik działa w reżimie **Single-Shot / High-Level Semantic Tools** (`save_memory`, `patch_memory_section`, `delete_memory`, `find_graph_health`, `list_skills`, `install_skill`) zamiast wieloetapowych diffów plikowych (`apply_patch`).
      - Obowiązuje twardy zakaz symulowania wywołań narzędzi w tekście (Zero Fast-Forwarding) oraz zakaz zapisywania tymczasowych raportów telemetrycznych/kuratorskich do `.botex/memory/` (trafiają do `.botex/analytics_digest.json` i `.botex/curator_audit_latest.json`).
-     - W razie potrzeby odciążenia lokalnego CPU przy złożonych zadaniach wieloetapowych jako bezpłatny fallback w konfiguracji służy provider `nvidia` (np. `nvidia/nemotron-3-ultra-550b-a55b`).
+     - W razie potrzeby odciążenia lokalnego CPU przy złożonych zadaniach wieloetapowych jako bezpłatny fallback w konfiguracji służy provider `nvidia` (np. `nvidia/nemotron-3.5-super-vl-120b-a12b`).
 3. **Zwrot metadanych do wywołującego agenta:**
    - BoteX w odpowiedzi JSON zwraca listę `applied_skills: [...]`, co pozwala agentom lokalnym (Antigravity, Devin) zarejestrować wykonane procedury bez marnowania tokenów na duplikację audytu.
 
