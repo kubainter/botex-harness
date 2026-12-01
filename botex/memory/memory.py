@@ -1906,9 +1906,10 @@ def patch_memory_section(
 
             end_idx = start_idx + end_offset
             if remove:
-                head = body[: match.start()].rstrip("\n")
-                tail = body[end_idx:].lstrip("\n")
-                new_body = head + ("\n\n" + tail if tail else "\n")
+                eol = "\r\n" if "\r\n" in body else "\n"
+                head = body[: match.start()].rstrip("\r\n")
+                tail = body[end_idx:].lstrip("\r\n")
+                new_body = head + (eol * 2 + tail if tail else eol)
             elif append:
                 existing_sec = body[start_idx:end_idx].rstrip()
                 updated_sec = f"{existing_sec}\n\n{clean_new_content}\n\n"
@@ -1954,6 +1955,7 @@ def patch_memory_section(
             "path": str(file_path),
             "compiled_truth": bool(meta.get("compiled_truth")),
             "links": meta.get("links", []),
+            "removed": bool(remove),
         }
     except Exception as exc:
         return {"ok": False, "error": f"Failed to patch section: {exc}"}

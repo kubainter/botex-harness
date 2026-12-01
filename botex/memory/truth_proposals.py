@@ -76,7 +76,10 @@ def _row_to_dict(row: Any, scope_label: str) -> Dict[str, Any]:
     return {
         "id": row["id"],
         "target_id": row["target_id"],
-        "truth_text": row["truth_text"],
+        # Masked on read even though storage is already sanitized — the
+        # invariant is "nothing leaves the memory layer unmasked", not
+        # "this one endpoint masks its payload".
+        "truth_text": _mem.mask_secrets(str(row["truth_text"] or "")),
         "sources": sources,
         "cluster_hash": row["cluster_hash"] or "",
         "cluster_size": row["cluster_size"] or 0,
@@ -254,24 +257,31 @@ def create_proposal(
         conn = _mem._get_index_db(mem_dir)
         try:
             _ensure_truth_table(conn)
-            existing = conn.execute(
-                """
-                SELECT id, status FROM truth_proposals
-                WHERE target_id = ? AND cluster_hash = ?
-                LIMIT 1;
-                """,
-                (clean_target, cluster_hash),
-            ).fetchone()
-            if existing is not None:
-                return {
-                    "ok": True,
-                    "id": existing["id"],
-                    "deduped": True,
-                    "scope": sc,
-                    "status": existing["status"],
-                }
-            proposal_id = "prop_" + uuid.uuid4().hex[:12]
+            # BEGIN IMMEDIATE takes the write lock up front: in WAL mode a
+            # deferred txn could still lose the race between SELECT and
+            # INSERT because a competitor's uncommitted work is invisible —
+            # the UNIQUE index then fires at our commit with no winner to
+            # re-read. Holding the lock serializes the whole check+insert.
             try:
+                conn.execute("BEGIN IMMEDIATE;")
+                existing = conn.execute(
+                    """
+                    SELECT id, status FROM truth_proposals
+                    WHERE target_id = ? AND cluster_hash = ?
+                    LIMIT 1;
+                    """,
+                    (clean_target, cluster_hash),
+                ).fetchone()
+                if existing is not None:
+                    conn.rollback()
+                    return {
+                        "ok": True,
+                        "id": existing["id"],
+                        "deduped": True,
+                        "scope": sc,
+                        "status": existing["status"],
+                    }
+                proposal_id = "prop_" + uuid.uuid4().hex[:12]
                 _insert_proposal(
                     conn,
                     proposal_id,
@@ -287,9 +297,8 @@ def create_proposal(
                     status,
                     applied,
                 )
-            except sqlite3.IntegrityError:
-                # Concurrent writer won the race for this (target, cluster) —
-                # the UNIQUE index enforced it; return the winner as deduped.
+            except (sqlite3.IntegrityError, sqlite3.OperationalError):
+                conn.rollback()
                 winner = conn.execute(
                     """
                     SELECT id, status FROM truth_proposals
@@ -449,7 +458,7 @@ def decide_proposal(
                         workspace_dir=workspace_dir,
                         memory_id=target_id,
                         section="Compiled Truth",
-                        new_content=f"{prop['truth_text']}\n\n{marker}",
+                        new_content=f"{row['truth_text']}\n\n{marker}",
                         append=False,
                         scope="all",
                     )
@@ -586,7 +595,7 @@ def evaluate_auto_gate(
     elif rate is not None and rate >= float(accept_rate or 0.8):
         mode = "auto"
         reason = "earned_autonomy"
-    elif rate is not None and rate < float(revoke_rate or 0.5):
+    elif rate is not None and rate <= float(revoke_rate or 0.5):
         mode = "review"
         reason = "revoked_low_acceptance"
     else:
@@ -637,7 +646,7 @@ def seed_legacy(workspace_dir: str = ".", scope: str = "all") -> Dict[str, Any]:
                 truth_text=section_text,
                 sources=links,
                 cluster_hash=cluster_hash,
-                cluster_size=0,
+                cluster_size=len(links),
                 prompt_version="",
                 model="",
                 confidence="",

@@ -411,3 +411,100 @@ def test_remove_section_unclosed_fence_and_crlf(tmp_path):
     assert res.get("ok") is True
     text = path.read_text(encoding="utf-8")
     assert "Compiled Truth" not in text
+
+
+def test_gate_boundary_rate_equals_revoke(tmp_path):
+    ws = str(tmp_path)
+    _write_note(_local_vault(tmp_path), "mem_gb", "Body.")
+    _decided(ws, "mem_gb", 5, 5, "eq")
+    gate = tp.evaluate_auto_gate(
+        workspace_dir=ws,
+        prompt_version="ct-v1",
+        min_reviews=10,
+        accept_rate=0.8,
+        revoke_rate=0.5,
+    )
+    assert gate["mode"] == "review"
+    assert gate["reason"] == "revoked_low_acceptance"
+
+
+def test_concurrent_create_proposal_dedupes(tmp_path):
+    import sqlite3
+    import threading
+
+    ws = str(tmp_path)
+    _write_note(_local_vault(tmp_path), "mem_cc", "Body.")
+    results = []
+
+    def _worker(i):
+        results.append(
+            tp.create_proposal(
+                workspace_dir=ws,
+                target_id="mem_cc",
+                truth_text=f"concurrent {i}",
+                cluster_hash="race_hash",
+                prompt_version="ct-v1",
+            )
+        )
+
+    threads = [threading.Thread(target=_worker, args=(i,)) for i in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert len(results) == 6
+    assert all(r["ok"] for r in results), results
+    fresh = [r for r in results if not r.get("deduped")]
+    assert len(fresh) == 1
+    winner_id = fresh[0]["id"]
+    assert all(r["id"] == winner_id for r in results)
+
+    conn = sqlite3.connect(str((_local_vault(tmp_path) / "index.db").resolve()), timeout=5.0)
+    try:
+        n = conn.execute(
+            "SELECT COUNT(*) FROM truth_proposals WHERE target_id='mem_cc' AND cluster_hash='race_hash';"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert n == 1
+
+
+def test_remove_no_stray_cr_and_spacing(tmp_path):
+    ws = str(tmp_path)
+    vault = _local_vault(tmp_path)
+    body = (
+        "## Notes\r\nkeep this section\r\n\r\n"
+        "## Compiled Truth\r\nsynthesis text\r\n<!-- curator:ct abcd1234 -->\r\n\r\n"
+        "## Timeline\r\n- audit entry\r\n"
+    )
+    path = _write_note(vault, "mem_sp", body)
+    res = mem.patch_memory_section(
+        workspace_dir=ws,
+        memory_id="mem_sp",
+        section="Compiled Truth",
+        scope="all",
+        remove=True,
+    )
+    assert res.get("ok") is True
+    assert res.get("removed") is True
+    text = path.read_text(encoding="utf-8")
+    assert "Compiled Truth" not in text
+    assert "\r" not in text
+    assert "keep this section\n\n## Timeline" in text
+
+
+def test_list_proposals_masks_truth_text(tmp_path):
+    ws = str(tmp_path)
+    _write_note(_local_vault(tmp_path), "mem_mk", "Body.")
+    res = tp.create_proposal(
+        workspace_dir=ws,
+        target_id="mem_mk",
+        truth_text="token is AKIAIOSFODNN7EXAMPLE here",
+        cluster_hash="mk1",
+        prompt_version="ct-v1",
+    )
+    assert res["ok"] is True
+    listing = tp.list_proposals(workspace_dir=ws, status="pending")
+    prop = next(p for p in listing["proposals"] if p["id"] == res["id"])
+    assert "AKIAIOSFODNN7EXAMPLE" not in prop["truth_text"]

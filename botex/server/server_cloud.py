@@ -32,7 +32,7 @@ import uuid
 from collections import Counter, OrderedDict, deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 # Ensure repository root is on sys.path
 try:
@@ -438,7 +438,7 @@ class CuratorRunRequest(BaseModel):
 
 
 class TruthProposalDecideRequest(BaseModel):
-    decision: str
+    decision: Literal["accept", "reject"]
     workspace_dir: str = "."
 
 
