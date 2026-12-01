@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 81 Python modules (`server.py` + `botex/`), 113 test files (`tests/`).
+- **Codebase footprint:** 82 Python modules (`server.py` + `botex/`), 113 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -27,9 +27,9 @@ targeted + integration tests.
 |---|---|---:|---:|
 | `botex.tools.security` | `botex/tools/security.py` | 42 | 10 |
 | `botex.server.config` | `botex/server/config.py` | 27 | 26 |
-| `botex.memory.memory` | `botex/memory/memory.py` | 10 | 6 |
+| `botex.memory.memory` | `botex/memory/memory.py` | 11 | 6 |
+| `botex.memory` | `botex/memory/__init__.py` | 9 | 25 |
 | `botex.providers` | `botex/providers/__init__.py` | 9 | 18 |
-| `botex.memory` | `botex/memory/__init__.py` | 8 | 25 |
 | `botex.providers.denylist` | `botex/providers/denylist.py` | 8 | 6 |
 | `botex.skills.skills` | `botex/skills/skills.py` | 8 | 2 |
 | `botex.providers.analytics` | `botex/providers/analytics.py` | 7 | 6 |
@@ -120,6 +120,7 @@ targeted + integration tests.
 | `botex/ops/curator/prompts.py` | `build_curator_user_prompt`, `build_recall_user_prompt`, `build_compiled_truth_user_prompt`, `build_recall_briefing_user_prompt` | `test_curator_and_migration_f4.py`, `test_recall_briefing.py`, `test_recall_curator.py` |
 | `botex/ops/curator/recall_briefing.py` | `parse_briefing_header`, `compute_inputs_hash`, `select_briefing_projects`, `validate_briefing_body`, `compile_project_briefing`, `run_briefing_compilation`, `+5 more` | `test_recall_briefing.py`, `test_recall_briefing_serving.py` |
 | `botex/ops/curator/recall_curator.py` | `synthesize_recall` | `test_recall_curator.py`, `test_recall_observability.py`, `test_tracing_wiring.py` |
+| `botex/ops/curator/tag_taxonomy.py` | `canonicalize_tags`, `normalize_vault_tags`, `soft_deprecate_stale_notes` | — |
 | `botex/ops/curator/tasks.py` | `CuratorTask`, `load_task_state`, `run_due_tasks`, `main` | `test_catalog_maintenance.py`, `test_curator_and_migration_f4.py`, `test_curator_f7.py`, `test_curator_tasks.py`, +1 more |
 | `botex/ops/curator/telegram.py` | `TelegramNotifier`, `get_telegram_config`, `mask_telegram_token`, `format_curator_telegram_message`, `send_telegram_notification` | `test_curator.py` |
 | `botex/ops/maintenance.py` | `warm_provider_metadata`, `sweep_empty_chat_sessions`, `repair_frontmatter_ids`, `rotate_analytics_ledger`, `repair_dead_links`, `catalog_drift_report_path`, `+5 more` | `test_catalog_maintenance.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py`, `test_idle_backend_layers.py`, +1 more |
