@@ -24,6 +24,13 @@ CAP_WRITE = "write"
 CAP_DESTRUCTIVE = "destructive"
 CAP_EXEC = "exec"
 CAP_NET = "net"
+# Read-only repository axis: run_command narrowed to a curated git read
+# allowlist (status/log/diff/show/fetch-remote-only/...). Unlike CAP_EXEC it
+# is safe to grant inside readonly/chat modes — it cannot mutate the repo
+# or the worktree, and stdout stays secret-masked. It still flows through the
+# exec substrate, so exec.enabled=true is required; when CAP_EXEC is also
+# granted it takes precedence and the full (un-narrowed) exec policy applies.
+CAP_GIT_READ = "git_read"
 
 from dataclasses import dataclass
 from enum import Enum
@@ -123,6 +130,7 @@ def resolve_capabilities(
     allow_destructive: Optional[bool] = None,
     allow_exec: Optional[bool] = None,
     allow_net: Optional[bool] = None,
+    allow_git_read: Optional[bool] = None,
 ) -> Set[str]:
     """
     Resolve the capability set for one run.
@@ -148,6 +156,8 @@ def resolve_capabilities(
         caps.add(CAP_DESTRUCTIVE)
     if allow_exec:
         caps.add(CAP_EXEC)
+    if allow_git_read:
+        caps.add(CAP_GIT_READ)
     if allow_net:
         caps.add(CAP_NET)
     return caps
@@ -163,6 +173,11 @@ def tool_allowed(tool_name: str, caps: Set[str], can_confirm: bool = False) -> b
     policy = TOOL_REGISTRY.get(tool_name)
     if not policy:
         return False
+
+    # CAP_GIT_READ exposes run_command narrowed to the git read-only gate;
+    # the exec allowlist/denylist swap happens at dispatch, not here.
+    if tool_name == "run_command" and CAP_GIT_READ in caps:
+        return True
 
     # We require ALL required scopes to be present in caps
     missing_scopes = set(policy.required_scopes) - caps
@@ -204,6 +219,8 @@ def check_agency_policy(
 
     # Check scopes
     missing_scopes = set(policy.required_scopes) - caps
+    if tool_name == "run_command" and CAP_GIT_READ in caps:
+        missing_scopes = set()
     if missing_scopes and not (confirm_fn and missing_scopes.issubset(GATED_BY_CONFIRM)):
         return f"Missing required scopes for {tool_name}: {', '.join(sorted(missing_scopes))}"
 
@@ -292,6 +309,8 @@ async def async_check_agency_policy(
 
     # Check scopes
     missing_scopes = set(policy.required_scopes) - caps
+    if tool_name == "run_command" and CAP_GIT_READ in caps:
+        missing_scopes = set()
     if missing_scopes and not (confirm_fn and missing_scopes.issubset(GATED_BY_CONFIRM)):
         return f"Missing required scopes for {tool_name}: {', '.join(sorted(missing_scopes))}"
 

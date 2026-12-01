@@ -113,6 +113,206 @@ def _node_inline_eval(args: List[str]) -> bool:
 
 _PWSH_BINARIES = frozenset({"pwsh", "pwsh-preview", "powershell"})
 
+# Read-only git surface for the ``git_read`` capability (code review etc.):
+# a curated verb allowlist plus per-verb argument hygiene. Everything not
+# listed — mutations, worktree escapes, helper-exec flags — stays denied.
+_GIT_READ_VERBS = frozenset(
+    {
+        "status",
+        "log",
+        "diff",
+        "show",
+        "blame",
+        "annotate",
+        "ls-remote",
+        "ls-tree",
+        "ls-files",
+        "cat-file",
+        "rev-parse",
+        "rev-list",
+        "describe",
+        "shortlog",
+        "reflog",
+        "branch",
+        "tag",
+        "grep",
+        "fetch",
+        "remote",
+    }
+)
+_GIT_LIST_ONLY_VERBS = frozenset({"branch", "tag"})
+_GIT_REMOTE_READ_SUBVERBS = frozenset({"-v", "show", "get-url"})
+_GIT_REFLOG_READ_SUBVERBS = frozenset({"show", "exists"})
+# Egress hygiene for remote-selecting verbs: URLs, remote-helper protocols
+# (``ext::``/``fd::``), scp-style ``host:path``, ``~/`` and ``file:`` are
+# never legitimate — only a configured remote name is.
+_GIT_URLISH_RE = re.compile(r"(://|^[\w+.-]+::|^[\w.-]+@[\w.-]+:|^file:|^~)", re.IGNORECASE)
+_GIT_ABS_PATH_RE = re.compile(r"^([/\\]|[A-Za-z]:[/\\]|\.|~)")
+_GIT_EGRESS_VERBS = frozenset({"fetch", "ls-remote"})
+_GIT_CATFILE_READ_FLAGS = frozenset({"-p", "-t", "-s", "-e"})
+# Filesystem-layout disclosure surface of rev-parse.
+_GIT_REVPARSE_DENY_FLAGS = frozenset(
+    {
+        "--git-dir",
+        "--absolute-git-dir",
+        "--show-toplevel",
+        "--shared-index-path",
+        "--git-common-dir",
+        "--show-cdup",
+        "--show-prefix",
+        "--show-superproject-working-tree",
+    }
+)
+_GIT_REVPARSE_DENY_PREFIXES = ("--git-path", "--resolve-git-dir")
+# fetch flags that mutate local state (ref deletion, forced updates, tag
+# writes) or redirect object transfer.
+_GIT_FETCH_DENY_FLAGS = frozenset(
+    {
+        "-u",
+        "-f",
+        "-p",
+        "-t",
+        "--force",
+        "--prune",
+        "-P",
+        "--prune-tags",
+        "--tags",
+        "--update-head-ok",
+        "--refmap",
+        "--unshallow",
+    }
+)
+
+
+def _git_read_policy(tokens: List[str]) -> str:
+    """Per-command gate for the ``git_read`` capability. ``command_policy_error``
+    runs this only after the allowlist/denylist pass, with the broad
+    ``git fetch|show|remote|tag`` deny entries lifted — this gate replaces
+    them with a positive verb allowlist and argument hygiene.
+
+    Global flags are rejected outright by requiring the verb as the first
+    argument: git only honours ``-c``/``--config`` (pager/externalDiff/
+    credential.helper exec), ``--git-dir``/``--work-tree``/``--namespace``
+    (workspace escape) and ``--exec-path`` (binary swap) in front of the
+    verb. The tail scan below still denies those tokens post-verb as a
+    second layer — plus flag-level file-I/O redirection (``--output=``,
+    ``--contents=``) that several read verbs accept."""
+    if _binary_name(tokens[0]) != "git":
+        return ""
+    args = tokens[1:]
+    if not args or args[0].startswith("-"):
+        return "denied: git_read forbids global flags; first arg must be a read-only verb"
+    verb = args[0].lower()
+    if verb not in _GIT_READ_VERBS:
+        return f"denied: git verb '{verb}' is outside the read-only allowlist"
+    tail = args[1:]
+    for tok in tail:
+        low = tok.lower()
+        if low.startswith("-c") or low.startswith(
+            (
+                "--config",
+                "--exec-path",
+                "--upload-pack",
+                "--git-dir",
+                "--work-tree",
+                "--namespace",
+                "--output",
+                "--contents",
+                "--no-index",
+                "--ext-diff",
+                "--textconv",
+                "--open-files-in-pager",
+            )
+        ):
+            return f"denied: git_read forbids '{tok}'"
+    positional = [t for t in tail if not t.startswith("-")]
+    if verb in _GIT_EGRESS_VERBS:
+        for tok in tail:
+            low = tok.lower()
+            if (
+                low in _GIT_FETCH_DENY_FLAGS
+                or low.startswith("--refmap=")
+                or ":" in tok
+                or _GIT_URLISH_RE.search(tok)
+                or _GIT_ABS_PATH_RE.match(tok)
+            ):
+                return f"denied: git_read {verb} accepts configured remote names only"
+        # The remote operand is the first positional; a remote NAME never
+        # contains path separators — anything else is a local/remote path.
+        if positional and not re.fullmatch(r"[A-Za-z0-9][\w.-]*", positional[0]):
+            return f"denied: git_read {verb} accepts configured remote names only"
+    elif verb in _GIT_LIST_ONLY_VERBS:
+        deny_flags = {
+            "-d",
+            "-m",
+            "-c",
+            "-f",
+            "--delete",
+            "--move",
+            "--copy",
+            "--force",
+            "--set-upstream-to",
+            "--unset-upstream",
+            "--edit-description",
+        }
+        if any(t.lower() in deny_flags for t in tail):
+            return f"denied: git_read {verb} is list-only"
+        # Positional args are name patterns — legal only under a listing flag.
+        list_flags = {
+            "-l",
+            "--list",
+            "-a",
+            "--all",
+            "-r",
+            "--remotes",
+            "-v",
+            "-vv",
+            "--verbose",
+            "--contains",
+            "--merged",
+            "--no-merged",
+            "--points-at",
+        }
+        if positional and not any(
+            t.lower() in list_flags or t.lower().startswith("--format") for t in tail
+        ):
+            return f"denied: git_read {verb} positional args require a listing flag"
+    elif verb in ("blame", "annotate"):
+        blame_deny = {"-s", "--revs-file", "--ignore-revs-file"}
+        if any(
+            t.lower() in blame_deny or t.lower().startswith(("--revs-file=", "--ignore-revs-file="))
+            for t in tail
+        ):
+            return "denied: git_read blame flag reads files outside the repo"
+    elif verb == "grep":
+        # -f reads pattern files from arbitrary paths; -F (fixed strings) is
+        # legitimate, so the check stays case-sensitive.
+        if any(t == "-f" for t in tail):
+            return "denied: git_read grep -f reads pattern files from disk"
+    elif verb == "reflog":
+        if positional and positional[0].lower() not in _GIT_REFLOG_READ_SUBVERBS:
+            return "denied: git_read reflog is read-only (bare/show/exists)"
+    elif verb == "remote":
+        sub = positional[0] if positional else "-v"
+        if sub.lower() not in _GIT_REMOTE_READ_SUBVERBS:
+            return "denied: git_read remote is read-only (bare/-v/show/get-url)"
+        for tok in positional[1:]:
+            if ":" in tok or _GIT_URLISH_RE.search(tok) or _GIT_ABS_PATH_RE.match(tok):
+                return "denied: git_read remote accepts configured remote names only"
+    elif verb == "cat-file":
+        if not positional or any(
+            t.startswith("-") and t.lower() not in _GIT_CATFILE_READ_FLAGS for t in tail
+        ):
+            return "denied: git_read cat-file is limited to -p/-t/-s/-e"
+    elif verb == "rev-parse":
+        if any(
+            t.lower() in _GIT_REVPARSE_DENY_FLAGS
+            or t.lower().startswith(_GIT_REVPARSE_DENY_PREFIXES)
+            for t in tail
+        ):
+            return "denied: git_read rev-parse flag leaks filesystem layout"
+    return ""
+
 
 def _pwsh_param_name(token: str) -> str:
     """Normalize a PowerShell parameter token: strip dashes and ':value'/'=value' tails."""
@@ -156,7 +356,13 @@ def _pwsh_policy_error(args: List[str]) -> str:
     return ""
 
 
-def command_policy_error(command: str, *, allowlist: List[str], deny_args: List[str]) -> str:
+def command_policy_error(
+    command: str,
+    *,
+    allowlist: List[str],
+    deny_args: List[str],
+    git_read: bool = False,
+) -> str:
     """Return a policy error for a command, or an empty string if allowed."""
     try:
         tokens = _split_command(command)
@@ -183,6 +389,10 @@ def command_policy_error(command: str, *, allowlist: List[str], deny_args: List[
     hit = _deny_hit(tokens, deny_args)
     if hit:
         return f"Argument '{hit}' is denied by exec policy."
+    if git_read:
+        git_err = _git_read_policy(tokens)
+        if git_err:
+            return git_err
     return ""
 
 
@@ -217,12 +427,15 @@ async def run_command(
     deny_args: List[str],
     timeout_s: int = 120,
     max_output_bytes: int = 20000,
+    git_read: bool = False,
 ) -> Dict[str, Any]:
     """
     Execute ``command`` inside ``workspace_root`` under the configured policy.
     Returns a dict: ok, exit_code, stdout (masked, truncated), timed_out.
     """
-    policy_error = command_policy_error(command, allowlist=allowlist, deny_args=deny_args)
+    policy_error = command_policy_error(
+        command, allowlist=allowlist, deny_args=deny_args, git_read=git_read
+    )
     if policy_error:
         return {"ok": False, "error": policy_error}
 

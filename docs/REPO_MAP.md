@@ -62,7 +62,7 @@ targeted + integration tests.
 | `botex/core/__init__.py` | — | `test_blackbox_penal.py`, `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_dynamic_candidates_engine.py`, +8 more |
 | `botex/core/approval.py` | `ActionStatus`, `TaskAbortedError`, `ApprovalPolicy`, `PendingAction`, `ApprovalManager`, `format_action_preview` | `test_approval.py`, `test_edge_delegation_api.py`, `test_server_cloud.py` |
 | `botex/core/blackbox.py` | `normalize_actor_id`, `normalize_workspace_id`, `record_incident`, `get_rap_sheet`, `format_rap_sheet_warning`, `format_audit_hint` | `test_blackbox_penal.py`, `test_spiral_guard.py` |
-| `botex/core/capabilities.py` | `RiskLevel`, `ToolPolicy`, `resolve_mode_name`, `resolve_capabilities`, `tool_allowed`, `check_agency_policy`, `+1 more` | `test_approval.py`, `test_botex.py`, `test_worker_memory_tools.py` |
+| `botex/core/capabilities.py` | `RiskLevel`, `ToolPolicy`, `resolve_mode_name`, `resolve_capabilities`, `tool_allowed`, `check_agency_policy`, `+1 more` | `test_approval.py`, `test_botex.py`, `test_security_hardening.py`, `test_worker_memory_tools.py` |
 | `botex/core/context_guard.py` | `guard_settings`, `smart_slice_output`, `sanitize_and_vault_output`, `read_scratchpad`, `compact_verification_summary` | `test_context_guard.py` |
 | `botex/core/context_inclusion.py` | `OutputNormalizer`, `DeterministicSignalGate`, `ContextKnapsack` | `test_context_inclusion.py` |
 | `botex/core/contracts.py` | `TaskContract`, `classify_api_error`, `should_fallback`, `resolve_task_contract`, `parse_structured_completion`, `format_handoff_response` | `test_approval.py`, `test_botex.py`, `test_circuit_breaker.py`, `test_google_provider_wire.py`, +3 more |

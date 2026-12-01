@@ -750,6 +750,13 @@ async def start_task(
     allow_exec: Annotated[
         bool, Field(description="Permit run_command; not a sandbox (needs user consent).")
     ] = False,
+    allow_git_read: Annotated[
+        bool,
+        Field(
+            description="Permit run_command narrowed to read-only git verbs "
+            "(status/log/diff/show/fetch-remote-only); safe for review tasks."
+        ),
+    ] = False,
     allow_net: Annotated[bool, Field(description="Permit read-only read_url.")] = False,
     net_allowed_hosts: list[str] = [],  # noqa: B006  # FastMCP JSON schema default
     net_allowed_urls: list[str] = [],  # noqa: B006  # FastMCP JSON schema default
@@ -829,6 +836,7 @@ async def start_task(
         "budget_limit_usd": budget_limit_usd,
         "allow_destructive": allow_destructive,
         "allow_exec": allow_exec,
+        "allow_git_read": allow_git_read,
         "allow_net": allow_net,
         "net_allowed_hosts": net_allowed_hosts,
         "net_allowed_urls": net_allowed_urls,
@@ -1027,6 +1035,13 @@ async def run_subagent(
     allow_exec: Annotated[
         bool, Field(description="Permit run_command; not a sandbox (needs user consent).")
     ] = False,
+    allow_git_read: Annotated[
+        bool,
+        Field(
+            description="Permit run_command narrowed to read-only git verbs "
+            "(status/log/diff/show/fetch-remote-only); safe for review tasks."
+        ),
+    ] = False,
     api_key: str = "",
     output_path: Annotated[
         str, Field(description="Required workspace-relative output file for DONE.")
@@ -1109,6 +1124,7 @@ async def run_subagent(
         budget_limit_usd=budget_limit_usd if budget_limit_usd >= 0 else None,
         allow_destructive=True if allow_destructive else None,
         allow_exec=True if allow_exec else None,
+        allow_git_read=True if allow_git_read else None,
         api_key=api_key,
         output_path=output_path,
         allow_net=True if allow_net else None,
@@ -4503,6 +4519,11 @@ def main():
             help="Authorizes run_command without prompting (requires exec.enabled=true in config; THIS IS NOT A SANDBOX)",
         )
         parser.add_argument(
+            "--allow-git-read",
+            action="store_true",
+            help="Authorizes run_command narrowed to read-only git verbs (requires exec.enabled=true in config)",
+        )
+        parser.add_argument(
             "--allow-net",
             action="store_true",
             help="Authorizes read_url for configured public hosts",
@@ -4567,6 +4588,7 @@ def main():
                 budget_limit_usd=args.budget if args.budget >= 0 else None,
                 allow_destructive=True if args.allow_destructive else None,
                 allow_exec=True if args.allow_exec else None,
+                allow_git_read=True if args.allow_git_read else None,
                 allow_net=True if args.allow_net else None,
                 net_allowed_hosts=args.net_host or None,
                 net_allowed_urls=args.net_url or None,

@@ -110,6 +110,7 @@ try:
     from .approval import ApprovalPolicy, TaskAbortedError, default_approval_manager
     from .capabilities import (
         CAP_EXEC,
+        CAP_GIT_READ,
         CAP_NET,
         CAP_WRITE,
         TOOL_CAPABILITY,
@@ -152,6 +153,7 @@ except (ImportError, ValueError):
     from benchmarks import estimate_task_tier, resolve_tier_profile
     from capabilities import (
         CAP_EXEC,
+        CAP_GIT_READ,
         CAP_NET,
         CAP_WRITE,
         TOOL_CAPABILITY,
@@ -1247,6 +1249,7 @@ async def run_botex_task(
     provider: str = "",
     mode: str = "",
     allow_exec: Optional[bool] = None,
+    allow_git_read: Optional[bool] = None,
     output_path: str = "",
     allow_net: Optional[bool] = None,
     net_allowed_hosts: Optional[List[str]] = None,
@@ -1553,6 +1556,7 @@ async def run_botex_task(
                         provider=current_prov,
                         mode=mode,
                         allow_exec=allow_exec,
+                        allow_git_read=allow_git_read,
                         output_path=output_path,
                         allow_net=allow_net,
                         net_allowed_hosts=net_allowed_hosts,
@@ -1974,6 +1978,7 @@ async def _run_botex_task_once_impl(
     provider: str = "",
     mode: str = "",
     allow_exec: Optional[bool] = None,
+    allow_git_read: Optional[bool] = None,
     output_path: str = "",
     allow_net: Optional[bool] = None,
     net_allowed_hosts: Optional[List[str]] = None,
@@ -2125,6 +2130,7 @@ async def _run_botex_task_once_impl(
             allow_destructive=allow_destructive,
             allow_exec=allow_exec,
             allow_net=allow_net,
+            allow_git_read=allow_git_read,
         )
     except ValueError as e:
         return {
@@ -2141,11 +2147,12 @@ async def _run_botex_task_once_impl(
     exec_enabled = bool(cfg.get("exec", {}).get("enabled"))
     if not exec_enabled:
         caps.discard(CAP_EXEC)
+        caps.discard(CAP_GIT_READ)
     appr_mgr = confirm_fn if hasattr(confirm_fn, "preapprove_tool") else default_approval_manager
     if allow_destructive or mode in ("destructive", "full"):
         appr_mgr.preapprove_tool(task_id, "delete_file")
         appr_mgr.preapprove_tool(task_id, "move_file")
-    if (allow_exec or mode == "full") and exec_enabled:
+    if (CAP_EXEC in caps or CAP_GIT_READ in caps) and exec_enabled:
         appr_mgr.preapprove_tool(task_id, "run_command")
     net_cfg = cfg.get("net", {})
     net_enabled = bool(net_cfg.get("enabled"))
@@ -2576,6 +2583,22 @@ async def _run_botex_task_once_impl(
     net_request_limit = int(net_cfg.get("max_requests_per_task", 5))
     verify_attempts = 0
     verify_passed = not verify_command
+
+    def _exec_cfg_for_run() -> Dict[str, Any]:
+        cfg_exec = dict(load_config().get("exec", {}))
+        if CAP_GIT_READ in caps and CAP_EXEC not in caps:
+            cfg_exec["allowlist"] = ["git"]
+            # _deny_hit runs before _git_read_policy, so the broad verb-level
+            # denies would pre-empt the positive gate; only the four entries
+            # the gate re-admits are lifted — every other deny still applies.
+            cfg_exec["deny_args"] = [
+                d
+                for d in cfg_exec.get("deny_args", [])
+                if str(d).strip().lower() not in ("git fetch", "git show", "git remote", "git tag")
+            ]
+            cfg_exec["git_read"] = True
+        return cfg_exec
+
     active_executor: ToolExecutor = tool_executor or LocalToolExecutor(
         net_policy=effective_net_policy,
         net_allowed_hosts=net_hosts,
@@ -2583,7 +2606,7 @@ async def _run_botex_task_once_impl(
         net_timeout_s=int(net_cfg.get("timeout_s", 20)),
         net_max_bytes=int(net_cfg.get("max_bytes", 200000)),
         net_max_redirects=int(net_cfg.get("max_redirects", 3)),
-        exec_allowlist_fn=lambda: load_config().get("exec", {}),
+        exec_allowlist_fn=_exec_cfg_for_run,
         handlers={
             "get_file_outline": get_file_outline,
             "read_file_lines": read_file_lines,
