@@ -457,6 +457,7 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'memory.graph.clusterNames.general': 'Knowledge',
     'memory.graph.hideReceipts': 'Hide receipts',
     'memory.graph.hideOrphans': 'Hide orphans',
+    'memory.graph.hideDeprecated': 'Hide archived',
     'memory.graph.moreClusters': '+{count} more',
 
     // Wallet View
@@ -949,6 +950,7 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'memory.graph.clusterNames.general': 'Wiedza',
     'memory.graph.hideReceipts': 'Ukryj raporty',
     'memory.graph.hideOrphans': 'Ukryj sieroty',
+    'memory.graph.hideDeprecated': 'Ukryj archiwalne',
     'memory.graph.moreClusters': '+{count} więcej',
 
     // Wallet View
