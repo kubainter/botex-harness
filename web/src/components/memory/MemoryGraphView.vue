@@ -6,8 +6,8 @@
   >
     <!-- Top Bar: Health Stats & Navigation Controls -->
     <div class="absolute top-2.5 left-2.5 right-2.5 z-10 flex items-start justify-between gap-2 pointer-events-none max-w-full">
-      <!-- Left column: Health Badge (diagnostics popover) + Quick Node Search -->
-      <div class="flex flex-col items-start gap-1.5 min-w-0">
+      <!-- Left column: Health Badge + Compact Search + Filters Popover -->
+      <div class="flex flex-wrap items-center gap-1.5 min-w-0 max-w-[calc(100%-116px)]">
       <div ref="healthWrapRef" class="relative pointer-events-auto min-w-0">
         <button
           type="button"
@@ -95,7 +95,7 @@
         </div>
       </div>
       <!-- Quick Node Search: title/id match → dim non-matches, Enter or pick centers it -->
-      <div class="relative pointer-events-auto w-[190px] max-w-[52vw]">
+      <div class="relative pointer-events-auto w-[140px] sm:w-[190px] max-w-[44vw]">
         <svg class="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="11" cy="11" r="7" />
           <line x1="16.5" y1="16.5" x2="21" y2="21" />
@@ -138,38 +138,54 @@
           </button>
         </div>
       </div>
-      <!-- Quick Constellation Noise Toggles -->
-      <div class="flex items-center gap-1.5 pointer-events-auto flex-wrap">
+      <!-- Quick Constellation Noise Toggles Popover (keeps canvas clear on mobile/PWA) -->
+      <div class="relative pointer-events-auto">
         <button
           type="button"
           class="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border backdrop-blur-md shadow-xl transition flex items-center gap-1.5"
-          :class="hideReceipts ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/40' : 'bg-botex-900/90 text-slate-300 border-botex-700/80 hover:text-white'"
-          :aria-pressed="hideReceipts"
-          @click="hideReceipts = !hideReceipts"
+          :class="activeNoiseFiltersCount > 0 ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/40' : 'bg-botex-900/90 text-slate-300 border-botex-700/80 hover:text-white'"
+          :aria-expanded="showFilterPopover"
+          @click="showFilterPopover = !showFilterPopover; showHealthPopover = false"
         >
-          <span class="w-1.5 h-1.5 rounded-full" :class="hideReceipts ? 'bg-cyan-400' : 'bg-slate-500'" aria-hidden="true"></span>
-          <span>{{ t('memory.graph.hideReceipts') }}</span>
+          <span class="w-1.5 h-1.5 rounded-full" :class="activeNoiseFiltersCount > 0 ? 'bg-cyan-400' : 'bg-slate-500'" aria-hidden="true"></span>
+          <span>{{ t('memory.graph.filters') }}</span>
+          <span v-if="activeNoiseFiltersCount > 0" class="font-mono text-[10px] opacity-85">({{ activeNoiseFiltersCount }})</span>
         </button>
-        <button
-          type="button"
-          class="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border backdrop-blur-md shadow-xl transition flex items-center gap-1.5"
-          :class="hideOrphans ? 'bg-amber-500/20 text-amber-200 border-amber-500/40' : 'bg-botex-900/90 text-slate-300 border-botex-700/80 hover:text-white'"
-          :aria-pressed="hideOrphans"
-          @click="hideOrphans = !hideOrphans"
+        <div
+          v-if="showFilterPopover"
+          class="absolute top-full left-0 mt-1.5 z-30 min-w-[190px] p-1.5 rounded-xl border border-botex-700 bg-botex-900/95 backdrop-blur-md shadow-2xl space-y-1"
         >
-          <span class="w-1.5 h-1.5 rounded-full" :class="hideOrphans ? 'bg-amber-400' : 'bg-slate-500'" aria-hidden="true"></span>
-          <span>{{ t('memory.graph.hideOrphans') }}</span>
-        </button>
-        <button
-          type="button"
-          class="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border backdrop-blur-md shadow-xl transition flex items-center gap-1.5"
-          :class="hideDeprecated ? 'bg-rose-500/20 text-rose-200 border-rose-500/40' : 'bg-botex-900/90 text-slate-300 border-botex-700/80 hover:text-white'"
-          :aria-pressed="hideDeprecated"
-          @click="hideDeprecated = !hideDeprecated"
-        >
-          <span class="w-1.5 h-1.5 rounded-full" :class="hideDeprecated ? 'bg-rose-400' : 'bg-slate-500'" aria-hidden="true"></span>
-          <span>{{ t('memory.graph.hideDeprecated') }}</span>
-        </button>
+          <button
+            type="button"
+            class="w-full px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition flex items-center justify-between gap-2"
+            :class="hideReceipts ? 'bg-cyan-500/20 text-cyan-200' : 'text-slate-300 hover:text-white hover:bg-botex-800/70'"
+            :aria-pressed="hideReceipts"
+            @click="hideReceipts = !hideReceipts"
+          >
+            <span>{{ t('memory.graph.hideReceipts') }}</span>
+            <span class="w-2 h-2 rounded-full" :class="hideReceipts ? 'bg-cyan-400' : 'bg-slate-600'" aria-hidden="true"></span>
+          </button>
+          <button
+            type="button"
+            class="w-full px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition flex items-center justify-between gap-2"
+            :class="hideOrphans ? 'bg-amber-500/20 text-amber-200' : 'text-slate-300 hover:text-white hover:bg-botex-800/70'"
+            :aria-pressed="hideOrphans"
+            @click="hideOrphans = !hideOrphans"
+          >
+            <span>{{ t('memory.graph.hideOrphans') }}</span>
+            <span class="w-2 h-2 rounded-full" :class="hideOrphans ? 'bg-amber-400' : 'bg-slate-600'" aria-hidden="true"></span>
+          </button>
+          <button
+            type="button"
+            class="w-full px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition flex items-center justify-between gap-2"
+            :class="hideDeprecated ? 'bg-rose-500/20 text-rose-200' : 'text-slate-300 hover:text-white hover:bg-botex-800/70'"
+            :aria-pressed="hideDeprecated"
+            @click="hideDeprecated = !hideDeprecated"
+          >
+            <span>{{ t('memory.graph.hideDeprecated') }}</span>
+            <span class="w-2 h-2 rounded-full" :class="hideDeprecated ? 'bg-rose-400' : 'bg-slate-600'" aria-hidden="true"></span>
+          </button>
+        </div>
       </div>
       </div>
       <!-- Controls: Zoom & Fit & Fullscreen Toggle -->
@@ -288,11 +304,12 @@
     </div>
     <!-- Bottom: Obsidian-Style Cluster Galaxy Navigator Ribbon -->
     <div class="absolute bottom-2.5 left-2.5 right-2.5 z-10 flex items-center justify-between pointer-events-none gap-2">
-      <!-- Galaxy Selector Pills -->
-      <div class="relative flex items-center flex-wrap gap-1.5 p-1 bg-botex-900/90 backdrop-blur-md border border-botex-700/80 rounded-xl shadow-2xl pointer-events-auto max-w-[calc(100%-80px)]">
+      <!-- Galaxy Selector Pills (single slim row on all viewports) -->
+      <div class="relative flex items-center gap-1 p-1 bg-botex-900/90 backdrop-blur-md border border-botex-700/80 rounded-xl shadow-2xl pointer-events-auto max-w-full md:max-w-[calc(100%-80px)]">
+        <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
         <button
           type="button"
-          class="px-2.5 py-1 rounded-lg text-xs font-medium transition flex items-center space-x-1.5 shrink-0"
+          class="px-2 py-1 rounded-lg text-[11px] sm:text-xs font-medium transition flex items-center space-x-1 shrink-0 whitespace-nowrap"
           :class="activeClusterId === null ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-semibold shadow-sm' : 'text-slate-300 hover:text-white hover:bg-botex-800/80'"
           :aria-pressed="activeClusterId === null"
           @click="selectCluster(null); showMoreClusters = false"
@@ -304,7 +321,7 @@
           v-for="c in visibleClusters"
           :key="c.id"
           type="button"
-          class="px-2.5 py-1 rounded-lg text-xs font-medium transition flex items-center space-x-1.5 shrink-0"
+          class="px-2 py-1 rounded-lg text-[11px] sm:text-xs font-medium transition flex items-center space-x-1 shrink-0 whitespace-nowrap"
           :class="activeClusterId === c.id ? 'bg-botex-800 text-white border font-semibold shadow-sm' : 'text-slate-300 hover:text-white hover:bg-botex-800/60'"
           :style="activeClusterId === c.id ? { borderColor: `${c.color}80`, color: c.color } : {}"
           :aria-pressed="activeClusterId === c.id"
@@ -314,10 +331,11 @@
           <span>{{ clusterLabel(c) }}</span>
           <span class="text-[10px] opacity-75 font-mono">({{ c.count }})</span>
         </button>
+        </div>
         <div v-if="overflowClusters.length > 0" class="relative shrink-0">
           <button
             type="button"
-            class="px-2.5 py-1 rounded-lg text-xs font-medium transition flex items-center space-x-1 text-slate-300 hover:text-white hover:bg-botex-800/80 border border-botex-700/60"
+            class="px-2 py-1 rounded-lg text-[11px] sm:text-xs font-medium transition flex items-center space-x-1 text-slate-300 hover:text-white hover:bg-botex-800/80 border border-botex-700/60 whitespace-nowrap"
             :aria-expanded="showMoreClusters"
             @click="showMoreClusters = !showMoreClusters"
           >
@@ -480,6 +498,10 @@ const activeClusterId = ref<string | null>(null)
 const hideReceipts = ref(true)
 const hideOrphans = ref(true)
 const hideDeprecated = ref(true)
+const showFilterPopover = ref(false)
+const activeNoiseFiltersCount = computed(
+  () => Number(hideReceipts.value) + Number(hideOrphans.value) + Number(hideDeprecated.value),
+)
 const showMoreClusters = ref(false)
 const showHealthPopover = ref(false)
 const NO_DATASET = Symbol('no-dataset')
@@ -537,8 +559,8 @@ const clusterList = computed(() => {
     .filter((c) => c.count > 0)
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
 })
-const visibleClusters = computed(() => clusterList.value.slice(0, 7))
-const overflowClusters = computed(() => clusterList.value.slice(7))
+const visibleClusters = computed(() => clusterList.value.slice(0, 5))
+const overflowClusters = computed(() => clusterList.value.slice(5))
 // Nodes outside the selected cluster are rendered hidden by the viewport.
 const EMPTY_SET: ReadonlySet<string> = new Set()
 const hiddenIds = computed<ReadonlySet<string>>(() => {

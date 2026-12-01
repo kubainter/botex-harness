@@ -456,7 +456,7 @@ const backendHost = computed(() => {
 })
 
 const appVersion = computed(() => {
-  return authStore.healthData?.version ? `v${authStore.healthData.version}` : 'v2.2.0'
+  return authStore.healthData?.version ? `v${authStore.healthData.version}` : 'v2.2.1'
 })
 
 const isCheckingUpdate = ref(false)
