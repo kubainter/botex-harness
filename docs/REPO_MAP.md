@@ -106,7 +106,7 @@ targeted + integration tests.
 | `botex/memory/embeddings.py` | `EmbeddingEngine`, `is_fastembed_available`, `get_engine`, `embed_text`, `embed_texts` | `test_embeddings.py` |
 | `botex/memory/memory.py` | `get_swarm_memory_dir`, `get_recall_config`, `extract_wikilinks`, `extract_implicit_links`, `reciprocal_rank_fusion`, `get_global_memory_dir`, `+18 more` | `test_challenger_m7_empirical.py`, `test_curator_f7.py`, `test_e2e_contracts.py`, `test_idle_layers_l1.py`, +2 more |
 | `botex/memory/obsidian.py` | `generate_graph_config`, `generate_app_config`, `generate_core_plugins_config`, `init_obsidian_vault`, `export_graph_index_markdown` | `test_obsidian_edge_cases.py`, `test_obsidian_graph.py` |
-| `botex/memory/truth_proposals.py` | `create_proposal`, `has_proposal_for_cluster`, `list_proposals`, `get_proposal`, `decide_proposal`, `version_stats`, `+2 more` | `test_curator_f7.py`, `test_truth_proposals.py` |
+| `botex/memory/truth_proposals.py` | `create_proposal`, `has_proposal_for_cluster`, `list_proposals`, `decide_proposal`, `version_stats`, `evaluate_auto_gate`, `+1 more` | `test_curator_f7.py`, `test_truth_proposals.py` |
 | `botex/memory/worker_bridge.py` | `worker_read_memory`, `worker_recall_memory` | `test_edge_ws_gateway.py`, `test_worker_memory_tools.py` |
 
 ### `botex.ops`
