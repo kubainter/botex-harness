@@ -313,3 +313,101 @@ def test_patch_memory_section_remove(tmp_path):
     )
     assert again["ok"] is True
     assert again.get("removed") is False
+
+
+def test_unique_index_blocks_duplicate_pair(tmp_path):
+    ws = str(tmp_path)
+    _write_note(_local_vault(tmp_path), "mem_dup", "Body.")
+    tp.create_proposal(workspace_dir=ws, target_id="mem_dup", truth_text="A", cluster_hash="h1")
+    conn = mem._get_index_db(_local_vault(tmp_path))
+    try:
+        tp._ensure_truth_table(conn)
+        try:
+            conn.execute(
+                "INSERT INTO truth_proposals (id, target_id, truth_text, cluster_hash)"
+                " VALUES ('prop_x','mem_dup','t','h1')"
+            )
+            conn.commit()
+            raise AssertionError("UNIQUE constraint did not fire")
+        except Exception as exc:
+            assert "UNIQUE" in str(exc)
+    finally:
+        conn.close()
+
+
+def test_seed_legacy_and_augment_mask_secrets(tmp_path):
+    ws = str(tmp_path)
+    body = (
+        "## Compiled Truth\n<!-- curator:ct abcd1234 -->\n"
+        "config AKIAIOSFODNN7EXAMPLE ends here\n\n## Other\nrest\n"
+    )
+    _write_note(_local_vault(tmp_path), "mem_sec", body)
+    res = tp.seed_legacy(workspace_dir=ws)
+    assert res["seeded"] == 1
+    listing = tp.list_proposals(workspace_dir=ws, status="pending")
+    prop = listing["proposals"][0]
+    assert "AKIAIOSFODNN7EXAMPLE" not in prop["truth_text"]
+    assert "AKIAIOSFODNN7EXAMPLE" not in prop.get("current_section_text", "")
+
+
+def _decided(ws, target, n_accepts, n_rejects, seed):
+    for i in range(n_accepts + n_rejects):
+        r = tp.create_proposal(
+            workspace_dir=ws,
+            target_id=target,
+            truth_text=f"t{i}",
+            cluster_hash=f"{seed}{i:03d}",
+            prompt_version="ct-v1",
+        )
+        assert r["ok"] is True
+        tp.decide_proposal(
+            workspace_dir=ws,
+            proposal_id=r["id"],
+            decision="accept" if i < n_accepts else "reject",
+            origin="t",
+        )
+
+
+def test_gate_threshold_boundaries(tmp_path):
+    ws = str(tmp_path)
+    _write_note(_local_vault(tmp_path), "mem_g", "Body.")
+    _decided(ws, "mem_g", 8, 2, "a")
+    gate = tp.evaluate_auto_gate(
+        workspace_dir=ws,
+        prompt_version="ct-v1",
+        min_reviews=10,
+        accept_rate=0.8,
+        revoke_rate=0.5,
+    )
+    assert gate["mode"] == "auto"
+    _decided(ws, "mem_g", 0, 7, "b")
+    gate = tp.evaluate_auto_gate(
+        workspace_dir=ws,
+        prompt_version="ct-v1",
+        min_reviews=10,
+        accept_rate=0.8,
+        revoke_rate=0.5,
+    )
+    assert gate["mode"] == "review"
+    assert gate["reason"] == "revoked_low_acceptance"
+
+
+def test_remove_section_unclosed_fence_and_crlf(tmp_path):
+    ws = str(tmp_path)
+    vault = _local_vault(tmp_path)
+    body = (
+        "## Compiled Truth\r\n<!-- curator:ct abcd1234 -->\r\n"
+        "```python\r\nunclosed fence keeps going\r\n"
+        "## Fake Heading Inside Fence\r\n"
+    )
+    path = _write_note(vault, "mem_f", body)
+    res = mem.patch_memory_section(
+        workspace_dir=ws,
+        memory_id="mem_f",
+        section="Compiled Truth",
+        scope="all",
+        remove=True,
+    )
+    assert res.get("ok") is True
+    text = path.read_text(encoding="utf-8")
+    assert "Compiled Truth" not in text

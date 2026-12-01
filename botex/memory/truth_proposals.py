@@ -12,6 +12,7 @@ import difflib
 import json
 import logging
 import re
+import sqlite3
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -45,6 +46,11 @@ CREATE TABLE IF NOT EXISTS truth_proposals (
 _INDEX_SQL = [
     "CREATE INDEX IF NOT EXISTS idx_truth_proposals_status ON truth_proposals(status);",
     "CREATE INDEX IF NOT EXISTS idx_truth_proposals_target ON truth_proposals(target_id);",
+    # Dedupe invariant: one row per (target, cluster state) regardless of
+    # status — a rejected proposal must keep blocking re-synthesis until the
+    # cluster content actually changes.
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_truth_proposals_target_cluster "
+    "ON truth_proposals(target_id, cluster_hash);",
 ]
 
 
@@ -196,11 +202,15 @@ def _augment_row_review_context(out: Dict[str, Any], mem_dir: Any) -> None:
     current, _hash = _extract_ct_section(raw)
     if current is None:
         return
+    # Display-only fields leave the vault unmasked — secrets inside a live
+    # note section must not ship verbatim to the browser.
+    current = _mem.mask_secrets(current)
+    proposed = _mem.mask_secrets(str(out["truth_text"]))
     out["current_section_text"] = current
-    if current.strip() != str(out["truth_text"]).strip():
+    if current.strip() != proposed.strip():
         diff_lines = difflib.unified_diff(
             current.splitlines(),
-            str(out["truth_text"]).splitlines(),
+            proposed.splitlines(),
             fromfile="current",
             tofile="proposed",
             lineterm="",
@@ -224,9 +234,10 @@ def create_proposal(
 ) -> Dict[str, Any]:
     """Record a compiled-truth proposal in the target note's vault.
 
-    Dedupe invariant: at most one `pending` row per (target_id, cluster_hash)
-    pair inside one vault — repeat nightly compilations of an unchanged
-    cluster must not flood the review queue.
+    Dedupe invariant: at most one row per (target_id, cluster_hash) pair in
+    one vault regardless of status — repeat nightly compilations of an
+    unchanged cluster must not flood the review queue, and a rejected
+    proposal keeps blocking re-synthesis until the cluster changes.
     """
     if status not in _VALID_STATUSES:
         return {"ok": False, "error": f"Invalid proposal status: {status}"}
@@ -260,21 +271,42 @@ def create_proposal(
                     "status": existing["status"],
                 }
             proposal_id = "prop_" + uuid.uuid4().hex[:12]
-            _insert_proposal(
-                conn,
-                proposal_id,
-                clean_target,
-                clean_text,
-                list(sources or []),
-                cluster_hash,
-                cluster_size,
-                prompt_version,
-                model,
-                confidence,
-                legacy,
-                status,
-                applied,
-            )
+            try:
+                _insert_proposal(
+                    conn,
+                    proposal_id,
+                    clean_target,
+                    clean_text,
+                    list(sources or []),
+                    cluster_hash,
+                    cluster_size,
+                    prompt_version,
+                    model,
+                    confidence,
+                    legacy,
+                    status,
+                    applied,
+                )
+            except sqlite3.IntegrityError:
+                # Concurrent writer won the race for this (target, cluster) —
+                # the UNIQUE index enforced it; return the winner as deduped.
+                winner = conn.execute(
+                    """
+                    SELECT id, status FROM truth_proposals
+                    WHERE target_id = ? AND cluster_hash = ?
+                    LIMIT 1;
+                    """,
+                    (clean_target, cluster_hash),
+                ).fetchone()
+                if winner is None:
+                    raise
+                return {
+                    "ok": True,
+                    "id": winner["id"],
+                    "deduped": True,
+                    "scope": sc,
+                    "status": winner["status"],
+                }
             return {
                 "ok": True,
                 "id": proposal_id,
@@ -360,7 +392,7 @@ def list_proposals(
             finally:
                 conn.close()
         except Exception as exc:
-            logger.debug("truth_proposals list skipped vault %s: %s", mem_dir, type(exc).__name__)
+            logger.warning("truth_proposals list skipped vault %s: %s", mem_dir, type(exc).__name__)
     items.sort(key=lambda it: str(it.get("created_at") or ""), reverse=True)
     items = items[:cap]
     return {"ok": True, "proposals": items, "count": len(items)}
@@ -468,7 +500,9 @@ def decide_proposal(
             finally:
                 conn.close()
         except Exception as exc:
-            logger.debug("truth_proposals decide skipped vault %s: %s", mem_dir, type(exc).__name__)
+            logger.warning(
+                "truth_proposals decide skipped vault %s: %s", mem_dir, type(exc).__name__
+            )
     return {"ok": False, "error": f"Proposal '{clean_id}' not found"}
 
 
@@ -504,7 +538,9 @@ def version_stats(workspace_dir: str = ".", scope: str = "all") -> Dict[str, Any
             finally:
                 conn.close()
         except Exception as exc:
-            logger.debug("truth_proposals stats skipped vault %s: %s", mem_dir, type(exc).__name__)
+            logger.warning(
+                "truth_proposals stats skipped vault %s: %s", mem_dir, type(exc).__name__
+            )
 
     versions = []
     for ver, counts in sorted(per_version.items()):
