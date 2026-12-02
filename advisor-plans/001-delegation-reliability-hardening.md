@@ -563,3 +563,27 @@ WS5a + WS2/WS3-min landed on `advisor/ws5a-ws2-ws1` (stacked on
 Verification: 14 new tests (`test_rate_limiter_guards`,
 `test_candidate_skip`) + 200 regression tests green; ruff
 check/format + repo-map clean.
+
+WS1 handoff notes (not started — needs fresh context):
+
+- Entry point: `run_botex_task` candidate chain built by
+  `_resolve_chain` -> `resolve_task_model_candidates` (engine.py ~1521).
+  Explicit pinned `model` collapses to a static list via
+  `resolve_execution_candidates` (config.py ~1304, zero-I/O path).
+- Required shape: `engine.pinned_failover` gate; fallback limited to
+  same-provider sibling models; cost class from `catalog.py`
+  (`is_free` flag ~line 850 / `is_free_slug` ~665 /
+  `get_free_tier_failover_candidates` ~1088) — fail-closed when the
+  catalog cannot classify; provider-class failures only; `pinned_fallback`
+  row kind in `log_run` (watch `SWARM_SCHEMA_VERSION=5` consumers);
+  mandatory negative test "no failover after any write" (engine.py
+  ~1270 `has_mutations` invariant already blocks post-write fallback —
+  the test must prove the pinned path respects it too).
+- Do NOT blanket-denylist `nemotron*:free` — ledger shows DONE results
+  incl. reviewer recipes; runtime guards (WS2/WS3-min, now landed) own
+  the size/quota/content-filter dimension.
+- Nemotron `:free` 403 content-filter evidence: openrouter-free rejects
+  large tool-call payloads; guards now skip by (provider, family,
+  est_tokens) — WS1 sibling failover must not resurrect a candidate the
+  guard just skipped (preflight_skip runs per attempt, so skipped
+  siblings cost nothing but still occupy chain slots).
