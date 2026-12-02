@@ -77,9 +77,13 @@ __all__ = [
     "get_channel",
     "post_channel_message",
     "list_channel_messages",
+    "freeze_workspace",
+    "get_workspace_freeze",
+    "list_workspace_freezes",
+    "unfreeze_workspace",
 ]
 
-SWARM_SCHEMA_VERSION = 5
+SWARM_SCHEMA_VERSION = 6
 
 
 # server/skills stay lazy-imported: core must not hard-depend on upper layers
@@ -262,6 +266,18 @@ CREATE TABLE IF NOT EXISTS work_order_events (
 );
 """
 
+_SCHEMA_V6_SQL = """
+CREATE TABLE IF NOT EXISTS workspace_freezes (
+    freeze_id TEXT PRIMARY KEY,
+    workspace_key TEXT NOT NULL UNIQUE,
+    workspace_ref TEXT NOT NULL DEFAULT '',
+    task_id TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    unconfirmed_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+"""
+
 
 def migrate_swarm_store(conn: sqlite3.Connection) -> None:
     """Apply in-place schema migrations gated by ``PRAGMA user_version``; idempotent."""
@@ -303,6 +319,10 @@ def migrate_swarm_store(conn: sqlite3.Connection) -> None:
                 " ADD COLUMN limits_json TEXT NOT NULL DEFAULT '{}';"
             )
         conn.execute("PRAGMA user_version = 5;")
+        conn.commit()
+    if current < 6:
+        conn.executescript(_SCHEMA_V6_SQL)
+        conn.execute("PRAGMA user_version = 6;")
         conn.commit()
 
 
@@ -1897,3 +1917,125 @@ def list_channel_messages(
     if fetch_newest_first:
         rows.reverse()
     return rows
+
+
+# ============================================================================
+# Workspace freezes (unverified rollback => durable, cross-task mutation block)
+# ============================================================================
+
+_MAX_FREEZE_REASON_CHARS = 500
+_MAX_FREEZE_FILES = 200
+
+
+def _freeze_row_dict(row: sqlite3.Row) -> dict:
+    try:
+        raw_files = json.loads(str(row["unconfirmed_json"] or "[]"))
+    except (TypeError, ValueError):
+        raw_files = []
+    files = [str(p) for p in raw_files if p] if isinstance(raw_files, list) else []
+    return {
+        "freeze_id": str(row["freeze_id"]),
+        "workspace_key": str(row["workspace_key"]),
+        "workspace_ref": str(row["workspace_ref"] or ""),
+        "task_id": str(row["task_id"] or ""),
+        "reason": str(row["reason"] or ""),
+        "unconfirmed_files": files,
+        "created_at": str(row["created_at"] or ""),
+    }
+
+
+def freeze_workspace(
+    workspace_key: str,
+    task_id: str,
+    *,
+    reason: str = "",
+    workspace_ref: str = "",
+    unconfirmed: Optional[List[str]] = None,
+    db_path: Optional[Path] = None,
+) -> dict:
+    """Durably freeze ``workspace_key`` until an operator unfreezes it.
+
+    Idempotent per key: when the workspace is already frozen the existing
+    record is returned unchanged, so the first incident keeps the
+    ``freeze_id`` the operator was alerted with.
+    """
+    key = str(workspace_key or "").strip()
+    if not key:
+        raise ValueError("workspace_key is required")
+    existing = get_workspace_freeze(key, db_path=db_path)
+    if existing is not None:
+        return existing
+    files = [
+        coerce_text(mask_secrets(str(path)))
+        for path in (unconfirmed or [])
+        if str(path or "").strip()
+    ][:_MAX_FREEZE_FILES]
+    record = {
+        "freeze_id": uuid.uuid4().hex[:12],
+        "workspace_key": key,
+        "workspace_ref": coerce_text(mask_secrets(str(workspace_ref or ""))).strip(),
+        "task_id": coerce_text(mask_secrets(str(task_id or ""))).strip(),
+        "reason": coerce_text(mask_secrets(str(reason or ""))).strip()[:_MAX_FREEZE_REASON_CHARS],
+        "unconfirmed_files": files,
+        "created_at": _utc_now_iso(),
+    }
+    conn = get_swarm_store_conn(db_path)
+    with _SWARM_LOCK, conn:
+        conn.execute(
+            "INSERT INTO workspace_freezes"
+            " (freeze_id, workspace_key, workspace_ref, task_id, reason, unconfirmed_json, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(workspace_key) DO NOTHING;",
+            (
+                record["freeze_id"],
+                key,
+                record["workspace_ref"],
+                record["task_id"],
+                record["reason"],
+                json.dumps(files),
+                record["created_at"],
+            ),
+        )
+    return get_workspace_freeze(key, db_path=db_path) or record
+
+
+def get_workspace_freeze(workspace_key: str, db_path: Optional[Path] = None) -> Optional[dict]:
+    """Return the freeze record for exactly ``workspace_key``, or None."""
+    key = str(workspace_key or "").strip()
+    if not key:
+        return None
+    conn = get_swarm_store_conn(db_path)
+    row = conn.execute(
+        "SELECT freeze_id, workspace_key, workspace_ref, task_id, reason, unconfirmed_json,"
+        " created_at FROM workspace_freezes WHERE workspace_key = ?;",
+        (key,),
+    ).fetchone()
+    return _freeze_row_dict(row) if row is not None else None
+
+
+def list_workspace_freezes(db_path: Optional[Path] = None) -> list[dict]:
+    """List every active freeze, oldest first."""
+    conn = get_swarm_store_conn(db_path)
+    rows = conn.execute(
+        "SELECT freeze_id, workspace_key, workspace_ref, task_id, reason, unconfirmed_json,"
+        " created_at FROM workspace_freezes ORDER BY created_at, rowid;"
+    ).fetchall()
+    return [_freeze_row_dict(row) for row in rows]
+
+
+def unfreeze_workspace(freeze_id: str, db_path: Optional[Path] = None) -> Optional[dict]:
+    """Operator clearance: drop the freeze and return the removed record (None if absent)."""
+    clean_id = sanitize_identifier(str(freeze_id or ""))
+    if not clean_id:
+        return None
+    conn = get_swarm_store_conn(db_path)
+    with _SWARM_LOCK, conn:
+        row = conn.execute(
+            "SELECT freeze_id, workspace_key, workspace_ref, task_id, reason, unconfirmed_json,"
+            " created_at FROM workspace_freezes WHERE freeze_id = ?;",
+            (clean_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        conn.execute("DELETE FROM workspace_freezes WHERE freeze_id = ?;", (clean_id,))
+    return _freeze_row_dict(row)
