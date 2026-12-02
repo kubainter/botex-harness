@@ -1964,7 +1964,7 @@ def freeze_workspace(
         raise ValueError("workspace_key is required")
     existing = get_workspace_freeze(key, db_path=db_path)
     if existing is not None:
-        return existing
+        return {**existing, "created": False}
     files = [
         coerce_text(mask_secrets(str(path)))
         for path in (unconfirmed or [])
@@ -1981,7 +1981,7 @@ def freeze_workspace(
     }
     conn = get_swarm_store_conn(db_path)
     with _SWARM_LOCK, conn:
-        conn.execute(
+        cur = conn.execute(
             "INSERT INTO workspace_freezes"
             " (freeze_id, workspace_key, workspace_ref, task_id, reason, unconfirmed_json, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?)"
@@ -1996,7 +1996,9 @@ def freeze_workspace(
                 record["created_at"],
             ),
         )
-    return get_workspace_freeze(key, db_path=db_path) or record
+        created = bool(cur.rowcount and cur.rowcount > 0)
+    persisted = get_workspace_freeze(key, db_path=db_path) or record
+    return {**persisted, "created": created}
 
 
 def get_workspace_freeze(workspace_key: str, db_path: Optional[Path] = None) -> Optional[dict]:

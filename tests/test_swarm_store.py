@@ -1423,3 +1423,69 @@ def test_record_and_list_work_order_events_dedup(db_path):
     }
     assert swarm_store.list_work_order_events("bad/id", db_path=db_path) == []
     assert swarm_store.list_work_order_events("ord-ghost", db_path=db_path) == []
+
+
+def test_workspace_freezes_crud_idempotent_and_masked(tmp_path):
+    db_path = tmp_path / "swarm.db"
+    secret = "sk-abcdef1234567890xyz"
+
+    with pytest.raises(ValueError):
+        swarm_store.freeze_workspace("   ", "t-0", db_path=db_path)
+
+    rec1 = swarm_store.freeze_workspace(
+        "/tmp/ws-a",
+        "task-1",
+        reason=f"rollback failed token={secret}",
+        workspace_ref=f"/tmp/ws-a?k={secret}",
+        unconfirmed=[f"src/a.py?token={secret}", "src/b.py", "  "],
+        db_path=db_path,
+    )
+    assert rec1["created"] is True
+    assert rec1["workspace_key"] == "/tmp/ws-a"
+    assert rec1["task_id"] == "task-1"
+    assert secret not in rec1["reason"]
+    assert secret not in rec1["workspace_ref"]
+    assert len(rec1["unconfirmed_files"]) == 2
+    assert all(secret not in p for p in rec1["unconfirmed_files"])
+    assert rec1["unconfirmed_files"][1] == "src/b.py"
+
+    # Idempotent per workspace_key: second freeze keeps original freeze_id and marks created=False.
+    rec1_dup = swarm_store.freeze_workspace(
+        "/tmp/ws-a",
+        "task-2",
+        reason="second failure",
+        unconfirmed=["other.py"],
+        db_path=db_path,
+    )
+    assert rec1_dup["created"] is False
+    assert rec1_dup["freeze_id"] == rec1["freeze_id"]
+    assert rec1_dup["task_id"] == "task-1"
+    assert rec1_dup["unconfirmed_files"] == rec1["unconfirmed_files"]
+
+    fetched = swarm_store.get_workspace_freeze("/tmp/ws-a", db_path=db_path)
+    assert fetched is not None
+    assert fetched["freeze_id"] == rec1["freeze_id"]
+    assert swarm_store.get_workspace_freeze("", db_path=db_path) is None
+    assert swarm_store.get_workspace_freeze("/tmp/missing", db_path=db_path) is None
+
+    rec2 = swarm_store.freeze_workspace(
+        "edge:dev1/ws2",
+        "task-3",
+        reason="unverified_rollback",
+        unconfirmed=["c.py"],
+        db_path=db_path,
+    )
+    assert rec2["created"] is True
+
+    listed = swarm_store.list_workspace_freezes(db_path=db_path)
+    assert [r["workspace_key"] for r in listed] == ["/tmp/ws-a", "edge:dev1/ws2"]
+
+    removed = swarm_store.unfreeze_workspace(rec1["freeze_id"], db_path=db_path)
+    assert removed is not None
+    assert removed["freeze_id"] == rec1["freeze_id"]
+    assert swarm_store.get_workspace_freeze("/tmp/ws-a", db_path=db_path) is None
+    assert swarm_store.unfreeze_workspace(rec1["freeze_id"], db_path=db_path) is None
+    assert swarm_store.unfreeze_workspace("bad/id", db_path=db_path) is None
+    assert [r["workspace_key"] for r in swarm_store.list_workspace_freezes(db_path=db_path)] == [
+        "edge:dev1/ws2"
+    ]

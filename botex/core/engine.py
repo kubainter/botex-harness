@@ -830,52 +830,120 @@ def _extract_done_payload(text: str, path: str) -> Optional[str]:
     return None
 
 
-def _workspace_freeze_key(workspace_dir: str) -> str:
+def _workspace_freeze_key(workspace_dir: str, tool_executor: Optional[Any] = None) -> str:
+    if tool_executor is not None:
+        sess = getattr(tool_executor, "_session", None)
+        dev = str(
+            getattr(tool_executor, "device_id", "") or getattr(sess, "device_id", "") or ""
+        ).strip()
+        ws = str(
+            getattr(tool_executor, "workspace_id", "") or getattr(sess, "workspace_id", "") or ""
+        ).strip()
+        if dev and ws:
+            return f"edge:{dev}/{ws}"
+        if ws:
+            return f"edge:{ws}"
+        if dev:
+            return f"edge:{dev}"
+        raw = str(workspace_dir or "").strip()
+        if raw.startswith("edge://"):
+            body = raw[len("edge://") :].strip("/")
+            if body:
+                return f"edge:{body}"
+        if raw.startswith("edge:"):
+            return raw
+        return f"edge:{raw or 'unknown'}"
     return os.path.realpath(os.path.abspath(workspace_dir or os.getcwd()))
 
 
-def _active_workspace_freeze(workspace_dir: str) -> Optional[dict]:
+def _active_workspace_freeze(
+    workspace_dir: str, tool_executor: Optional[Any] = None
+) -> Optional[dict]:
     try:
         from botex.core import swarm_store
 
-        return swarm_store.get_workspace_freeze(_workspace_freeze_key(workspace_dir))
+        return swarm_store.get_workspace_freeze(
+            _workspace_freeze_key(workspace_dir, tool_executor=tool_executor)
+        )
     except Exception:
         return None
 
 
-def _freeze_workspace_after_unverified_rollback(task_id: str, workspace_dir: str) -> None:
+def _workspace_frozen_result(freeze_rec: dict) -> Dict[str, Any]:
+    freeze_id = str(freeze_rec.get("freeze_id") or "unknown")
+    reason = str(freeze_rec.get("reason") or "unverified rollback")
+    unconfirmed_files = list(freeze_rec.get("unconfirmed_files") or [])
+    msg = (
+        f"Workspace is frozen ({freeze_id}): {reason}. "
+        "Operator must unfreeze before dispatching new tasks."
+    )
+    return {
+        "ok": False,
+        "status": "WORKSPACE_FROZEN",
+        "failure_kind": "workspace_frozen",
+        "error_code": "workspace_frozen",
+        "freeze_id": freeze_id,
+        "unconfirmed_files": unconfirmed_files,
+        "message": msg,
+        "error": msg,
+    }
+
+
+def _freeze_workspace_after_unverified_rollback(
+    task_id: str,
+    workspace_dir: str,
+    *,
+    unconfirmed: Optional[List[str]] = None,
+    tool_executor: Optional[Any] = None,
+) -> Optional[dict]:
     """Durably freeze the workspace and alert the operator once per key."""
-    if not workspace_dir:
-        return
+    if not workspace_dir and tool_executor is None:
+        return None
     try:
         from botex.core import swarm_store
 
-        key = _workspace_freeze_key(workspace_dir)
+        key = _workspace_freeze_key(workspace_dir, tool_executor=tool_executor)
+        already_frozen = False
+        try:
+            already_frozen = swarm_store.get_workspace_freeze(key) is not None
+        except Exception:
+            already_frozen = False
         rec = swarm_store.freeze_workspace(
             key,
             task_id,
             reason="unverified_rollback",
-            workspace_ref=workspace_dir,
+            workspace_ref=key if tool_executor is not None else workspace_dir,
+            unconfirmed=list(unconfirmed or []),
         )
     except Exception:
-        return
+        return None
     if not rec:
-        return
-    try:
-        from botex.ops.curator.telegram import send_telegram_notification
+        return None
+    is_newly_created = rec.get("created") if "created" in rec else (not already_frozen)
+    if is_newly_created:
+        try:
+            from botex.ops.curator.telegram import send_telegram_notification
 
-        send_telegram_notification(
-            "BoteX froze workspace `{}` after task `{}` ended with an "
-            "unverified rollback - partial mutation possible. Inspect, then "
-            "unfreeze: `botex unfreeze-workspace {}`".format(
-                key, task_id, rec.get("freeze_id") or key
+            send_telegram_notification(
+                "BoteX froze workspace `{}` after task `{}` ended with an "
+                "unverified rollback - partial mutation possible. Inspect, then "
+                "unfreeze: `botex unfreeze-workspace {}`".format(
+                    key, task_id, rec.get("freeze_id") or key
+                )
             )
-        )
-    except Exception:
-        pass
+        except Exception:
+            pass
+    return rec
 
 
-def _rollback_attempt(task_id: str, files_touched, workspace_dir: str = "") -> Optional[bool]:
+def _rollback_attempt(
+    task_id: str,
+    files_touched,
+    workspace_dir: str = "",
+    *,
+    tool_executor: Optional[Any] = None,
+    unconfirmed_out: Optional[List[str]] = None,
+) -> Optional[bool]:
     """Roll back this attempt's mutations and verify the result.
 
     Returns True when the workspace is verifiably clean, False when
@@ -890,9 +958,23 @@ def _rollback_attempt(task_id: str, files_touched, workspace_dir: str = "") -> O
         snapshot_manager.rollback_task(task_id)
     except Exception:
         pass
-    clean = not snapshot_manager.verify_rollback(task_id, expect_entries=expect)
+    raw_unconfirmed = snapshot_manager.verify_rollback(task_id, expect_entries=expect)
+    if isinstance(raw_unconfirmed, (list, tuple, set)):
+        unconfirmed = [str(p) for p in raw_unconfirmed if str(p or "").strip()]
+    elif raw_unconfirmed:
+        unconfirmed = ["<unverified rollback>"]
+    else:
+        unconfirmed = []
+    if unconfirmed_out is not None:
+        unconfirmed_out.extend(unconfirmed)
+    clean = not bool(raw_unconfirmed)
     if not clean:
-        _freeze_workspace_after_unverified_rollback(task_id, workspace_dir)
+        _freeze_workspace_after_unverified_rollback(
+            task_id,
+            workspace_dir,
+            unconfirmed=unconfirmed,
+            tool_executor=tool_executor,
+        )
     return clean
 
 
@@ -1336,19 +1418,15 @@ async def run_botex_task(
             "duration_s": 0.0,
             "cost_usd": 0.0,
         }
+    raw_workspace_dir = workspace_dir
     workspace_dir = resolve_workspace(workspace_dir)
-    freeze_rec = _active_workspace_freeze(workspace_dir)
+    freeze_rec = _active_workspace_freeze(
+        raw_workspace_dir if tool_executor is not None else workspace_dir,
+        tool_executor=tool_executor,
+    )
     if freeze_rec is not None:
         return {
-            "ok": False,
-            "status": "WORKSPACE_FROZEN",
-            "error": (
-                "Workspace is frozen ({}): {}. Operator must unfreeze "
-                "before dispatching new tasks.".format(
-                    freeze_rec.get("freeze_id") or "unknown",
-                    freeze_rec.get("reason") or "unverified rollback",
-                )
-            ),
+            **_workspace_frozen_result(freeze_rec),
             "files_touched": [],
             "exec_ran": False,
             "steps": 0,
@@ -1715,6 +1793,33 @@ async def run_botex_task(
                     save_inflight_checkpoint(in_flight_state, workspace_dir)
                 handoff_context = in_flight_state.format_handoff_context()
 
+                # Hard stop on unverified rollback from _rollback_attempt:
+                # workspace is now frozen — never retry or failover.
+                rollback_unverified_stop = last_result.get("rollback_verified") is False
+                if rollback_unverified_stop:
+                    unconfirmed_files = list(
+                        last_result.get("unconfirmed_files")
+                        or last_result.get("rollback_unconfirmed")
+                        or []
+                    )
+                    attempt_record["rollback_verified"] = False
+                    attempt_record["status"] = "INCOMPLETE"
+                    attempt_record["failure_kind"] = "rollback_unverified"
+                    last_result["ok"] = False
+                    last_result["status"] = "INCOMPLETE"
+                    last_result["failure_kind"] = "rollback_unverified"
+                    last_result["unconfirmed_files"] = unconfirmed_files
+                    attempts.append(attempt_record)
+                    _emit(
+                        progress_cb,
+                        EventKind.ATTEMPT_END,
+                        model=candidate,
+                        status="INCOMPLETE",
+                        failure_kind="rollback_unverified",
+                        cost_usd=float(last_result.get("cost_usd") or 0.0),
+                    )
+                    break
+
                 # Fallback policy: a mutated workspace is handed to the next
                 # candidate only after a confirmed full rollback — coverage is
                 # the snapshot mutation registry (authoritative) plus the
@@ -1739,7 +1844,31 @@ async def run_botex_task(
                         files_dirty = False
                         attempt_record["rolled_back"] = True
                     else:
-                        last_result["rollback_unconfirmed"] = unconfirmed
+                        unconfirmed_list = [str(p) for p in unconfirmed if str(p or "").strip()]
+                        _freeze_workspace_after_unverified_rollback(
+                            attempt_task_id,
+                            raw_workspace_dir if tool_executor is not None else workspace_dir,
+                            unconfirmed=unconfirmed_list,
+                            tool_executor=tool_executor,
+                        )
+                        attempt_record["status"] = "INCOMPLETE"
+                        attempt_record["failure_kind"] = "rollback_unverified"
+                        last_result["ok"] = False
+                        last_result["status"] = "INCOMPLETE"
+                        last_result["failure_kind"] = "rollback_unverified"
+                        last_result["rollback_verified"] = False
+                        last_result["rollback_unconfirmed"] = unconfirmed_list
+                        last_result["unconfirmed_files"] = unconfirmed_list
+                        attempts.append(attempt_record)
+                        _emit(
+                            progress_cb,
+                            EventKind.ATTEMPT_END,
+                            model=candidate,
+                            status="INCOMPLETE",
+                            failure_kind="rollback_unverified",
+                            cost_usd=float(last_result.get("cost_usd") or 0.0),
+                        )
+                        break
                 attempts.append(attempt_record)
                 _emit(
                     progress_cb,
@@ -3111,7 +3240,14 @@ async def _run_botex_task_once_impl(
                     provider_name=provider_name,
                 )
         except APITimeoutError:
-            rollback_verified = _rollback_attempt(task_id, files_touched, workspace_dir)
+            unconfirmed_files: List[str] = []
+            rollback_verified = _rollback_attempt(
+                task_id,
+                files_touched,
+                workspace_dir,
+                tool_executor=tool_executor,
+                unconfirmed_out=unconfirmed_files,
+            )
             rollback_count += 1
             ct_out["rollback_count"] = rollback_count
             ct_out["rollback_reason"] = "rollback: provider request timeout"
@@ -3151,10 +3287,18 @@ async def _run_botex_task_once_impl(
                 "steps": turn,
                 "cost_usd": log_entry["cost_usd"],
                 "rollback_verified": rollback_verified,
+                **({"unconfirmed_files": unconfirmed_files} if rollback_verified is False else {}),
             }
         except Exception as e:
             # Rollback on fatal API failure if changes were made
-            rollback_verified = _rollback_attempt(task_id, files_touched, workspace_dir)
+            unconfirmed_files = []
+            rollback_verified = _rollback_attempt(
+                task_id,
+                files_touched,
+                workspace_dir,
+                tool_executor=tool_executor,
+                unconfirmed_out=unconfirmed_files,
+            )
             rollback_count += 1
             ct_out["rollback_count"] = rollback_count
             failure_kind = classify_api_error(e)
@@ -3192,6 +3336,7 @@ async def _run_botex_task_once_impl(
                 "files_touched": list(files_touched),
                 "steps": turn,
                 "rollback_verified": rollback_verified,
+                **({"unconfirmed_files": unconfirmed_files} if rollback_verified is False else {}),
             }
 
         usage = nresp.usage
@@ -3252,7 +3397,14 @@ async def _run_botex_task_once_impl(
             # check_budget_limit only accounts for past completed runs
             _, past_spend = check_budget_limit(budget_limit_usd)
             if (past_spend + current_run_cost) >= budget_limit_usd:
-                rollback_verified = _rollback_attempt(task_id, files_touched, workspace_dir)
+                unconfirmed_files = []
+                rollback_verified = _rollback_attempt(
+                    task_id,
+                    files_touched,
+                    workspace_dir,
+                    tool_executor=tool_executor,
+                    unconfirmed_out=unconfirmed_files,
+                )
                 rollback_count += 1
                 ct_out["rollback_count"] = rollback_count
                 ct_out["rollback_reason"] = "rollback: daily budget limit exceeded"
@@ -3292,13 +3444,25 @@ async def _run_botex_task_once_impl(
                     "duration_s": round(duration, 2),
                     "cost_usd": log_entry["cost_usd"],
                     "rollback_verified": rollback_verified,
+                    **(
+                        {"unconfirmed_files": unconfirmed_files}
+                        if rollback_verified is False
+                        else {}
+                    ),
                 }
 
         if nresp.finish_reason == "provider_error":
             # A malformed/provider-level error response is a provider
             # failure, not an idle model turn — classify immediately
             # instead of burning retry turns on an empty message.
-            rollback_verified = _rollback_attempt(task_id, files_touched, workspace_dir)
+            unconfirmed_files = []
+            rollback_verified = _rollback_attempt(
+                task_id,
+                files_touched,
+                workspace_dir,
+                tool_executor=tool_executor,
+                unconfirmed_out=unconfirmed_files,
+            )
             rollback_count += 1
             ct_out["rollback_count"] = rollback_count
             ct_out["rollback_reason"] = "rollback: provider malformed/error response"
@@ -3347,6 +3511,7 @@ async def _run_botex_task_once_impl(
                 "duration_s": round(duration, 2),
                 "cost_usd": log_entry["cost_usd"],
                 "rollback_verified": rollback_verified,
+                **({"unconfirmed_files": unconfirmed_files} if rollback_verified is False else {}),
                 "provider_response_shape": nresp.response_shape,
             }
 
@@ -3669,7 +3834,14 @@ async def _run_botex_task_once_impl(
                     else:
                         verify_failures += 1
                         ct_out["verify_failures"] = verify_failures
-                        rollback_verified = _rollback_attempt(task_id, files_touched, workspace_dir)
+                        unconfirmed_files = []
+                        rollback_verified = _rollback_attempt(
+                            task_id,
+                            files_touched,
+                            workspace_dir,
+                            tool_executor=tool_executor,
+                            unconfirmed_out=unconfirmed_files,
+                        )
                         rollback_count += 1
                         ct_out["rollback_count"] = rollback_count
                         ct_out["rollback_reason"] = "rollback: verification failed after 3 attempts"
@@ -3709,6 +3881,11 @@ async def _run_botex_task_once_impl(
                             "message": summary_text,
                             "files_touched": ([] if rolled_ok else sorted(files_touched)),
                             "rollback_verified": rollback_verified,
+                            **(
+                                {"unconfirmed_files": unconfirmed_files}
+                                if rollback_verified is False
+                                else {}
+                            ),
                             "exec_ran": exec_ran,
                             "steps": turn,
                             "duration_s": round(duration, 2),
@@ -4162,7 +4339,14 @@ async def _run_botex_task_once_impl(
 
                 if agency_error:
                     if "aborted" in agency_error.lower():
-                        rollback_verified = _rollback_attempt(task_id, files_touched, workspace_dir)
+                        unconfirmed_files = []
+                        rollback_verified = _rollback_attempt(
+                            task_id,
+                            files_touched,
+                            workspace_dir,
+                            tool_executor=tool_executor,
+                            unconfirmed_out=unconfirmed_files,
+                        )
                         rollback_count += 1
                         ct_out["rollback_count"] = rollback_count
                         ct_out["rollback_reason"] = "rollback: task aborted by operator"
@@ -4201,6 +4385,11 @@ async def _run_botex_task_once_impl(
                             "message": summary_text,
                             "files_touched": ([] if rolled_ok else sorted(files_touched)),
                             "rollback_verified": rollback_verified,
+                            **(
+                                {"unconfirmed_files": unconfirmed_files}
+                                if rollback_verified is False
+                                else {}
+                            ),
                             "exec_ran": exec_ran,
                             "steps": turn,
                             "duration_s": round(duration, 2),
@@ -4636,7 +4825,14 @@ async def _run_botex_task_once_impl(
                 failed_mutations=failed_mutations_streak,
                 turn=turn,
             )
-            rollback_verified = _rollback_attempt(task_id, files_touched, workspace_dir)
+            unconfirmed_files = []
+            rollback_verified = _rollback_attempt(
+                task_id,
+                files_touched,
+                workspace_dir,
+                tool_executor=tool_executor,
+                unconfirmed_out=unconfirmed_files,
+            )
             rollback_count += 1
             ct_out["rollback_count"] = rollback_count
             rolled_ok = rollback_verified is not False
@@ -4688,6 +4884,7 @@ async def _run_botex_task_once_impl(
                 ),
                 "files_touched": ([] if rolled_ok else sorted(files_touched)),
                 "rollback_verified": rollback_verified,
+                **({"unconfirmed_files": unconfirmed_files} if rollback_verified is False else {}),
                 "exec_ran": exec_ran,
                 "steps": turn,
             }

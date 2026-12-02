@@ -137,7 +137,7 @@ from botex.core.tool_executor import (
     register_edge_executor_resolver,
     register_edge_workspace_registry,
 )
-from botex.engine import run_botex_task
+from botex.engine import _active_workspace_freeze, _workspace_frozen_result, run_botex_task
 from botex.events import EventKind, emitter_or_none, get_emitter
 from botex.memory import (
     _get_index_db,
@@ -2663,9 +2663,8 @@ async def create_task(
     if req.files and len(req.files) > 200:
         req.files = req.files[:200]
 
-    if _resolve_active_edge_executor(req.workspace_dir) is None and is_edge_workspace_reference(
-        req.workspace_dir
-    ):
+    edge_exec = _resolve_active_edge_executor(req.workspace_dir)
+    if edge_exec is None and is_edge_workspace_reference(req.workspace_dir):
         edge_miss = _emit_edge_resolution_miss(uuid.uuid4().hex[:12], req.workspace_dir)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2678,14 +2677,21 @@ async def create_task(
         )
     # A live edge session is a valid mapping; only a non-edge request can be unmappable.
     unmappable_reason = (
-        None
-        if _resolve_active_edge_executor(req.workspace_dir) is not None
-        else workspace_unmappable_reason(req.workspace_dir)
+        None if edge_exec is not None else workspace_unmappable_reason(req.workspace_dir)
     )
     if unmappable_reason is not None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=workspace_unmappable_result(req.workspace_dir, unmappable_reason),
+        )
+    freeze_target_ws = (
+        req.workspace_dir if edge_exec is not None else resolve_workspace(req.workspace_dir)
+    )
+    freeze_rec = _active_workspace_freeze(freeze_target_ws, tool_executor=edge_exec)
+    if freeze_rec is not None:
+        raise HTTPException(
+            status_code=status.HTTP_423_LOCKED,
+            detail=_workspace_frozen_result(freeze_rec),
         )
 
     task_id = uuid.uuid4().hex[:12]
