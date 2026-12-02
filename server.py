@@ -2241,6 +2241,7 @@ def _print_usage():
   {c("botex edge [--server WSS] [-w DIR]")}    {d("Outbound WSS edge runner for BoteX Cloud")}
   {c("botex bots sync [--url URL]")}        {d("Sync tethered-bot briefs into the local fast-cache")}
   {c("botex night-pulse [--once]")}         {d("Sync host leases, fence stale epochs, and run verify gate")}
+  {c("botex unfreeze-workspace [id|--list]")} {d("List or release durable workspace freezes")}
   {c("botex setup")}                         {d("Print Cloud MCP + Edge .env setup guide")}
   {c("botex skills <list|export>")}         {d("List or export the bundled BoteX caller skill")}
 
@@ -4379,6 +4380,55 @@ def _cli_night_pulse(argv: list[str]) -> None:
     sys.exit(1)
 
 
+def _cli_unfreeze_workspace(argv: list[str]) -> None:
+    """CLI handler for ``botex unfreeze-workspace [freeze_id|--list]``."""
+    import argparse
+
+    from botex.core import swarm_store
+
+    parser = argparse.ArgumentParser(
+        prog="botex unfreeze-workspace",
+        description="List or release durable workspace freezes (WS4).",
+    )
+    parser.add_argument(
+        "freeze_id",
+        nargs="?",
+        default="",
+        help="freeze_id to release (see --list)",
+    )
+    parser.add_argument(
+        "--list",
+        action="store_true",
+        help="List active workspace freezes and exit",
+    )
+    args = parser.parse_args(argv)
+    if args.list or not args.freeze_id:
+        freezes = swarm_store.list_workspace_freezes()
+        if not freezes:
+            print(ok("No active workspace freezes."))
+            sys.exit(0)
+        for rec in freezes:
+            print(
+                "{}  {}  task={}  reason={}  created={}".format(
+                    rec.get("freeze_id"),
+                    rec.get("workspace_key"),
+                    rec.get("task_id"),
+                    rec.get("reason"),
+                    rec.get("created_at"),
+                )
+            )
+        sys.exit(0)
+    rec = swarm_store.unfreeze_workspace(args.freeze_id)
+    if rec is None:
+        print(
+            err(f"No active freeze with id '{args.freeze_id}' (try --list)."),
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    print(ok(f"Unfroze workspace '{rec.get('workspace_key')}' (freeze {args.freeze_id})."))
+    sys.exit(0)
+
+
 def _cli_maintenance(argv: list[str]) -> None:
     """Run L2 maintenance jobs manually — local parity for the VPS
     ``botex-maintenance.timer`` (Windows dev has no systemd)."""
@@ -4749,6 +4799,8 @@ def main():
         _cli_bots(sys.argv[2:])
     elif len(sys.argv) > 1 and sys.argv[1] == "night-pulse":
         _cli_night_pulse(sys.argv[2:])
+    elif len(sys.argv) > 1 and sys.argv[1] == "unfreeze-workspace":
+        _cli_unfreeze_workspace(sys.argv[2:])
     elif len(sys.argv) > 1 and sys.argv[1] == "setup":
         _cli_setup()
     elif len(sys.argv) > 1 and sys.argv[1] == "skills":

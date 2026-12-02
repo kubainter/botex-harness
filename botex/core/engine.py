@@ -830,13 +830,59 @@ def _extract_done_payload(text: str, path: str) -> Optional[str]:
     return None
 
 
-def _rollback_attempt(task_id: str, files_touched) -> Optional[bool]:
+def _workspace_freeze_key(workspace_dir: str) -> str:
+    return os.path.realpath(os.path.abspath(workspace_dir or os.getcwd()))
+
+
+def _active_workspace_freeze(workspace_dir: str) -> Optional[dict]:
+    try:
+        from botex.core import swarm_store
+
+        return swarm_store.get_workspace_freeze(_workspace_freeze_key(workspace_dir))
+    except Exception:
+        return None
+
+
+def _freeze_workspace_after_unverified_rollback(task_id: str, workspace_dir: str) -> None:
+    """Durably freeze the workspace and alert the operator once per key."""
+    if not workspace_dir:
+        return
+    try:
+        from botex.core import swarm_store
+
+        key = _workspace_freeze_key(workspace_dir)
+        rec = swarm_store.freeze_workspace(
+            key,
+            task_id,
+            reason="unverified_rollback",
+            workspace_ref=workspace_dir,
+        )
+    except Exception:
+        return
+    if not rec:
+        return
+    try:
+        from botex.ops.curator.telegram import send_telegram_notification
+
+        send_telegram_notification(
+            "BoteX froze workspace `{}` after task `{}` ended with an "
+            "unverified rollback - partial mutation possible. Inspect, then "
+            "unfreeze: `botex unfreeze-workspace {}`".format(
+                key, task_id, rec.get("freeze_id") or key
+            )
+        )
+    except Exception:
+        pass
+
+
+def _rollback_attempt(task_id: str, files_touched, workspace_dir: str = "") -> Optional[bool]:
     """Roll back this attempt's mutations and verify the result.
 
     Returns True when the workspace is verifiably clean, False when
     unconfirmed paths remain, and None when the registry recorded no
     mutations at all. Coverage is the snapshot registry — the authoritative
-    mutation source — not just the caller-visible files_touched set."""
+    mutation source — not just the caller-visible files_touched set. An
+    unverified result durably freezes the workspace (WS4)."""
     expect = bool(files_touched) or bool(snapshot_manager.mutated_paths(task_id))
     if not expect:
         return None
@@ -844,7 +890,10 @@ def _rollback_attempt(task_id: str, files_touched) -> Optional[bool]:
         snapshot_manager.rollback_task(task_id)
     except Exception:
         pass
-    return not snapshot_manager.verify_rollback(task_id, expect_entries=expect)
+    clean = not snapshot_manager.verify_rollback(task_id, expect_entries=expect)
+    if not clean:
+        _freeze_workspace_after_unverified_rollback(task_id, workspace_dir)
+    return clean
 
 
 async def _execute_dynamic_plugin(
@@ -1288,6 +1337,25 @@ async def run_botex_task(
             "cost_usd": 0.0,
         }
     workspace_dir = resolve_workspace(workspace_dir)
+    freeze_rec = _active_workspace_freeze(workspace_dir)
+    if freeze_rec is not None:
+        return {
+            "ok": False,
+            "status": "WORKSPACE_FROZEN",
+            "error": (
+                "Workspace is frozen ({}): {}. Operator must unfreeze "
+                "before dispatching new tasks.".format(
+                    freeze_rec.get("freeze_id") or "unknown",
+                    freeze_rec.get("reason") or "unverified rollback",
+                )
+            ),
+            "files_touched": [],
+            "exec_ran": False,
+            "steps": 0,
+            "attempts": [],
+            "duration_s": 0.0,
+            "cost_usd": 0.0,
+        }
     resolved_profile = profile
     routed_tier = ""
     if not model and not resolved_profile:
@@ -3043,7 +3111,7 @@ async def _run_botex_task_once_impl(
                     provider_name=provider_name,
                 )
         except APITimeoutError:
-            rollback_verified = _rollback_attempt(task_id, files_touched)
+            rollback_verified = _rollback_attempt(task_id, files_touched, workspace_dir)
             rollback_count += 1
             ct_out["rollback_count"] = rollback_count
             ct_out["rollback_reason"] = "rollback: provider request timeout"
@@ -3086,7 +3154,7 @@ async def _run_botex_task_once_impl(
             }
         except Exception as e:
             # Rollback on fatal API failure if changes were made
-            rollback_verified = _rollback_attempt(task_id, files_touched)
+            rollback_verified = _rollback_attempt(task_id, files_touched, workspace_dir)
             rollback_count += 1
             ct_out["rollback_count"] = rollback_count
             failure_kind = classify_api_error(e)
@@ -3184,7 +3252,7 @@ async def _run_botex_task_once_impl(
             # check_budget_limit only accounts for past completed runs
             _, past_spend = check_budget_limit(budget_limit_usd)
             if (past_spend + current_run_cost) >= budget_limit_usd:
-                rollback_verified = _rollback_attempt(task_id, files_touched)
+                rollback_verified = _rollback_attempt(task_id, files_touched, workspace_dir)
                 rollback_count += 1
                 ct_out["rollback_count"] = rollback_count
                 ct_out["rollback_reason"] = "rollback: daily budget limit exceeded"
@@ -3230,7 +3298,7 @@ async def _run_botex_task_once_impl(
             # A malformed/provider-level error response is a provider
             # failure, not an idle model turn — classify immediately
             # instead of burning retry turns on an empty message.
-            rollback_verified = _rollback_attempt(task_id, files_touched)
+            rollback_verified = _rollback_attempt(task_id, files_touched, workspace_dir)
             rollback_count += 1
             ct_out["rollback_count"] = rollback_count
             ct_out["rollback_reason"] = "rollback: provider malformed/error response"
@@ -3601,7 +3669,7 @@ async def _run_botex_task_once_impl(
                     else:
                         verify_failures += 1
                         ct_out["verify_failures"] = verify_failures
-                        rollback_verified = _rollback_attempt(task_id, files_touched)
+                        rollback_verified = _rollback_attempt(task_id, files_touched, workspace_dir)
                         rollback_count += 1
                         ct_out["rollback_count"] = rollback_count
                         ct_out["rollback_reason"] = "rollback: verification failed after 3 attempts"
@@ -4094,7 +4162,7 @@ async def _run_botex_task_once_impl(
 
                 if agency_error:
                     if "aborted" in agency_error.lower():
-                        rollback_verified = _rollback_attempt(task_id, files_touched)
+                        rollback_verified = _rollback_attempt(task_id, files_touched, workspace_dir)
                         rollback_count += 1
                         ct_out["rollback_count"] = rollback_count
                         ct_out["rollback_reason"] = "rollback: task aborted by operator"
@@ -4568,7 +4636,7 @@ async def _run_botex_task_once_impl(
                 failed_mutations=failed_mutations_streak,
                 turn=turn,
             )
-            rollback_verified = _rollback_attempt(task_id, files_touched)
+            rollback_verified = _rollback_attempt(task_id, files_touched, workspace_dir)
             rollback_count += 1
             ct_out["rollback_count"] = rollback_count
             rolled_ok = rollback_verified is not False
