@@ -383,6 +383,49 @@ def test_server_mcp_tools_enforce_peer_source_and_wrap_untrusted(penal_db, monke
     assert "sk-live-secret12345678" not in wrapped
 
 
+def test_botex_get_rap_sheet_empty_or_star_queries_all_workspaces(penal_db, monkeypatch):
+    import asyncio
+
+    import server
+
+    monkeypatch.setattr(server, "get_mcp_client_origin", lambda *_: "reviewer-a")
+    r1 = asyncio.run(
+        server.botex_report_violation(
+            offender="devin",
+            violation_code="SEC_01",
+            severity="REJECT",
+            evidence_snippet="oob ssh",
+            workspace_dir="edge://host-a/ws-one",
+        )
+    )
+    r2 = asyncio.run(
+        server.botex_report_violation(
+            offender="botex:model-x",
+            violation_code="LOOP_01",
+            severity="WARN",
+            evidence_snippet="stagnant_turns=3",
+            workspace_dir="edge://host-b/ws-two",
+        )
+    )
+    assert r1["ok"] is True and r2["ok"] is True
+
+    # Empty workspace_dir and '*' both return incidents across all workspaces.
+    all_empty = asyncio.run(server.botex_get_rap_sheet(workspace_dir=""))
+    assert all_empty["ok"] is True
+    assert all_empty["workspace_id"] == ""
+    assert all_empty["total_incidents"] == 2
+
+    all_star = asyncio.run(server.botex_get_rap_sheet(workspace_dir="*"))
+    assert all_star["ok"] is True
+    assert all_star["workspace_id"] == ""
+    assert all_star["total_incidents"] == 2
+
+    # Scoped query still isolates the requested workspace.
+    scoped = asyncio.run(server.botex_get_rap_sheet(workspace_dir="edge://host-a/ws-one"))
+    assert scoped["total_incidents"] == 1
+    assert scoped["incidents"][0]["actor_agent"] == "devin"
+
+
 def test_engine_executor_workspace_key_and_prompt_placement(penal_db, tmp_path, monkeypatch):
     import asyncio
     from types import SimpleNamespace

@@ -2064,9 +2064,11 @@ async def clean_snapshots(max_age_days: float = 7.0, max_total_mb: float = 50.0)
     )
 
 
-def _resolve_blackbox_workspace(workspace_dir: str = "") -> str:
-    """Preserve logical edge:// URIs verbatim; resolve local workspaces normally."""
+def _resolve_blackbox_workspace(workspace_dir: str = "", *, allow_all: bool = False) -> str:
+    """Preserve logical edge:// URIs verbatim; allow empty/'*' wildcard for rap-sheet queries."""
     raw = str(workspace_dir or "").strip()
+    if allow_all and (not raw or raw == "*"):
+        return ""
     if raw.startswith("edge://"):
         return raw
     return resolve_workspace(workspace_dir)
@@ -2115,13 +2117,16 @@ async def botex_get_rap_sheet(
     actor_agent: Annotated[
         str, Field(description="Offender filter (empty = all in workspace).")
     ] = "",
-    workspace_dir: Annotated[str, Field(description="Workspace path or 'edge://<dev>/<ws>'.")] = "",
+    workspace_dir: Annotated[
+        str,
+        Field(description="Workspace path, 'edge://<dev>/<ws>', or empty/'*' for all workspaces."),
+    ] = "",
     limit: Annotated[int, Field(description="Max incidents (1..200).")] = 20,
     window_days: Annotated[int, Field(description="Lookback days (1..365).")] = 30,
 ) -> dict[str, Any]:
     """Query the isolated BlackBox penal ledger for an agent/workspace incident history before review or delegation."""
     try:
-        ws_key = _resolve_blackbox_workspace(workspace_dir)
+        ws_key = _resolve_blackbox_workspace(workspace_dir, allow_all=True)
         sheet = await asyncio.to_thread(
             _get_rap_sheet,
             actor_agent=actor_agent,
