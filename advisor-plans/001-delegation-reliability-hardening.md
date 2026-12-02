@@ -468,7 +468,7 @@ Branch `advisor/ws6-ws4` pushed to origin; PR opened via web (no `gh` CLI
 on host). Commits:
 
 - `826b12d` **WS6 DONE** — `workspace_unmappable_reason()` /
-  `workspace_unmappable_result()` in `botex/core/config.py`; fail-fast
+  `workspace_unmappable_result()` in `botex/server/config.py`; fail-fast
   gates in `engine.py`, `server.py`, `server_cloud.py` before any provider
   call. Empty workspace stays legal; covers `X:\`, `X:/`, UNC; `edge://`
   offline surfaces as distinct `edge_offline`. Tests in
@@ -512,6 +512,26 @@ Verification: `pytest tests/test_workspace_freeze_gate.py
 tests/test_swarm_store.py` 63 passed; rollback-adjacent suites
 (test_botex, test_challenger_m4_3, test_spiral_guard) 75 passed total;
 `ruff check` + `ruff format --check` clean on touched files.
+
+WS4 hardening round 2 (uncommitted work recovered from killed
+zcode/agy runs, verified and landed by Devin):
+
+- `bae8177` **WS4 part 3 DONE** — unverified rollback is now a hard
+  stop: `INCOMPLETE` / `failure_kind=rollback_unverified`, no
+  failover on a tainted workspace; freeze keys are edge-aware
+  (`edge:<dev>/<ws>` via `tool_executor`); `freeze_workspace`
+  reports `created` so Telegram alerts fire once per key;
+  `unconfirmed_files` propagate from `verify_rollback` (returns
+  `List[str]`) into `result_data`; REST `POST /api/tasks` rejects
+  frozen workspaces with 423 `WORKSPACE_FROZEN`.
+- `8aefc1a` drive-by — `botex_get_rap_sheet` accepts `""`/`"*"`
+  workspace for all-workspaces queries.
+
+Verification round 2: 255 tests passed across
+`test_workspace_freeze_gate`, `test_swarm_store`,
+`test_blackbox_penal`, `test_botex`, `test_challenger_m4_3`,
+`test_spiral_guard`, `test_server_cloud`; `ruff check`,
+`ruff format --check`, `gen_repo_map.py --check` all clean.
 
 Remaining per plan: Etap 3 micro-PR WS5a (<50 lines, independent);
 Etap 4 PR3 WS2+WS3-min; Etap 5 PR4 WS1 (hot path, last). Deferred:
