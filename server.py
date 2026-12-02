@@ -57,6 +57,8 @@ from botex.config import (
     resolve_workspace,
     resolve_workspace_source,
     set_local_config,
+    workspace_unmappable_reason,
+    workspace_unmappable_result,
 )
 from botex.context_guard import read_scratchpad as _read_scratchpad
 from botex.engine import run_botex_task
@@ -592,6 +594,28 @@ def _resolve_edge_or_miss(workspace_dir: str, task_id: str = ""):
     return None, message
 
 
+def _workspace_unmappable_or_none(workspace_dir: str, edge_exec: Any) -> Optional[dict[str, Any]]:
+    """Structured ``workspace_unmappable`` rejection for an explicit path this
+    host cannot map; ``None`` when admissible. A live edge executor is a valid
+    mapping, so this runs only after the Edge gate let a non-edge request through
+    (an offline edge workspace keeps its distinct ``edge_offline`` error)."""
+    if edge_exec is not None:
+        return None
+    reason = workspace_unmappable_reason(workspace_dir)
+    if reason is None:
+        return None
+    return {
+        **workspace_unmappable_result(workspace_dir, reason),
+        "files_touched": [],
+        "exec_ran": False,
+        "steps": 0,
+        "attempts": [],
+        "duration_s": 0.0,
+        "cost_usd": 0.0,
+        "execution_host": {"type": "unexecuted", "reason": "workspace_unmappable"},
+    }
+
+
 # ---------------------------------------------------------------------------
 # Tethered Bots visibility — Cloud Soul store + edge fast-cache fallbacks
 # ---------------------------------------------------------------------------
@@ -854,9 +878,13 @@ async def start_task(
             "task_id": task_id,
             "status": "EDGE_SESSION_UNAVAILABLE",
             "failure_kind": "workspace_or_security",
+            "error_code": "edge_offline",
             "message": edge_miss,
             "origin": effective_origin,
         }
+    unmappable = _workspace_unmappable_or_none(workspace_dir, edge_exec)
+    if unmappable:
+        return {**unmappable, "task_id": task_id, "origin": effective_origin}
     kwargs = {
         "task": task,
         "files": files,
@@ -1151,6 +1179,7 @@ async def run_subagent(
             "task_id": edge_reject_id,
             "status": "EDGE_SESSION_UNAVAILABLE",
             "failure_kind": "workspace_or_security",
+            "error_code": "edge_offline",
             "message": edge_miss,
             "execution_host": {
                 "type": "unexecuted",
@@ -1160,6 +1189,13 @@ async def run_subagent(
         return CallToolResult(
             content=[TextContent(type="text", text=_format_result_text(err_res))],
             structured_content=err_res,
+        )
+    unmappable = _workspace_unmappable_or_none(workspace_dir, edge_exec)
+    if unmappable:
+        unmappable["task_id"] = edge_reject_id
+        return CallToolResult(
+            content=[TextContent(type="text", text=_format_result_text(unmappable))],
+            structured_content=unmappable,
         )
     # Edge workspaces are logical IDs — local checkpoints/offloads still need
     # a real dir, so fall back to the default workspace as local scratch.
@@ -2028,9 +2064,11 @@ async def clean_snapshots(max_age_days: float = 7.0, max_total_mb: float = 50.0)
     )
 
 
-def _resolve_blackbox_workspace(workspace_dir: str = "") -> str:
-    """Preserve logical edge:// URIs verbatim; resolve local workspaces normally."""
+def _resolve_blackbox_workspace(workspace_dir: str = "", *, allow_all: bool = False) -> str:
+    """Preserve logical edge:// URIs verbatim; allow empty/'*' wildcard for rap-sheet queries."""
     raw = str(workspace_dir or "").strip()
+    if allow_all and (not raw or raw == "*"):
+        return ""
     if raw.startswith("edge://"):
         return raw
     return resolve_workspace(workspace_dir)
@@ -2079,13 +2117,16 @@ async def botex_get_rap_sheet(
     actor_agent: Annotated[
         str, Field(description="Offender filter (empty = all in workspace).")
     ] = "",
-    workspace_dir: Annotated[str, Field(description="Workspace path or 'edge://<dev>/<ws>'.")] = "",
+    workspace_dir: Annotated[
+        str,
+        Field(description="Workspace path, 'edge://<dev>/<ws>', or empty/'*' for all workspaces."),
+    ] = "",
     limit: Annotated[int, Field(description="Max incidents (1..200).")] = 20,
     window_days: Annotated[int, Field(description="Lookback days (1..365).")] = 30,
 ) -> dict[str, Any]:
     """Query the isolated BlackBox penal ledger for an agent/workspace incident history before review or delegation."""
     try:
-        ws_key = _resolve_blackbox_workspace(workspace_dir)
+        ws_key = _resolve_blackbox_workspace(workspace_dir, allow_all=True)
         sheet = await asyncio.to_thread(
             _get_rap_sheet,
             actor_agent=actor_agent,
@@ -2205,6 +2246,7 @@ def _print_usage():
   {c("botex edge [--server WSS] [-w DIR]")}    {d("Outbound WSS edge runner for BoteX Cloud")}
   {c("botex bots sync [--url URL]")}        {d("Sync tethered-bot briefs into the local fast-cache")}
   {c("botex night-pulse [--once]")}         {d("Sync host leases, fence stale epochs, and run verify gate")}
+  {c("botex unfreeze-workspace [id|--list]")} {d("List or release durable workspace freezes")}
   {c("botex setup")}                         {d("Print Cloud MCP + Edge .env setup guide")}
   {c("botex skills <list|export>")}         {d("List or export the bundled BoteX caller skill")}
 
@@ -4343,6 +4385,55 @@ def _cli_night_pulse(argv: list[str]) -> None:
     sys.exit(1)
 
 
+def _cli_unfreeze_workspace(argv: list[str]) -> None:
+    """CLI handler for ``botex unfreeze-workspace [freeze_id|--list]``."""
+    import argparse
+
+    from botex.core import swarm_store
+
+    parser = argparse.ArgumentParser(
+        prog="botex unfreeze-workspace",
+        description="List or release durable workspace freezes (WS4).",
+    )
+    parser.add_argument(
+        "freeze_id",
+        nargs="?",
+        default="",
+        help="freeze_id to release (see --list)",
+    )
+    parser.add_argument(
+        "--list",
+        action="store_true",
+        help="List active workspace freezes and exit",
+    )
+    args = parser.parse_args(argv)
+    if args.list or not args.freeze_id:
+        freezes = swarm_store.list_workspace_freezes()
+        if not freezes:
+            print(ok("No active workspace freezes."))
+            sys.exit(0)
+        for rec in freezes:
+            print(
+                "{}  {}  task={}  reason={}  created={}".format(
+                    rec.get("freeze_id"),
+                    rec.get("workspace_key"),
+                    rec.get("task_id"),
+                    rec.get("reason"),
+                    rec.get("created_at"),
+                )
+            )
+        sys.exit(0)
+    rec = swarm_store.unfreeze_workspace(args.freeze_id)
+    if rec is None:
+        print(
+            err(f"No active freeze with id '{args.freeze_id}' (try --list)."),
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    print(ok(f"Unfroze workspace '{rec.get('workspace_key')}' (freeze {args.freeze_id})."))
+    sys.exit(0)
+
+
 def _cli_maintenance(argv: list[str]) -> None:
     """Run L2 maintenance jobs manually — local parity for the VPS
     ``botex-maintenance.timer`` (Windows dev has no systemd)."""
@@ -4713,6 +4804,8 @@ def main():
         _cli_bots(sys.argv[2:])
     elif len(sys.argv) > 1 and sys.argv[1] == "night-pulse":
         _cli_night_pulse(sys.argv[2:])
+    elif len(sys.argv) > 1 and sys.argv[1] == "unfreeze-workspace":
+        _cli_unfreeze_workspace(sys.argv[2:])
     elif len(sys.argv) > 1 and sys.argv[1] == "setup":
         _cli_setup()
     elif len(sys.argv) > 1 and sys.argv[1] == "skills":

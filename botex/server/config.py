@@ -30,11 +30,14 @@ MCP_CLIENT_ORIGIN: contextvars.ContextVar[str] = contextvars.ContextVar(
 )
 
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_WINDOWS_UNC_RE = re.compile(r"^[\\/]{2}[^\\/:?\s]+[\\/]")
 
 
 def is_cross_host_windows_path(value: str) -> bool:
-    """Return True when running on POSIX and ``value`` is a Windows drive path (e.g. ``C:\\...``)."""
-    return os.name != "nt" and bool(_WINDOWS_DRIVE_RE.match(str(value or "").strip()))
+    """Return True when running on POSIX and ``value`` is a Windows path: drive
+    (``C:\\x``, ``D:/x``) or UNC (``\\\\host\\share``, ``//host/share``)."""
+    text = str(value or "").strip()
+    return os.name != "nt" and bool(_WINDOWS_DRIVE_RE.match(text) or _WINDOWS_UNC_RE.match(text))
 
 
 def get_mcp_client_origin(default: str = "botex") -> str:
@@ -1529,6 +1532,64 @@ def _enforce_workspace_containment(real_path: str) -> None:
     # Path detail is for SERVER LOGS ONLY — HTTP/MCP boundaries must return
     # a generic message (absolute-path disclosure to remote callers).
     raise WorkspaceOutOfBounds(f"workspace_dir {real_path!r} is outside cloud.allowed_workspaces")
+
+
+_WORKSPACE_UNMAPPABLE_LABELS = {
+    "foreign_os_path": "path belongs to another OS",
+    "not_found": "no such directory on this host",
+    "not_a_directory": "path is not a directory",
+}
+
+
+def workspace_unmappable_reason(value: str) -> Optional[str]:
+    """Why an explicitly requested ``workspace_dir`` cannot be mapped on this host.
+
+    Returns a key of ``_WORKSPACE_UNMAPPABLE_LABELS``, or ``None`` when the
+    request is admissible. Empty input (default workspace) is always admissible.
+    Edge references (``edge://``, opaque or registered workspace ids) are never
+    reported here: their liveness is the Edge gate's decision (``edge_offline``),
+    not a mapping failure. Callers that already hold a live edge executor skip
+    this check entirely.
+    """
+    raw = str(value or "").strip()
+    if not raw or raw.startswith(("edge://", "edge:")):
+        return None
+    if is_cross_host_windows_path(raw):
+        return "foreign_os_path"
+    try:
+        absolute = os.path.abspath(raw)
+        is_admissible = os.path.isdir(absolute)
+    except (OSError, ValueError):
+        absolute, is_admissible = "", False
+    if is_admissible:
+        return None
+    try:
+        from botex.core.tool_executor import is_edge_workspace_reference
+
+        if is_edge_workspace_reference(raw):
+            return None
+    except (ImportError, ValueError):
+        pass
+    if os.name == "nt" and raw.startswith("/"):
+        return "foreign_os_path"
+    return "not_a_directory" if os.path.exists(absolute) else "not_found"
+
+
+def workspace_unmappable_result(value: str, reason: str) -> Dict[str, Any]:
+    """Structured pre-flight rejection shared by every task submission surface."""
+    label = _WORKSPACE_UNMAPPABLE_LABELS.get(reason, "unmappable")
+    return {
+        "ok": False,
+        "status": "WORKSPACE_UNMAPPABLE",
+        "failure_kind": "workspace_unmappable",
+        "error_code": "workspace_unmappable",
+        "reason": reason,
+        "message": (
+            f"workspace_dir {str(value or '').strip()!r} cannot be mapped on this host ({label}). "
+            "Omit workspace_dir to use the default workspace, pass an existing local "
+            "directory, or target a workstation via edge://<device_id>/<workspace_id>."
+        ),
+    }
 
 
 def resolve_workspace(value: str = "") -> str:
