@@ -101,7 +101,7 @@ class TestPWAInternalSurface:
 
     def test_version_parity_synchronized(self):
         """Assert synchronized version parity == '2.2.1' across all version files."""
-        expected = "2.2.4"
+        expected = "2.2.5"
         versions: dict[str, str] = {}
 
         # pyproject.toml
