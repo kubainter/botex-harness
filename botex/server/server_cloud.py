@@ -1580,6 +1580,39 @@ def _build_mcp_http_app() -> Any:
     )
 
 
+def _no_buffer_headers(message: dict[str, Any]) -> dict[str, Any]:
+    """Return the ``http.response.start`` message with ``x-accel-buffering: no``."""
+    hdrs = list(message.get("headers") or [])
+    if not any(k.lower() == b"x-accel-buffering" for k, _ in hdrs):
+        hdrs.append((b"x-accel-buffering", b"no"))
+    return {**message, "headers": hdrs}
+
+
+def _suppress_duplicate_starts(send: Send) -> Send:
+    """Guard ``send`` against the shutdown double-start: ServerErrorMiddleware
+    re-emits ``http.response.start`` (+ its error body) on an already-started
+    response, which crashes uvicorn's ASGI state machine. The duplicate start
+    and its trailing error body are swallowed; the live stream is unaffected."""
+    started = False
+    swallow_body = False
+
+    async def _wrapped(message: dict[str, Any]) -> None:
+        nonlocal started, swallow_body
+        mtype = message.get("type")
+        if mtype == "http.response.start":
+            if started:
+                swallow_body = True
+                logger.info("swallowed duplicate http.response.start during shutdown")
+                return
+            started = True
+        elif swallow_body and mtype == "http.response.body":
+            swallow_body = False
+            return
+        await send(message)
+
+    return _wrapped
+
+
 class _MCPHttpHolder:
     """ASGI indirection so the StreamableHTTP app can be rebuilt per lifespan."""
 
@@ -1601,12 +1634,11 @@ class _MCPHttpHolder:
                     k.lower() == b"content-type" and b"text/event-stream" in v.lower()
                     for k, v in hdrs
                 )
-                if is_sse_resp and not any(k.lower() == b"x-accel-buffering" for k, _ in hdrs):
-                    hdrs.append((b"x-accel-buffering", b"no"))
-                    message = {**message, "headers": hdrs}
+                if is_sse_resp:
+                    message = _no_buffer_headers(message)
             await send(message)
 
-        await self.app(scope, receive, _send_with_no_buffer)
+        await self.app(scope, receive, _suppress_duplicate_starts(_send_with_no_buffer))
 
 
 _mcp_http_holder = _MCPHttpHolder()
@@ -2031,10 +2063,7 @@ class _MCPSseErrorGuard:
                 return
             msg_type = message.get("type")
             if msg_type == "http.response.start":
-                hdrs = list(message.get("headers") or [])
-                if not any(k.lower() == b"x-accel-buffering" for k, _ in hdrs):
-                    hdrs.append((b"x-accel-buffering", b"no"))
-                message = {**message, "headers": hdrs}
+                message = _no_buffer_headers(message)
                 if not bound_sse and _mcp_transport is not None:
                     new_sids = {
                         sid.hex
@@ -2051,7 +2080,11 @@ class _MCPSseErrorGuard:
             await send(message)
 
         try:
-            await self.app(scope, receive, _send_with_no_buffer if is_sse else send)
+            await self.app(
+                scope,
+                receive,
+                _suppress_duplicate_starts(_send_with_no_buffer if is_sse else send),
+            )
         except ValueError as exc:
             logger.warning("MCP SSE transport rejected request: %s", exc)
 
