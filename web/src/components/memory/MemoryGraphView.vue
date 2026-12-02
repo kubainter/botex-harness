@@ -251,6 +251,20 @@
     </div>
     <!-- WebGL Viewport (sigma.js) -->
     <div ref="containerRef" class="w-full h-full relative cursor-grab active:cursor-grabbing touch-none overflow-hidden">
+      <!-- Static Obsidian-style cosmic nebula + subtle dot-grid backdrop (0 FPS cost) -->
+      <div
+        class="pointer-events-none absolute inset-0"
+        aria-hidden="true"
+        style="
+          background-color: #050811;
+          background-image:
+            radial-gradient(ellipse 68% 54% at 52% 46%, rgba(56, 189, 248, 0.08) 0%, rgba(13, 19, 36, 0.45) 45%, transparent 75%),
+            radial-gradient(ellipse 50% 42% at 24% 68%, rgba(129, 140, 248, 0.07) 0%, transparent 70%),
+            radial-gradient(ellipse 46% 38% at 78% 26%, rgba(168, 85, 247, 0.06) 0%, transparent 70%),
+            radial-gradient(rgba(148, 163, 184, 0.055) 1px, transparent 1px);
+          background-size: 100% 100%, 100% 100%, 100% 100%, 36px 36px;
+        "
+      ></div>
       <SigmaViewport
         ref="viewportRef"
         :nodes="baseVisibleNodes"

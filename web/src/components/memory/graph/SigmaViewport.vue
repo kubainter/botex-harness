@@ -108,7 +108,7 @@ function edgeWeight(source: string, target: string): number {
   if (!graph) return 1
   const sc = graph.getNodeAttribute(source, 'clusterId')
   const tc = graph.getNodeAttribute(target, 'clusterId')
-  return sc && tc && sc === tc ? 3.5 : 0.18
+  return sc && tc && sc === tc ? 2.2 : 0.1
 }
 function stopLayout() {
   if (layoutStopTimer) {
@@ -339,11 +339,11 @@ function runLayout(durationMs: number, onlyNewNodes: boolean) {
       ...inferSettings(graph),
       linLogMode: true,
       barnesHutOptimize: true,
-      scalingRatio: 38,
+      scalingRatio: 60,
       adjustSizes: true,
-      gravity: 0.03,
+      gravity: 0.018,
       strongGravityMode: false,
-      edgeWeightInfluence: 1,
+      edgeWeightInfluence: 0.8,
       slowDown: 1.5,
     },
   })
@@ -580,7 +580,7 @@ function initRenderer() {
         paths: [pathLine(), pathLoop()],
         extremities: [extremityArrow({ lengthRatio: 5, widthRatio: 4 })],
         variables: {},
-        layers: [layerPlain()],
+        layers: [layerPlain({ color: { node: 'source' } })],
         defaultHead: 'arrow',
         defaultTail: 'none',
         label: {},
@@ -608,7 +608,11 @@ function initRenderer() {
             backdropColor: 'rgba(15, 23, 42, 0.82)',
             backdropArea: 'label',
             backdropPadding: 5,
-            backdropCornerRadius: 5,
+            backdropBorderColor: 'rgba(148, 163, 184, 0.28)',
+            backdropBorderWidth: 1,
+            backdropCornerRadius: 6,
+            backdropShadowColor: 'rgba(2, 6, 23, 0.72)',
+            backdropShadowBlur: 8,
             labelDepth: 'topNodes',
           },
         },
@@ -620,6 +624,11 @@ function initRenderer() {
             backdropColor: 'rgba(15, 23, 42, 0.88)',
             backdropArea: 'node',
             backdropPadding: 6,
+            backdropBorderColor: 'rgba(56, 189, 248, 0.45)',
+            backdropBorderWidth: 1,
+            backdropCornerRadius: 6,
+            backdropShadowColor: 'rgba(2, 6, 23, 0.8)',
+            backdropShadowBlur: 10,
             depth: 'topNodes',
             labelDepth: 'topNodes',
           },
@@ -632,6 +641,11 @@ function initRenderer() {
             backdropColor: 'rgba(15, 23, 42, 0.88)',
             backdropArea: 'node',
             backdropPadding: 5,
+            backdropBorderColor: 'rgba(56, 189, 248, 0.45)',
+            backdropBorderWidth: 1,
+            backdropCornerRadius: 6,
+            backdropShadowColor: 'rgba(2, 6, 23, 0.8)',
+            backdropShadowBlur: 10,
             depth: 'topNodes',
             labelDepth: 'topNodes',
           },
@@ -657,11 +671,11 @@ function initRenderer() {
         {
           size: { attribute: 'size', defaultValue: 0.8 },
           color: { attribute: 'color', defaultValue: '#38bdf8' },
-          opacity: { attribute: 'opacity', defaultValue: 0.16 },
+          opacity: { attribute: 'opacity', defaultValue: 0.14 },
         },
         {
           whenState: 'isHighlighted',
-          then: { depth: 'topEdges', opacity: 0.9 },
+          then: { depth: 'topEdges', opacity: 0.85 },
         },
         {
           whenState: 'isDimmed',
@@ -680,7 +694,7 @@ function initRenderer() {
       enableEdgeEvents: false,
       renderEdgeLabels: false,
       labelRenderedSizeThreshold: 8,
-      labelDensity: 0.07,
+      labelDensity: 0.05,
       // For a 12 px-radius planet, ratio 4 still leaves a 12 px visual diameter;
       // padding makes the effective hit circle >=24 CSS px at fit-all zoom.
       // Zooming farther in than 0.12 adds no useful precision, while graphs
