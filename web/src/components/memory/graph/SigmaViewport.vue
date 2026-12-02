@@ -8,7 +8,7 @@ import Sigma from 'sigma'
 import type { Attributes } from 'graphology-types'
 import FA2Layout from 'graphology-layout-forceatlas2/worker'
 import { inferSettings } from 'graphology-layout-forceatlas2'
-import { extremityArrow, layerFill, layerPlain, pathLine, pathLoop, sdfCircle } from 'sigma/rendering'
+import { extremityArrow, layerDashed, layerFill, layerPlain, pathLine, pathLoop, sdfCircle, sdfDiamond } from 'sigma/rendering'
 import type { GraphEdge, GraphNode } from '../../../api/types'
 /**
  * Deterministic placement hint handed down by the parent so this component
@@ -53,11 +53,13 @@ type NodeAttrs = {
   label: string
   kind: string
   clusterId: string
+  compiledTruth: boolean
+  degree: number
   fixed?: boolean
 }
-type EdgeAttrs = { kind: string; weight: number }
+type EdgeAttrs = { kind: string; weight: number; baseColor: string; truthColor: string; truthDashSize: number }
 type CustomNodeState = { isFocused: boolean; isDimmed: boolean; isSearchMatch: boolean; isHubLabel: boolean }
-type CustomEdgeState = { isDimmed: boolean }
+type CustomEdgeState = { isDimmed: boolean; isTruthEdge: boolean }
 type Renderer = Sigma<NodeAttrs, EdgeAttrs, Attributes, CustomNodeState, CustomEdgeState>
 const LAYOUT_RUN_MS = 3200
 const LAYOUT_ADD_MS = 1400
@@ -82,8 +84,18 @@ const appliedHubNodes = new Set<string>()
 const appliedHiddenEdges = new Set<string>()
 const appliedDimmedEdges = new Set<string>()
 const appliedLitEdges = new Set<string>()
+const appliedTruthEdges = new Set<string>()
 let appliedFocusedId: string | null = null
 let hoveredId: string | null = null
+let truthDashLayer: ReturnType<typeof layerDashed> | null = null
+let truthEdgeAnimationFrame: number | null = null
+let truthEdgeLastAnimationAt = 0
+let truthDashOffset = 0
+const TRUTH_DASH_SIZE_PX = 7
+const TRUTH_DASH_GAP_PX = 6
+const TRUTH_DASH_CYCLE_PX = TRUTH_DASH_SIZE_PX + TRUTH_DASH_GAP_PX
+const TRUTH_DASH_FRAME_MS = 50
+const TRUTH_DASH_SPEED_PX_PER_MS = 0.012
 function truncateLabel(raw: string, maxChars = 26): string {
   const chars = Array.from(raw.trim())
   if (chars.length <= maxChars) return chars.join('')
@@ -93,22 +105,50 @@ function nodeAttrs(n: GraphNode): NodeAttrs {
   const cached = positionCache.get(n.id)
   const place = props.placeNode(n)
   const deg = n.in_degree + n.out_degree
-  const radius = Math.min(10, Math.max(3.5, 3.5 + Math.log1p(deg) * 2.1))
+  const baseRadius = Math.min(10, Math.max(3.5, 3.5 + Math.log1p(deg) * 2.1))
+  const compiledTruth = Boolean(n.compiled_truth)
   return {
     x: cached ? cached.x : place.x,
     y: cached ? cached.y : place.y,
-    size: radius,
+    size: compiledTruth ? Math.max(8, baseRadius + 2) : baseRadius,
     color: place.color,
     label: n.title || n.id,
     kind: n.kind,
     clusterId: place.clusterId || '',
+    compiledTruth,
+    degree: deg,
   }
+}
+function nodeLabel(attrs: NodeAttrs, full: boolean): string {
+  const title = full ? attrs.label : truncateLabel(attrs.label)
+  if (!attrs.compiledTruth) return title
+  return `★ ${title}${attrs.degree > 0 ? ` (${attrs.degree})` : ''}`
 }
 function edgeWeight(source: string, target: string): number {
   if (!graph) return 1
   const sc = graph.getNodeAttribute(source, 'clusterId')
   const tc = graph.getNodeAttribute(target, 'clusterId')
-  return sc && tc && sc === tc ? 2.2 : 0.1
+  return sc && tc && sc === tc ? 2.2 : 0.10
+}
+function makeEdgeAttrs(source: string, target: string, kind: string): EdgeAttrs {
+  const sourceColor = graph?.hasNode(source) ? graph.getNodeAttribute(source, 'color') : '#64748b'
+  const truthIncident =
+    !!graph &&
+    ((graph.hasNode(source) && graph.getNodeAttribute(source, 'compiledTruth')) ||
+      (graph.hasNode(target) && graph.getNodeAttribute(target, 'compiledTruth')))
+  return {
+    kind,
+    weight: edgeWeight(source, target),
+    baseColor: sourceColor,
+    truthColor: truthIncident ? '#fbbf24' : 'transparent',
+    truthDashSize: truthIncident ? TRUTH_DASH_SIZE_PX : 0,
+  }
+}
+function syncEdgeVisualAttrs() {
+  if (!graph) return
+  graph.forEachEdge((key, attrs, source, target) => {
+    graph!.mergeEdgeAttributes(key, makeEdgeAttrs(source, target, attrs.kind))
+  })
 }
 function stopLayout() {
   if (layoutStopTimer) {
@@ -119,6 +159,43 @@ function stopLayout() {
     layout.kill()
     layout = null
   }
+}
+function truthEdgeAnimationEnabled() {
+  return (
+    appliedTruthEdges.size > 0 &&
+    !prefersReducedMotion &&
+    typeof document !== 'undefined' &&
+    !document.hidden
+  )
+}
+function animateTruthEdges(time: number) {
+  truthEdgeAnimationFrame = null
+  if (!renderer || !truthEdgeAnimationEnabled()) return
+  const elapsed = time - truthEdgeLastAnimationAt
+  if (elapsed < TRUTH_DASH_FRAME_MS) {
+    truthEdgeAnimationFrame = requestAnimationFrame(animateTruthEdges)
+    return
+  }
+  truthEdgeLastAnimationAt = time
+  truthDashOffset = (truthDashOffset + elapsed * TRUTH_DASH_SPEED_PX_PER_MS) % TRUTH_DASH_CYCLE_PX
+  const uniform = truthDashLayer?.uniforms.find((entry) => entry.name === 'u_dashOffset')
+  if (uniform?.type === 'float') uniform.value = truthDashOffset
+  renderer.refresh()
+  truthEdgeAnimationFrame = requestAnimationFrame(animateTruthEdges)
+}
+function startTruthEdgeAnimation() {
+  if (truthEdgeAnimationFrame !== null || !truthEdgeAnimationEnabled()) return
+  truthEdgeLastAnimationAt = performance.now()
+  truthEdgeAnimationFrame = requestAnimationFrame(animateTruthEdges)
+}
+function stopTruthEdgeAnimation() {
+  if (truthEdgeAnimationFrame !== null) {
+    cancelAnimationFrame(truthEdgeAnimationFrame)
+    truthEdgeAnimationFrame = null
+  }
+}
+function handleVisibilityChange() {
+  if (typeof document !== 'undefined' && !document.hidden) startTruthEdgeAnimation()
 }
 function snapshotPositions() {
   if (!graph) return
@@ -137,14 +214,14 @@ function computeGraphBBox() {
       minX = Math.min(minX, a.x - a.size)
       maxX = Math.max(maxX, a.x + a.size)
       minY = Math.min(minY, a.y - a.size)
-      maxY = Math.max(maxY, a.y + a.size + 20)
+      maxY = Math.max(maxY, a.y + a.size + 14)
     })
     return { minX, maxX, minY, maxY }
   }
   let bbox = accumulate(true)
   if (!Number.isFinite(bbox.minX) && graph && graph.order > 0) bbox = accumulate(false)
   if (!Number.isFinite(bbox.minX)) return { x: [-400, 400] as [number, number], y: [-300, 300] as [number, number] }
-  const PAD = 80
+  const PAD = 24
   return {
     x: [bbox.minX - PAD, bbox.maxX + PAD] as [number, number],
     y: [bbox.minY - PAD, bbox.maxY + PAD] as [number, number],
@@ -159,8 +236,9 @@ function freezeFrame(fit: boolean) {
   renderer.setCustomBBox(computeGraphBBox())
   renderer.refresh()
   if (fit) renderer.getCamera().reset({ duration: prefersReducedMotion ? 0 : 250 })
+  applyVisualState()
 }
-function relaxOverlaps(targetGraph: Graph<NodeAttrs, EdgeAttrs>, minGap = 12) {
+function relaxOverlaps(targetGraph: Graph<NodeAttrs, EdgeAttrs>, minGap = 14) {
   const entries: Array<{ id: string; x: number; y: number; size: number; fixed: boolean }> = []
   targetGraph.forEachNode((id, a) => {
     entries.push({ id, x: a.x, y: a.y, size: a.size, fixed: Boolean(a.fixed) })
@@ -180,7 +258,7 @@ function relaxOverlaps(targetGraph: Graph<NodeAttrs, EdgeAttrs>, minGap = 12) {
     maxSize = Math.max(maxSize, entry.size)
   }
   const diag = Math.hypot(maxX - minX, maxY - minY)
-  const effectiveGap = Math.max(minGap, diag * 0.018)
+  const effectiveGap = Math.max(minGap, diag * 0.024)
   const cellSize = Math.max(1, effectiveGap + maxSize * 2)
   for (let pass = 0; pass < 12; pass++) {
     const grid = new Map<string, number[]>()
@@ -339,11 +417,11 @@ function runLayout(durationMs: number, onlyNewNodes: boolean) {
       ...inferSettings(graph),
       linLogMode: true,
       barnesHutOptimize: true,
-      scalingRatio: 60,
+      scalingRatio: 80,
       adjustSizes: true,
-      gravity: 0.018,
+      gravity: 0.012,
       strongGravityMode: false,
-      edgeWeightInfluence: 0.8,
+      edgeWeightInfluence: 0.75,
       slowDown: 1.5,
     },
   })
@@ -387,6 +465,7 @@ function syncGraph() {
     appliedHiddenEdges.clear()
     appliedDimmedEdges.clear()
     appliedLitEdges.clear()
+    appliedTruthEdges.clear()
     appliedFocusedId = null
     hoveredId = null
     graph.clear()
@@ -394,9 +473,10 @@ function syncGraph() {
     for (const n of props.nodes) graph.addNode(n.id, nodeAttrs(n))
     for (const e of props.edges) {
       if (graph.hasNode(e.source) && graph.hasNode(e.target) && !graph.hasEdge(e.source, e.target)) {
-        graph.addEdge(e.source, e.target, { kind: e.kind, weight: edgeWeight(e.source, e.target) })
+        graph.addEdge(e.source, e.target, makeEdgeAttrs(e.source, e.target, e.kind))
       }
     }
+    syncEdgeVisualAttrs()
     // Owed a fit-to-content once the first non-empty layout settles under this
     // key; an empty build keeps the debt so the first nodes still get framed.
     needsFraming = true
@@ -438,9 +518,10 @@ function syncGraph() {
   for (const key of droppedEdges) graph.dropEdge(key)
   for (const e of props.edges) {
     if (graph.hasNode(e.source) && graph.hasNode(e.target) && !graph.hasEdge(e.source, e.target)) {
-      graph.addEdge(e.source, e.target, { kind: e.kind, weight: edgeWeight(e.source, e.target) })
+      graph.addEdge(e.source, e.target, makeEdgeAttrs(e.source, e.target, e.kind))
     }
   }
+  syncEdgeVisualAttrs()
   // Genuinely new nodes get a short pinned layout pass; cached nodes return to
   // their settled positions without disturbing the frame. A pending first
   // framing waits for the settle rather than fitting mid-layout.
@@ -484,19 +565,59 @@ function applyVisualState() {
   const dimmed = new Set<string>()
   const matchSet = new Set<string>()
   const hubSet = new Set<string>()
-  const hubLimit = typeof window !== 'undefined' && window.innerWidth < 640 ? 8 : 14
-  const hubCandidates: Array<{ id: string; degree: number }> = []
-  graph.forEachNode((id) => {
+  const hubLimit = typeof window !== 'undefined' && window.innerWidth < 640 ? 6 : 10
+  const hubCandidates: Array<{
+    id: string
+    degree: number
+    x: number
+    y: number
+    clusterId: string
+    compiledTruth: boolean
+  }> = []
+  let minHubX = Infinity,
+    maxHubX = -Infinity,
+    minHubY = Infinity,
+    maxHubY = -Infinity
+  graph.forEachNode((id, attrs) => {
     if (hidden.has(id)) return
     if (searchActive && matches.has(id)) matchSet.add(id)
     if ((searchActive && !matches.has(id)) || (spotlight !== null && !spotlight.has(id))) dimmed.add(id)
-    hubCandidates.push({ id, degree: graph!.inDegree(id) + graph!.outDegree(id) })
+    hubCandidates.push({
+      id,
+      degree: attrs.degree,
+      x: attrs.x,
+      y: attrs.y,
+      clusterId: attrs.clusterId,
+      compiledTruth: attrs.compiledTruth,
+    })
+    minHubX = Math.min(minHubX, attrs.x)
+    maxHubX = Math.max(maxHubX, attrs.x)
+    minHubY = Math.min(minHubY, attrs.y)
+    maxHubY = Math.max(maxHubY, attrs.y)
   })
-  hubCandidates.sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id))
-  for (const candidate of hubCandidates.slice(0, hubLimit)) hubSet.add(candidate.id)
+  const hubDiag = Number.isFinite(minHubX) ? Math.hypot(maxHubX - minHubX, maxHubY - minHubY) : 0
+  const minHubDistance = Math.max(hubDiag * 0.16, 1e-6)
+  hubCandidates.sort((a, b) => {
+    if (a.compiledTruth !== b.compiledTruth) return a.compiledTruth ? -1 : 1
+    return b.degree - a.degree || a.id.localeCompare(b.id)
+  })
+  const chosenHubs: typeof hubCandidates = []
+  const claimedHubClusters = new Set<string>()
+  for (const candidate of hubCandidates) {
+    if (chosenHubs.length >= hubLimit) break
+    if (!candidate.compiledTruth && claimedHubClusters.has(candidate.clusterId)) continue
+    const tooClose = chosenHubs.some(
+      (chosen) => Math.hypot(candidate.x - chosen.x, candidate.y - chosen.y) < minHubDistance,
+    )
+    if (tooClose) continue
+    chosenHubs.push(candidate)
+    hubSet.add(candidate.id)
+    if (!candidate.compiledTruth) claimedHubClusters.add(candidate.clusterId)
+  }
   const hiddenE = new Set<string>()
   const dimmedE = new Set<string>()
   const litE = new Set<string>()
+  const truthE = new Set<string>()
   graph.forEachEdge((key, _a, s, t) => {
     if (hidden.has(s) || hidden.has(t)) {
       hiddenE.add(key)
@@ -506,6 +627,7 @@ function applyVisualState() {
     const lit = spotlight ? touchesRoot : searchActive ? matchSet.has(s) || matchSet.has(t) : true
     if (!lit) dimmedE.add(key)
     if (touchesRoot) litE.add(key)
+    if (graph!.getNodeAttribute(s, 'compiledTruth') || graph!.getNodeAttribute(t, 'compiledTruth')) truthE.add(key)
   })
   diffApply(
     appliedHiddenNodes,
@@ -549,6 +671,12 @@ function applyVisualState() {
     (ids, v) => renderer!.setEdgesState(ids, { isHighlighted: v }),
     (id) => graph!.hasEdge(id),
   )
+  diffApply(
+    appliedTruthEdges,
+    truthE,
+    (ids, v) => renderer!.setEdgesState(ids, { isTruthEdge: v }),
+    (id) => graph!.hasEdge(id),
+  )
   if (appliedFocusedId !== props.focusedId) {
     if (appliedFocusedId && graph.hasNode(appliedFocusedId)) {
       renderer.setNodeState(appliedFocusedId, { isFocused: false })
@@ -558,18 +686,28 @@ function applyVisualState() {
     }
     appliedFocusedId = props.focusedId
   }
+  if (appliedTruthEdges.size > 0) startTruthEdgeAnimation()
+  else stopTruthEdgeAnimation()
 }
 function initRenderer() {
   const el = containerRef.value
   if (!el) return
   graph = new Graph<NodeAttrs, EdgeAttrs>({ multi: false, type: 'directed' })
+  truthDashLayer = layerDashed({
+    dashColor: { attribute: 'truthColor', default: 'transparent' },
+    dashSize: { attribute: 'truthDashSize', default: 0, mode: 'pixels' },
+    gapSize: { value: TRUTH_DASH_GAP_PX, mode: 'pixels' },
+    dashOffset: { value: 0, mode: 'pixels' },
+    cap: 'round',
+    solidExtremities: true,
+  })
   renderer = new Sigma<NodeAttrs, EdgeAttrs, Attributes, CustomNodeState, CustomEdgeState>(graph, el, {
     customNodeState: { isFocused: false, isDimmed: false, isSearchMatch: false, isHubLabel: false },
-    customEdgeState: { isDimmed: false },
+    customEdgeState: { isDimmed: false, isTruthEdge: false },
     primitives: {
       depthLayers: ['edges', 'topEdges', 'nodes', 'topNodes'],
       nodes: {
-        shapes: [sdfCircle()],
+        shapes: [sdfCircle(), sdfDiamond()],
         variables: {},
         layers: [layerFill()],
         label: {},
@@ -580,7 +718,7 @@ function initRenderer() {
         paths: [pathLine(), pathLoop()],
         extremities: [extremityArrow({ lengthRatio: 5, widthRatio: 4 })],
         variables: {},
-        layers: [layerPlain({ color: { node: 'source' } })],
+        layers: [layerPlain(), truthDashLayer],
         defaultHead: 'arrow',
         defaultTail: 'none',
         label: {},
@@ -594,8 +732,7 @@ function initRenderer() {
           size: { attribute: 'size', defaultValue: 5 },
           color: { attribute: 'color', defaultValue: '#64748b' },
           opacity: { attribute: 'opacity', defaultValue: 1 },
-          label: (attrs, state) =>
-            state.isHovered || state.isFocused || state.isSearchMatch ? attrs.label : truncateLabel(attrs.label),
+          label: (attrs, state) => nodeLabel(attrs, state.isHovered || state.isFocused || state.isSearchMatch),
           labelSize: 12,
           labelColor: '#e2e8f0',
           cursor: 'pointer',
@@ -651,6 +788,21 @@ function initRenderer() {
           },
         },
         {
+          whenData: { compiledTruth: true },
+          then: {
+            shape: 'diamond',
+            depth: 'topNodes',
+            labelDepth: 'topNodes',
+            backdropVisibility: 'visible',
+            backdropArea: 'node',
+            backdropColor: 'rgba(251, 191, 36, 0.14)',
+            backdropBorderColor: 'rgba(251, 191, 36, 0.85)',
+            backdropBorderWidth: 1.5,
+            backdropShadowColor: 'rgba(251, 191, 36, 0.45)',
+            backdropShadowBlur: 10,
+          },
+        },
+        {
           whenState: 'isDimmed',
           then: { opacity: 0.12, labelVisibility: 'hidden' },
         },
@@ -670,12 +822,16 @@ function initRenderer() {
       edges: [
         {
           size: { attribute: 'size', defaultValue: 0.8 },
-          color: { attribute: 'color', defaultValue: '#38bdf8' },
+          color: { attribute: 'baseColor', defaultValue: '#38bdf8' },
           opacity: { attribute: 'opacity', defaultValue: 0.14 },
         },
         {
+          whenState: 'isTruthEdge',
+          then: { color: 'transparent', size: 1.6, depth: 'topEdges', opacity: 0.62 },
+        },
+        {
           whenState: 'isHighlighted',
-          then: { depth: 'topEdges', opacity: 0.85 },
+          then: { depth: 'topEdges', opacity: 0.95 },
         },
         {
           whenState: 'isDimmed',
@@ -702,7 +858,7 @@ function initRenderer() {
       nodePickingPadding: 12,
       minCameraRatio: 0.12,
       maxCameraRatio: 4,
-      stagePadding: 40,
+      stagePadding: 20,
     },
   })
   renderer.on('enterNode', ({ node }) => {
@@ -747,15 +903,19 @@ function initRenderer() {
   resizeObserver.observe(el)
 }
 onMounted(() => {
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', handleVisibilityChange)
   initRenderer()
   syncGraph()
 })
 onBeforeUnmount(() => {
+  if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', handleVisibilityChange)
+  stopTruthEdgeAnimation()
   stopLayout()
   resizeObserver?.disconnect()
   resizeObserver = null
   renderer?.kill()
   renderer = null
+  truthDashLayer = null
   graph = null
 })
 watch(
