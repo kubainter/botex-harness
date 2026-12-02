@@ -160,6 +160,8 @@ _INFRA_FAILURE_KINDS = frozenset(
         "quota_exceeded",
         "config_error",
         "request_timeout",
+        "candidate_skipped",
+        "all_candidates_skipped",
     }
 )
 _INFRA_KIND_MARKERS: Tuple[str, ...] = (

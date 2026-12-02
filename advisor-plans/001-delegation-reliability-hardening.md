@@ -538,3 +538,28 @@ Etap 4 PR3 WS2+WS3-min; Etap 5 PR4 WS1 (hot path, last). Deferred:
 turns_exhausted council, WS5b pending 2-week restart-hygiene data, WS3
 runtime-TTL pending WS3-min stop-condition. Deploy to VPS after merge
 (restart `botex-cloud.service` in low-traffic window).
+
+WS5a + WS2/WS3-min landed on `advisor/ws5a-ws2-ws1` (stacked on
+`advisor/ws6-ws4`, targets its own PR):
+
+- `b212551` **WS5a DONE** — shared `_send_with_no_buffer` ASGI helper +
+  `started`-flag guard in `server_cloud.py` (`_MCPHttpHolder` and
+  `_MCPSseErrorGuard` mounts); double `http.response.start` during
+  shutdown is suppressed instead of crashing the request task.
+- WS2/WS3-min **DONE** — observed per-(provider, model) guards in
+  `ProviderRateLimiter` persisted in `rate_limits_state.json`
+  (`model_guards` section, 7-day TTL): learned TPM ceilings parsed from
+  413/429 `Limit N, Requested M` bodies, daily-quota `quota_reset_at`
+  ("quota" wording or retry delay >= 15 min), sliding `cooldown_until`,
+  and content-filter `cf_min_tokens` thresholds keyed per model plus a
+  provider-family prefix so sibling `:free` variants skip together.
+  Engine pre-flight (`len(serialized request)/3.0` over messages+tools)
+  returns `candidate_skipped` without a provider call; provider
+  exceptions feed `observe_error`. Skips are fallbackable, infra-class
+  (no lessons/quality counts), terminal `all_candidates_skipped` when
+  every candidate skips, and a trailing skip defers to the last real
+  result. Shared fixtures in `tests/provider_error_fixtures.py`.
+
+Verification: 14 new tests (`test_rate_limiter_guards`,
+`test_candidate_skip`) + 200 regression tests green; ruff
+check/format + repo-map clean.

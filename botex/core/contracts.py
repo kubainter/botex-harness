@@ -67,6 +67,7 @@ FALLBACKABLE_KINDS = frozenset(
         "budget_or_price_block",
         "security_or_policy_block",
         "contract_failed",
+        "candidate_skipped",
     }
 )
 
