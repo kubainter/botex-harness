@@ -73,6 +73,8 @@ try:
         resolve_provider,
         resolve_task_model_candidates,
         resolve_workspace,
+        workspace_unmappable_reason,
+        workspace_unmappable_result,
     )
     from botex.server.plugins import (
         BoteXPluginDefinition,
@@ -173,6 +175,8 @@ except (ImportError, ValueError):
         resolve_provider,
         resolve_task_model_candidates,
         resolve_workspace,
+        workspace_unmappable_reason,
+        workspace_unmappable_result,
     )
     from context_guard import compact_verification_summary
     from contracts import (
@@ -1268,6 +1272,21 @@ async def run_botex_task(
     tool_executor: Optional[ToolExecutor] = None,
 ) -> Dict[str, Any]:
     """Run one task, using configured model failover only before any write."""
+    # An explicit executor (Edge Bridge) owns a logical workspace id — local
+    # mappability does not apply to it.
+    unmappable_reason = (
+        None if tool_executor is not None else workspace_unmappable_reason(workspace_dir)
+    )
+    if unmappable_reason is not None:
+        return {
+            **workspace_unmappable_result(workspace_dir, unmappable_reason),
+            "files_touched": [],
+            "exec_ran": False,
+            "steps": 0,
+            "attempts": [],
+            "duration_s": 0.0,
+            "cost_usd": 0.0,
+        }
     workspace_dir = resolve_workspace(workspace_dir)
     resolved_profile = profile
     routed_tier = ""

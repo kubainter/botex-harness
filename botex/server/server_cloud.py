@@ -89,6 +89,8 @@ from botex.config import (
     get_bots_config,
     resolve_provider,
     resolve_workspace,
+    workspace_unmappable_reason,
+    workspace_unmappable_result,
 )
 from botex.core import work_orders
 from botex.core.context_guard import read_scratchpad
@@ -2506,11 +2508,25 @@ async def _run_task_worker(task_id: str, req: TaskCreateRequest) -> None:
                 "ok": False,
                 "status": "EDGE_SESSION_UNAVAILABLE",
                 "failure_kind": "workspace_or_security",
+                "error_code": "edge_offline",
                 "message": edge_miss,
                 "execution_host": {
                     "type": "unexecuted",
                     "reason": "edge_session_unavailable",
                 },
+            }
+            return
+        unmappable_reason = (
+            None if edge_exec is not None else workspace_unmappable_reason(req.workspace_dir)
+        )
+        if unmappable_reason is not None:
+            persist_ws = ""
+            entry["status"] = "FAILED"
+            failure = workspace_unmappable_result(req.workspace_dir, unmappable_reason)
+            entry["result"] = failure["message"]
+            entry["result_data"] = {
+                **failure,
+                "execution_host": {"type": "unexecuted", "reason": "workspace_unmappable"},
             }
             return
         effective_ws = (
@@ -2656,8 +2672,20 @@ async def create_task(
             detail={
                 "ok": False,
                 "status": "EDGE_SESSION_UNAVAILABLE",
+                "error_code": "edge_offline",
                 "message": edge_miss,
             },
+        )
+    # A live edge session is a valid mapping; only a non-edge request can be unmappable.
+    unmappable_reason = (
+        None
+        if _resolve_active_edge_executor(req.workspace_dir) is not None
+        else workspace_unmappable_reason(req.workspace_dir)
+    )
+    if unmappable_reason is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=workspace_unmappable_result(req.workspace_dir, unmappable_reason),
         )
 
     task_id = uuid.uuid4().hex[:12]

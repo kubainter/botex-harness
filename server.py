@@ -57,6 +57,8 @@ from botex.config import (
     resolve_workspace,
     resolve_workspace_source,
     set_local_config,
+    workspace_unmappable_reason,
+    workspace_unmappable_result,
 )
 from botex.context_guard import read_scratchpad as _read_scratchpad
 from botex.engine import run_botex_task
@@ -592,6 +594,28 @@ def _resolve_edge_or_miss(workspace_dir: str, task_id: str = ""):
     return None, message
 
 
+def _workspace_unmappable_or_none(workspace_dir: str, edge_exec: Any) -> Optional[dict[str, Any]]:
+    """Structured ``workspace_unmappable`` rejection for an explicit path this
+    host cannot map; ``None`` when admissible. A live edge executor is a valid
+    mapping, so this runs only after the Edge gate let a non-edge request through
+    (an offline edge workspace keeps its distinct ``edge_offline`` error)."""
+    if edge_exec is not None:
+        return None
+    reason = workspace_unmappable_reason(workspace_dir)
+    if reason is None:
+        return None
+    return {
+        **workspace_unmappable_result(workspace_dir, reason),
+        "files_touched": [],
+        "exec_ran": False,
+        "steps": 0,
+        "attempts": [],
+        "duration_s": 0.0,
+        "cost_usd": 0.0,
+        "execution_host": {"type": "unexecuted", "reason": "workspace_unmappable"},
+    }
+
+
 # ---------------------------------------------------------------------------
 # Tethered Bots visibility — Cloud Soul store + edge fast-cache fallbacks
 # ---------------------------------------------------------------------------
@@ -854,9 +878,13 @@ async def start_task(
             "task_id": task_id,
             "status": "EDGE_SESSION_UNAVAILABLE",
             "failure_kind": "workspace_or_security",
+            "error_code": "edge_offline",
             "message": edge_miss,
             "origin": effective_origin,
         }
+    unmappable = _workspace_unmappable_or_none(workspace_dir, edge_exec)
+    if unmappable:
+        return {**unmappable, "task_id": task_id, "origin": effective_origin}
     kwargs = {
         "task": task,
         "files": files,
@@ -1151,6 +1179,7 @@ async def run_subagent(
             "task_id": edge_reject_id,
             "status": "EDGE_SESSION_UNAVAILABLE",
             "failure_kind": "workspace_or_security",
+            "error_code": "edge_offline",
             "message": edge_miss,
             "execution_host": {
                 "type": "unexecuted",
@@ -1160,6 +1189,13 @@ async def run_subagent(
         return CallToolResult(
             content=[TextContent(type="text", text=_format_result_text(err_res))],
             structured_content=err_res,
+        )
+    unmappable = _workspace_unmappable_or_none(workspace_dir, edge_exec)
+    if unmappable:
+        unmappable["task_id"] = edge_reject_id
+        return CallToolResult(
+            content=[TextContent(type="text", text=_format_result_text(unmappable))],
+            structured_content=unmappable,
         )
     # Edge workspaces are logical IDs — local checkpoints/offloads still need
     # a real dir, so fall back to the default workspace as local scratch.
