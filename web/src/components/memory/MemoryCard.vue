@@ -31,9 +31,17 @@
             {{ entry.scope || 'local' }}
           </span>
         </div>
-        <p class="text-xs text-slate-300 mt-0.5 font-mono break-all">
-          ID: {{ entry.memory_id }}
-        </p>
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-1 mt-0.5">
+          <span class="text-xs text-slate-300 font-mono break-all">
+            ID: {{ entry.memory_id }}
+          </span>
+          <ProvenanceBadge
+            :origin="entry.origin"
+            :status="entry.status"
+            :confidence="entry.confidence"
+            size="sm"
+          />
+        </div>
       </div>
 
       <div class="flex items-center space-x-1.5 shrink-0 ml-auto">
@@ -125,6 +133,7 @@ import { Trash2 as Trash2Icon } from 'lucide-vue-next'
 import type { MemoryEntry } from '../../api/types'
 import { useI18n } from '../../i18n'
 import Badge from '../common/Badge.vue'
+import ProvenanceBadge from './ProvenanceBadge.vue'
 import MarkdownViewer from '../common/MarkdownViewer.vue'
 
 const props = defineProps<{

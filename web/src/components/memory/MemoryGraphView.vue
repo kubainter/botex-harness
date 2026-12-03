@@ -301,6 +301,12 @@
           </span>
         </div>
         <div class="text-[11px] font-mono text-cyan-400/90 truncate">ID: {{ tooltipNode.id }}</div>
+        <ProvenanceBadge
+          :origin="tooltipProvenance?.origin"
+          :status="tooltipProvenance?.status ?? tooltipNode.status"
+          :confidence="tooltipProvenance?.confidence"
+          size="sm"
+        />
         <div class="flex items-center space-x-1.5 text-slate-300 text-[11px] min-w-0">
           <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: clusterColorForNode(tooltipNode) }" aria-hidden="true"></span>
           <span class="truncate">{{ t('memory.graph.cluster') }}: <b class="text-white">{{ clusterLabelForNode(tooltipNode) }}</b></span>
@@ -409,15 +415,19 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch, defineAsyncComponent } from 'vue'
 import { useI18n } from '../../i18n'
-import type { GraphNode, GraphEdge, GraphHealth } from '../../api/types'
+import type { GraphNode, GraphEdge, GraphHealth, MemoryEntry } from '../../api/types'
 import { computePartition } from './graph/clusters'
 import type { ClusterDefinition, PartitionResult } from './graph/clusters'
+import ProvenanceBadge from './ProvenanceBadge.vue'
 const { t } = useI18n()
 const SigmaViewport = defineAsyncComponent(() => import('./graph/SigmaViewport.vue'))
 const props = defineProps<{
   nodes: GraphNode[]
   edges: GraphEdge[]
   health: GraphHealth | null
+  /** memory_id → provenance from the cards dataset. Graph nodes carry only
+   * `status`; origin/confidence join client-side, absent on a miss. */
+  provenance?: ReadonlyMap<string, Pick<MemoryEntry, 'origin' | 'status' | 'confidence'>>
   /** Identity of the server dataset (e.g. vault scope). A change here means a
    * genuinely new graph: re-seed positions and reset camera/selection, even
    * when node ids happen to overlap (scopes are supersets of each other). */
@@ -732,6 +742,9 @@ const focusedNode = computed<GraphNode | null>(() =>
   focusedId.value ? props.nodes.find((n) => n.id === focusedId.value) ?? null : null,
 )
 const tooltipNode = computed<GraphNode | null>(() => hoveredNode.value || focusedNode.value)
+const tooltipProvenance = computed(() =>
+  tooltipNode.value ? props.provenance?.get(tooltipNode.value.id) : undefined,
+)
 const isTooltipFocused = computed(() => Boolean(focusedNode.value && tooltipNode.value?.id === focusedNode.value.id))
 const tooltipPos = ref({ x: 0, y: 0 })
 const tooltipStyle = computed(() => {

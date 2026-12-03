@@ -187,6 +187,7 @@
         :edges="filteredGraphEdges"
         :health="graphHealth"
         :dataset-key="activeScope"
+        :provenance="graphProvenance"
         @select-node="handleSelectGraphNode"
       />
     </div>
@@ -555,6 +556,16 @@ const kindCounts = computed<Record<string, number>>(() => {
 const filteredGraphEdges = computed(() => {
   const ids = new Set(filteredGraphNodes.value.map((n) => n.id))
   return graphEdges.value.filter((e) => ids.has(e.source) && ids.has(e.target))
+})
+
+// Graph node payloads lack origin/confidence (backend projection); join them
+// from the already-fetched entries so the tooltip shares card provenance.
+const graphProvenance = computed(() => {
+  const map = new Map<string, Pick<MemoryEntry, 'origin' | 'status' | 'confidence'>>()
+  for (const e of entries.value) {
+    map.set(e.memory_id, { origin: e.origin, status: e.status, confidence: e.confidence })
+  }
+  return map
 })
 
 onMounted(() => {
