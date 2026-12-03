@@ -128,6 +128,7 @@ def test_from_config_missing_section_is_empty():
         "nvidia",
         "openrouter",
         "openrouter-free",
+        "vertex",
     ]
 
 

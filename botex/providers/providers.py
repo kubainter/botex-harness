@@ -22,10 +22,12 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
 import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Type
 
 import httpx2
@@ -86,6 +88,11 @@ _HTTP_ERROR_MAP: Dict[int, str] = {
     503: "Service Unavailable",
     504: "Gateway Timeout",
 }
+
+_VERTEX_PROJECT_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
+_VERTEX_LOCATION_RE = re.compile(r"^(global|[a-z]+-[a-z0-9]+[0-9])$")
+_VERTEX_ADC_SCOPES = ("https://www.googleapis.com/auth/cloud-platform",)
+_VERTEX_QUOTA_MAX_WINDOWS = 6
 
 
 @dataclass(frozen=True)
@@ -1462,6 +1469,520 @@ class GoogleAIStudioProvider(BaseProvider):
         return status_code_of(exc) == 503 and "overload" in _exception_text_with_body(exc)
 
 
+class VertexAIProvider(BaseProvider):
+    """Adapter for Google Cloud Vertex AI Gemini via Application Default Credentials."""
+
+    default_api_key_env: str = "GOOGLE_APPLICATION_CREDENTIALS"
+    _OPENROUTER_ONLY_EXTRA_KEYS = GoogleAIStudioProvider._OPENROUTER_ONLY_EXTRA_KEYS
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._adc_lock = threading.Lock()
+        self._adc_cache: Optional[Tuple[Any, Optional[str]]] = None
+
+    @staticmethod
+    def _canonical_model_slug(value: Any) -> str:
+        slug = str(value or "").strip()
+        if not slug:
+            return ""
+        if "/" in slug:
+            owner, bare = slug.split("/", 1)
+            if owner != "google":
+                return slug
+            return f"google/{bare}"
+        if slug.startswith("gemini-"):
+            return f"google/{slug}"
+        return slug
+
+    @staticmethod
+    def _validate_project_id(project_id: str) -> str:
+        value = str(project_id or "").strip()
+        if not _VERTEX_PROJECT_RE.fullmatch(value):
+            raise ValueError("Invalid Google Cloud project id")
+        return value
+
+    @staticmethod
+    def _validate_location(location: str) -> str:
+        value = str(location or "").strip()
+        if not _VERTEX_LOCATION_RE.fullmatch(value):
+            raise ValueError("Invalid Vertex AI location")
+        return value
+
+    @staticmethod
+    def _build_base_url(project_id: str, location: str) -> str:
+        project = VertexAIProvider._validate_project_id(project_id)
+        loc = VertexAIProvider._validate_location(location)
+        host = (
+            "aiplatform.googleapis.com" if loc == "global" else f"{loc}-aiplatform.googleapis.com"
+        )
+        return f"https://{host}/v1/projects/{project}/locations/{loc}/endpoints/openapi"
+
+    @property
+    def base_url(self) -> str:
+        return self._build_base_url(self._project_id(self.config), self._location(self.config))
+
+    def _load_adc_unlocked(self) -> Optional[Tuple[Any, Optional[str]]]:
+        if self._adc_cache is not None:
+            return self._adc_cache
+        try:
+            import google.auth
+            from google.auth.exceptions import DefaultCredentialsError
+        except (ImportError, AttributeError):
+            return None
+        try:
+            detected = google.auth.default(scopes=list(_VERTEX_ADC_SCOPES))
+        except DefaultCredentialsError:
+            return None
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Vertex ADC discovery failed: %s", type(exc).__name__)
+            return None
+        try:
+            credentials, detected_project = detected
+        except (TypeError, ValueError):
+            return None
+        self._adc_cache = (credentials, detected_project)
+        return self._adc_cache
+
+    def _get_adc_token(self, force_refresh: bool = False) -> str:
+        with self._adc_lock:
+            adc = self._load_adc_unlocked()
+            if adc is None:
+                return ""
+            credentials, _ = adc
+            try:
+                if (
+                    force_refresh
+                    or not getattr(credentials, "valid", False)
+                    or bool(getattr(credentials, "expired", False))
+                ):
+                    from google.auth.transport.requests import Request
+
+                    credentials.refresh(Request())
+            except Exception as exc:
+                logging.getLogger(__name__).debug(
+                    "Vertex ADC refresh failed: %s", type(exc).__name__
+                )
+                return ""
+            token = getattr(credentials, "token", None)
+            return str(token) if token else ""
+
+    def _project_id(self, provider_cfg: Optional[Dict[str, Any]] = None) -> str:
+        for cfg in (provider_cfg, self.config):
+            if isinstance(cfg, dict):
+                value = str(cfg.get("project_id") or "").strip()
+                if value:
+                    return value
+        for env_key in ("GOOGLE_CLOUD_PROJECT", "VERTEX_PROJECT_ID"):
+            value = str(os.environ.get(env_key) or "").strip()
+            if value:
+                return value
+        with self._adc_lock:
+            adc = self._load_adc_unlocked()
+        if adc is not None:
+            return str(adc[1] or "").strip()
+        return ""
+
+    def _location(self, provider_cfg: Optional[Dict[str, Any]] = None) -> str:
+        for cfg in (provider_cfg, self.config):
+            if isinstance(cfg, dict):
+                value = str(cfg.get("location") or "").strip()
+                if value:
+                    return value
+        for env_key in ("GOOGLE_CLOUD_LOCATION", "VERTEX_LOCATION"):
+            value = str(os.environ.get(env_key) or "").strip()
+            if value:
+                return value
+        return "global"
+
+    def resolve_api_key(
+        self,
+        explicit_key: Optional[str] = None,
+        *args: Any,
+        explicit: Optional[str] = None,
+        provider_cfg: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
+    ) -> str:
+        del args, kwargs
+        key = explicit_key if explicit_key is not None else explicit
+        if key:
+            return str(key)
+        project_id = self._project_id(provider_cfg)
+        try:
+            self._validate_project_id(project_id)
+        except ValueError:
+            return ""
+        return self._get_adc_token()
+
+    def get_client(
+        self,
+        api_key: Optional[str] = None,
+        client_factory: Any = None,
+        provider_cfg: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
+    ) -> Any:
+        if client_factory is None:
+            client_factory = _async_openai_factory()
+        merged_cfg = {**self.config, **(provider_cfg or {})}
+        project_id = self._validate_project_id(self._project_id(merged_cfg))
+        location = self._validate_location(self._location(merged_cfg))
+        base_url = self._build_base_url(project_id, location)
+
+        async def _token_provider() -> str:
+            return await asyncio.to_thread(self._get_adc_token)
+
+        resolved_credential: Any = str(api_key) if api_key is not None else _token_provider
+        send_headers = merged_cfg.get("attribution_headers")
+        default_headers = app_headers() if send_headers else None
+
+        factory_kwargs: Dict[str, Any] = {}
+        if resolve_retry_config(merged_cfg.get("retry"))["enabled"]:
+            factory_kwargs["max_retries"] = 0
+        from botex.providers.http_pool import get_async_client
+
+        factory_kwargs["http_client"] = kwargs.pop("http_client", None) or get_async_client()
+        factory_kwargs.update(kwargs)
+        return client_factory(
+            base_url=base_url,
+            api_key=resolved_credential,
+            default_headers=default_headers,
+            **factory_kwargs,
+        )
+
+    def prepare_request_payload(
+        self,
+        model: str,
+        messages: list,
+        tools: Optional[list] = None,
+        max_tokens: int = 4000,
+        temperature: float = 0.2,
+        allow_non_zdr: bool = False,
+        timeout: Optional[float] = None,
+        **extra_kwargs: Any,
+    ) -> Dict[str, Any]:
+        prepared = super().prepare_request_payload(
+            model,
+            messages,
+            tools=tools,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            allow_non_zdr=allow_non_zdr,
+            timeout=timeout,
+            **extra_kwargs,
+        )
+        prepared["model"] = self._canonical_model_slug(model)
+        return prepared
+
+    def get_model_capabilities(self, model: str) -> Dict[str, Any]:
+        caps = super().get_model_capabilities(self._canonical_model_slug(model))
+        if not caps and isinstance(model, str) and model.strip().startswith("gemini-"):
+            caps = super().get_model_capabilities(model)
+        return caps
+
+    def get_extra_body(self, allow_non_zdr: bool = False, model: str = "") -> Dict[str, Any]:
+        extra = copy.deepcopy(self.config.get("extra_body") or {})
+        for key in self._OPENROUTER_ONLY_EXTRA_KEYS:
+            extra.pop(key, None)
+        return extra
+
+    def is_retryable(self, exc: BaseException) -> bool:
+        if super().is_retryable(exc):
+            return True
+        return status_code_of(exc) == 503 and "overload" in _exception_text_with_body(exc)
+
+    def wallet_cache_identity(self, provider_cfg: Optional[Dict[str, Any]] = None) -> str:
+        project_id = self._project_id(provider_cfg)
+        location = self._location(provider_cfg)
+        if not project_id:
+            return ""
+        return f"{project_id}:{location}"
+
+    def _configured_catalog_slugs(self) -> List[str]:
+        slugs: List[str] = []
+
+        def add(value: Any) -> None:
+            slug = self._canonical_model_slug(value)
+            if slug and slug not in slugs:
+                slugs.append(slug)
+
+        models = self.config.get("models")
+        if isinstance(models, list):
+            for item in models:
+                add(item)
+        fallbacks = self.config.get("model_fallbacks")
+        if isinstance(fallbacks, list):
+            for item in fallbacks:
+                add(item)
+        capabilities = self.config.get("capabilities")
+        if isinstance(capabilities, dict):
+            for item in capabilities:
+                add(item)
+        return slugs
+
+    def fetch_catalog(
+        self,
+        api_key: str,
+        timeout: float = 30.0,
+        incident_sink: Optional[Callable[[str, str, Dict[str, Any]], None]] = None,
+    ) -> List[Dict[str, Any]]:
+        entries: List[Dict[str, Any]] = []
+        capabilities = self.config.get("capabilities")
+        if not isinstance(capabilities, dict):
+            capabilities = {}
+        overrides = self.config.get("pricing_overrides")
+        if not isinstance(overrides, dict):
+            overrides = {}
+        for slug in self._configured_catalog_slugs():
+            bare = slug.split("/", 1)[-1]
+            caps = capabilities.get(slug)
+            if not isinstance(caps, dict):
+                caps = capabilities.get(bare)
+            if not isinstance(caps, dict):
+                caps = {}
+            entry: Dict[str, Any] = {
+                "id": slug,
+                "name": bare.replace("-", " ").title(),
+            }
+            context_length = caps.get("context_length", caps.get("context_window"))
+            try:
+                if context_length is not None:
+                    entry["context_length"] = max(0, int(context_length))
+            except (TypeError, ValueError):
+                pass
+            if caps.get("supports_tools") is not None:
+                entry["supports_tools"] = bool(caps.get("supports_tools"))
+            if caps.get("supports_vision") is not None:
+                entry["supports_vision"] = bool(caps.get("supports_vision"))
+            pricing = overrides.get(slug)
+            if not isinstance(pricing, dict):
+                pricing = overrides.get(bare)
+            if not isinstance(pricing, dict) and ("input" in overrides or "output" in overrides):
+                pricing = overrides
+            if isinstance(pricing, dict):
+                input_price = _safe_float(
+                    pricing.get("input", pricing.get("input_usd_per_million"))
+                )
+                output_price = _safe_float(
+                    pricing.get("output", pricing.get("output_usd_per_million"))
+                )
+                if input_price is not None or output_price is not None:
+                    entry["pricing"] = {
+                        "prompt": input_price or 0.0,
+                        "completion": output_price or 0.0,
+                    }
+            entries.append(entry)
+        return entries
+
+    def _preferred_quota_models(self) -> set:
+        return {slug.split("/", 1)[-1].lower() for slug in self._configured_catalog_slugs()}
+
+    def _parse_quota_windows(
+        self, payload: Dict[str, Any], location: str
+    ) -> Tuple[Dict[str, Any], ...]:
+        metrics = payload.get("metrics") if isinstance(payload, dict) else None
+        if not isinstance(metrics, list):
+            return ()
+        preferred_models = self._preferred_quota_models()
+        scored: List[Tuple[int, int, Dict[str, Any]]] = []
+        seen = set()
+        order = 0
+        for metric_obj in metrics:
+            if not isinstance(metric_obj, dict):
+                continue
+            metric_name = str(metric_obj.get("metric") or "")
+            display_name = str(metric_obj.get("displayName") or metric_name.rsplit("/", 1)[-1])
+            haystack = f"{metric_name} {display_name}".lower()
+            if not (
+                ("generate_content" in haystack or "online_prediction" in haystack)
+                and ("request" in haystack or "token" in haystack)
+            ):
+                continue
+            limits = metric_obj.get("consumerQuotaLimits")
+            if not isinstance(limits, list):
+                continue
+            unit = "tokens" if "token" in haystack else "requests"
+            base_score = 4 if "generate_content" in haystack else 3
+            base_score += 2 if "token" in haystack else 1
+            for limit_obj in limits:
+                if not isinstance(limit_obj, dict):
+                    continue
+                buckets = [b for b in limit_obj.get("quotaBuckets") or [] if isinstance(b, dict)]
+                if not buckets:
+                    continue
+
+                def bucket_score(bucket: Dict[str, Any], metric_score: int = base_score) -> int:
+                    dimensions = bucket.get("dimensions")
+                    if not isinstance(dimensions, dict):
+                        dimensions = {}
+                    score = metric_score
+                    region = str(
+                        dimensions.get("region") or dimensions.get("location") or ""
+                    ).lower()
+                    if location != "global" and region == location.lower():
+                        score += 4
+                    elif location == "global" and not region:
+                        score += 2
+                    base_model = str(dimensions.get("base_model") or "").lower()
+                    if base_model in preferred_models:
+                        score += 6
+                    elif base_model.startswith("gemini"):
+                        score += 3
+                    if not dimensions:
+                        score += 1
+                    return score
+
+                bucket = max(buckets, key=bucket_score)
+                dimensions = bucket.get("dimensions")
+                if not isinstance(dimensions, dict):
+                    dimensions = {}
+                dedupe_key = (
+                    metric_name,
+                    tuple(sorted((str(k), str(v)) for k, v in dimensions.items())),
+                )
+                if dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
+                raw_limit = bucket.get("effectiveLimit", bucket.get("defaultLimit"))
+                limit_value = _safe_float(raw_limit)
+                if limit_value is None or limit_value < 0:
+                    continue
+                row = {
+                    "name": display_name[:120] or metric_name[:120],
+                    "limit": limit_value,
+                    "current_usage": 0.0,
+                    "percentage": 0.0,
+                    "unit": unit,
+                }
+                scored.append((bucket_score(bucket), order, row))
+                order += 1
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        return tuple(item[2] for item in scored[:_VERTEX_QUOTA_MAX_WINDOWS])
+
+    def _fetch_quota_windows(
+        self, project_id: str, token: str
+    ) -> Tuple[Tuple[Dict[str, Any], ...], str]:
+        url = (
+            "https://serviceusage.googleapis.com/v1beta1/projects/"
+            f"{project_id}/services/aiplatform.googleapis.com/consumerQuotaMetrics"
+        )
+        headers = {"Authorization": f"Bearer {token}"}
+        metrics: List[Dict[str, Any]] = []
+        try:
+            from botex.providers.http_pool import get_sync_client
+
+            client = get_sync_client()
+            page_token = ""
+            for _page in range(3):
+                params = {"pageToken": page_token} if page_token else None
+                resp = client.get(url, headers=headers, params=params, timeout=8.0)
+                status = getattr(resp, "status_code", 200)
+                if isinstance(status, int) and status >= 400:
+                    return (), f"Vertex quota lookup unavailable (HTTP {status})"
+                body = resp.json()
+                if not isinstance(body, dict):
+                    break
+                page_metrics = body.get("metrics")
+                if isinstance(page_metrics, list):
+                    metrics.extend(item for item in page_metrics if isinstance(item, dict))
+                page_token = str(body.get("nextPageToken") or "")
+                if not page_token:
+                    break
+            return self._parse_quota_windows({"metrics": metrics}, self._location(self.config)), ""
+        except Exception as exc:
+            return (), f"Vertex quota lookup unavailable ({type(exc).__name__})"
+
+    def _ledger_spend_usd(self) -> float:
+        try:
+            from botex.providers.analytics import load_analytics
+        except ImportError:
+            return 0.0
+        try:
+            records = load_analytics() or []
+        except Exception:
+            return 0.0
+        since_raw = str(self.config.get("credit_grant_since") or "").strip()
+        since_date = None
+        if since_raw:
+            try:
+                since_date = date.fromisoformat(since_raw[:10])
+            except ValueError:
+                since_date = None
+        total = 0.0
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            if str(record.get("provider") or "").strip().lower() != "vertex":
+                continue
+            if since_date is not None:
+                stamp = str(record.get("timestamp") or "")
+                try:
+                    record_date = date.fromisoformat(stamp[:10])
+                except ValueError:
+                    continue
+                if record_date < since_date:
+                    continue
+            cost = _safe_float(record.get("cost_usd"))
+            if cost is not None and cost > 0:
+                total += cost
+        return round(total, 6)
+
+    def get_credits(self, api_key: Optional[str] = None) -> CreditsInfo:
+        project_raw = self._project_id(self.config)
+        location_raw = self._location(self.config)
+        token = str(api_key) if api_key else self._get_adc_token()
+        if not project_raw or not token:
+            return CreditsInfo(
+                supported=False,
+                provider=self.name,
+                label="Google Cloud Vertex AI (ADC not configured)",
+                error="Set GOOGLE_APPLICATION_CREDENTIALS and GOOGLE_CLOUD_PROJECT",
+            )
+        try:
+            project_id = self._validate_project_id(project_raw)
+            location = self._validate_location(location_raw)
+        except ValueError as exc:
+            return CreditsInfo(
+                supported=False,
+                provider=self.name,
+                label="Google Cloud Vertex AI (invalid configuration)",
+                error=str(exc),
+            )
+        quota_windows, quota_error = self._fetch_quota_windows(project_id, token)
+        usage_usd = self._ledger_spend_usd()
+        grant = _safe_float(self.config.get("credit_grant_usd"))
+        limit_usd = grant if grant is not None and grant > 0 else None
+        resets_at = str(self.config.get("credit_grant_expires_at") or "").strip() or None
+        limit_remaining = None
+        if limit_usd is not None:
+            limit_remaining = round(max(0.0, limit_usd - usage_usd), 6)
+        supported = limit_usd is not None or bool(quota_windows) or usage_usd > 0
+        raw_data = {
+            "quota": {"available": not quota_error, "window_count": len(quota_windows)},
+            "ledger": {"spend_usd": usage_usd},
+        }
+        if limit_usd is not None:
+            raw_data["credit_grant"] = {
+                "limit_usd": limit_usd,
+                "expires_at": resets_at,
+                "since": str(self.config.get("credit_grant_since") or "") or None,
+            }
+        return CreditsInfo(
+            supported=supported,
+            provider=self.name,
+            usage_usd=usage_usd,
+            spend_usd=usage_usd,
+            limit_usd=limit_usd,
+            limit_remaining_usd=limit_remaining,
+            balance_usd=None,
+            is_free_tier=False,
+            label=f"Vertex AI ({project_id} · {location})",
+            error=quota_error or None,
+            raw_data=raw_data,
+            units="usd",
+            quota_windows=quota_windows,
+            resets_at=resets_at,
+        )
+
+
 class GroqProvider(BaseProvider):
     """Adapter for GroqCloud's OpenAI-compatible API.
 
@@ -2005,6 +2526,9 @@ class ProviderRegistry:
         cls.register("google", GoogleAIStudioProvider)
         cls.register("aistudio", GoogleAIStudioProvider)
         cls.register("gemini", GoogleAIStudioProvider)
+        cls.register("vertex", VertexAIProvider)
+        cls.register("vertexai", VertexAIProvider)
+        cls.register("vertex-ai", VertexAIProvider)
         cls.register("generic_openai", GenericOpenAIProvider)
         cls.register("generic", GenericOpenAIProvider)
         cls.register("openai", GenericOpenAIProvider)

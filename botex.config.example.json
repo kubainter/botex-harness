@@ -189,6 +189,37 @@
           "Qwen3.5-9B-OBLITERATED.i1-Q4_K_M"
         ]
       }
+    },
+    "vertex": {
+      "auth_mode": "adc",
+      "location": "global",
+      "allow_as_fallback": false,
+      "capabilities": {
+        "google/gemini-3-flash-preview": {
+          "supports_tools": true,
+          "context_length": 1048576
+        },
+        "google/gemini-3.1-pro-preview": {
+          "supports_tools": true,
+          "context_length": 1048576
+        }
+      },
+      "models": {
+        "default": "google/gemini-3-flash-preview",
+        "coding": "google/gemini-3.1-pro-preview",
+        "fast": "google/gemini-3-flash-preview"
+      },
+      "model_fallbacks": {
+        "default": [
+          "google/gemini-3.1-pro-preview"
+        ],
+        "coding": [
+          "google/gemini-3-flash-preview"
+        ],
+        "fast": [
+          "google/gemini-3.1-pro-preview"
+        ]
+      }
     }
   },
   "engine": {
@@ -304,6 +335,12 @@
       "burst_multiplier": 1.5,
       "cooldown_s": 30
     },
+    "vertex": {
+      "rpm": 60,
+      "tpm": 1000000,
+      "burst_multiplier": 1.5,
+      "cooldown_s": 30
+    },
     "openrouter": {
       "rpm": 200,
       "tpm": 2000000,
@@ -318,6 +355,7 @@
       "google",
       "cloudflare",
       "groq",
+      "vertex",
       "openrouter"
     ],
     "nvidia": [
@@ -325,6 +363,7 @@
       "google",
       "cloudflare",
       "groq",
+      "vertex",
       "openrouter"
     ],
     "google": [
@@ -332,6 +371,7 @@
       "nvidia",
       "cloudflare",
       "groq",
+      "vertex",
       "openrouter"
     ],
     "groq": [
@@ -339,6 +379,7 @@
       "nvidia",
       "google",
       "cloudflare",
+      "vertex",
       "openrouter"
     ],
     "cloudflare": [
@@ -346,6 +387,7 @@
       "nvidia",
       "google",
       "groq",
+      "vertex",
       "openrouter"
     ]
   },

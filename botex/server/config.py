@@ -450,6 +450,37 @@ DEFAULTS: Dict[str, Any] = {
                 "fast": "bielik:11b",
             },
         },
+        "vertex": {
+            "default": False,
+            "auth_mode": "adc",
+            "location": "global",
+            "allow_as_fallback": False,
+            "zdr": {"enabled": False},
+            "extra_body": {},
+            "retry": {"enabled": True, "max_waits": 2, "max_wait_s": 60.0, "jitter_s": 1.5},
+            "denylist": [],
+            "profile_denylists": {},
+            "capabilities": {
+                "google/gemini-3-flash-preview": {
+                    "supports_tools": True,
+                    "context_length": 1048576,
+                },
+                "google/gemini-3.1-pro-preview": {
+                    "supports_tools": True,
+                    "context_length": 1048576,
+                },
+            },
+            "models": {
+                "default": "google/gemini-3-flash-preview",
+                "coding": "google/gemini-3.1-pro-preview",
+                "fast": "google/gemini-3-flash-preview",
+            },
+            "model_fallbacks": {
+                "default": ["google/gemini-3.1-pro-preview"],
+                "coding": ["google/gemini-3-flash-preview"],
+                "fast": ["google/gemini-3.1-pro-preview"],
+            },
+        },
     },
     "engine": {
         "max_turns": 15,
@@ -783,7 +814,15 @@ DEFAULTS: Dict[str, Any] = {
     # When new providers are added to `providers`, add them here too.
     "catalog_sync": {
         "enabled": True,
-        "providers": ["google", "groq", "nvidia", "cloudflare", "openrouter", "openrouter-free"],
+        "providers": [
+            "google",
+            "groq",
+            "nvidia",
+            "cloudflare",
+            "vertex",
+            "openrouter",
+            "openrouter-free",
+        ],
         "timeout_s": 10.0,
         # Minimum seconds between live syncs. Night-Pulse can loop every 60s
         # in continuous mode — without this gate each cycle would hit every
@@ -1088,6 +1127,13 @@ _PROVIDER_ALIASES: Dict[str, str] = {
     "cf-workers-ai": "cloudflare",
     "cf_workers_ai": "cloudflare",
     "cfai": "cloudflare",
+    "vertex": "vertex",
+    "vertexai": "vertex",
+    "vertex-ai": "vertex",
+    "vertex_ai": "vertex",
+    "google-vertex": "vertex",
+    "google_vertex": "vertex",
+    "gcp-vertex": "vertex",
 }
 
 

@@ -37,6 +37,7 @@ def _cache_file():
 
 DEFAULT_TTL_H = 24.0
 _HTTP_TIMEOUT = 10
+REFERENCE_PRICING_CATALOG_URL = "https://openrouter.ai/api/v1"
 
 
 def _fetch_catalog(base_url: str, api_key: str = "") -> Dict[str, Dict[str, Any]]:
@@ -265,9 +266,7 @@ def check_model_price(
         _paid_allowlisted(model, pricing_cfg)
     )
 
-    base_url = provider_cfg.get("base_url", "")
-    if not base_url:
-        return True, ""
+    base_url = (provider_cfg.get("base_url") or "").strip()
 
     # Operator-declared prices win over the catalog when explicitly set on a
     # paid provider.
@@ -280,15 +279,27 @@ def check_model_price(
             price = (float(over.get("input")), float(over.get("output")))
         except (TypeError, ValueError, OverflowError):
             price = None
-    if price is None:
+    ttl_h = float(pricing_cfg.get("cache_ttl_hours", DEFAULT_TTL_H))
+    if price is None and base_url:
         catalog = load_catalog(
             base_url,
             api_key=api_key,
-            ttl_hours=float(pricing_cfg.get("cache_ttl_hours", DEFAULT_TTL_H)),
+            ttl_hours=ttl_h,
         )
         price = model_price(catalog, model)
         if price is None and bare_model != model:
             price = model_price(catalog, bare_model)
+    if price is None and base_url.rstrip("/") != REFERENCE_PRICING_CATALOG_URL.rstrip("/"):
+        ref_catalog = load_catalog(
+            REFERENCE_PRICING_CATALOG_URL,
+            api_key="",
+            ttl_hours=ttl_h,
+        )
+        price = model_price(ref_catalog, model)
+        if price is None and bare_model != model:
+            price = model_price(ref_catalog, bare_model)
+        if price is None and bare_model.startswith("gemini-"):
+            price = model_price(ref_catalog, f"google/{bare_model}")
 
     if price is None:
         if needs_paid_consent:

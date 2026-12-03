@@ -90,7 +90,10 @@
             </span>
             <span
               v-else-if="selectedModel && selectedProviderLabel"
-              class="hidden md:inline-block px-1.5 py-px rounded text-xs font-mono text-slate-300 bg-botex-900 border border-botex-700 shrink-0"
+              :class="[
+                'hidden md:inline-block px-1.5 py-px rounded text-xs font-mono border shrink-0',
+                selectedProviderBadgeClass
+              ]"
             >
               {{ selectedProviderLabel }}
             </span>
@@ -406,9 +409,27 @@ const selectedProviderLabel = computed(() => {
   if (selectedProvider.value === 'openrouter-free') return 'OR Free'
   if (selectedProvider.value === 'nvidia') return 'NIM'
   if (selectedProvider.value === 'google') return 'AI Studio'
+  if (selectedProvider.value === 'vertex') return 'Vertex AI'
   if (selectedProvider.value === 'ollama') return 'Ollama'
   if (selectedProvider.value === 'openrouter') return 'OpenRouter'
   return selectedProvider.value || ''
+})
+
+const selectedProviderBadgeClass = computed(() => {
+  switch (selectedProvider.value) {
+    case 'openrouter-free':
+      return 'bg-emerald-950/60 text-emerald-300 border-emerald-600/40'
+    case 'nvidia':
+      return 'bg-lime-950/60 text-lime-300 border-lime-600/40'
+    case 'google':
+      return 'bg-blue-950/60 text-blue-300 border-blue-600/40'
+    case 'vertex':
+      return 'bg-amber-950/60 text-amber-300 border-amber-600/40'
+    case 'ollama':
+      return 'bg-purple-950/60 text-purple-300 border-purple-600/40'
+    default:
+      return 'bg-botex-900 text-slate-300 border-botex-700'
+  }
 })
 
 const quickPrompts = [

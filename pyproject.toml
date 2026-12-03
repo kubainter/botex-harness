@@ -24,6 +24,9 @@ dependencies = [
     # httpx2<2.16 leaks response-stream async generators on SSE/chat
     # completions ("generator didn't stop after athrow()" at shutdown).
     "httpx2>=2.16.0",
+    "google-auth>=2.35",
+    # google.auth.transport.requests is an optional-extra import upstream.
+    "requests>=2.34,<3",
     # Multiline/bracketed-paste input for interactive CLI prompts.
     "prompt_toolkit>=3.0",
 ]
