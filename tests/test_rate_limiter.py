@@ -1148,6 +1148,7 @@ def test_engine_run_records_requests_and_tokens_in_rate_limiter(monkeypatch, tmp
     st = limiter.stats()["groq"]
     assert st["requests_consumed"] == 1
     assert st["tokens_consumed"] == 150
+    assert st["tokens_reserved"] > 0
     assert st["tokens_available"] == pytest.approx(7850.0)
 
 
@@ -1208,3 +1209,104 @@ def test_chat_stream_records_requests_and_tokens_in_rate_limiter(monkeypatch):
     assert st["requests_consumed"] == 1
     assert st["tokens_consumed"] == 420
     assert st["tokens_available"] == pytest.approx(149580.0)
+
+
+def test_record_usage_reconciles_over_and_under_reservation():
+    limiter, _ = _limiter({"prov": {"rpm": 60.0, "tpm": 1000.0, "burst_multiplier": 1.0}})
+    asyncio.run(limiter.acquire("prov", est_tokens=200))
+    limiter.record_usage("prov", {"total_tokens": 150}, reserved_tokens=200)
+    st = limiter.stats()["prov"]
+    assert st["tokens_consumed"] == 150
+    assert st["tokens_reserved"] == 200
+    assert st["tokens_available"] == pytest.approx(850.0)
+
+    asyncio.run(limiter.acquire("prov", est_tokens=100))
+    limiter.record_usage("prov", {"total_tokens": 250}, reserved_tokens=100)
+    st = limiter.stats()["prov"]
+    assert st["tokens_consumed"] == 400
+    assert st["tokens_reserved"] == 300
+    assert st["tokens_available"] == pytest.approx(600.0)
+
+
+def test_acquire_caps_est_tokens_at_bucket_capacity():
+    limiter, _ = _limiter({"groq": {"rpm": 30.0, "tpm": 8000.0, "burst_multiplier": 1.0}})
+    waited = asyncio.run(limiter.acquire("groq", est_tokens=50000))
+    assert waited == 0.0
+    st = limiter.stats()["groq"]
+    assert st["tokens_reserved"] == 8000
+    assert st["tokens_available"] == pytest.approx(0.0)
+
+
+def test_engine_run_refunds_reserved_tokens_on_retry(monkeypatch, tmp_path):
+    """A failed first attempt must refund its TPM reservation before retry."""
+    from botex.core import engine
+
+    limiter, _ = _limiter({"groq": {"rpm": 30.0, "tpm": 8000.0, "burst_multiplier": 1.0}})
+    monkeypatch.setattr("botex.providers.rate_limiter.get_rate_limiter", lambda: limiter)
+
+    final_resp = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content="STATUS: DONE\nok", tool_calls=None),
+                finish_reason="stop",
+                index=0,
+            )
+        ],
+        usage=SimpleNamespace(prompt_tokens=110, completion_tokens=40, total_tokens=150),
+        model="openai/gpt-oss-120b",
+        id="chatcmpl-rl-retry-1",
+    )
+
+    class _RawResp:
+        headers = {}
+
+        def parse(self):
+            return final_resp
+
+    attempts = 0
+
+    async def _wr_create(**_kw):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("503 Service Unavailable")
+        return _RawResp()
+
+    async def _retry_once(_adapter, fn, *_a, **_k):
+        try:
+            return await fn()
+        except RuntimeError:
+            return await fn()
+
+    fake = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=AsyncMock(return_value=final_resp),
+                with_raw_response=SimpleNamespace(create=_wr_create),
+            )
+        )
+    )
+    monkeypatch.setattr(engine, "AsyncOpenAI", lambda **_: fake)
+    monkeypatch.setattr(engine, "call_with_backoff", _retry_once)
+    monkeypatch.setattr(engine, "check_model_price", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(engine, "check_model_tools", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(engine, "check_budget_limit", lambda *a, **k: (False, 0.0))
+    monkeypatch.setattr(engine, "log_run", lambda **kw: {"cost_usd": 0.0})
+    monkeypatch.setattr(engine, "print_run_summary", lambda *a, **k: None)
+
+    result = asyncio.run(
+        engine.run_botex_task(
+            task="rate limiter retry refund check",
+            workspace_dir=str(tmp_path),
+            model="openai/gpt-oss-120b",
+            api_key="gsk_test",
+            provider="groq",
+            mode="readonly",
+        )
+    )
+    assert result["status"] == "DONE", result
+    assert attempts == 2
+    st = limiter.stats()["groq"]
+    assert st["requests_consumed"] == 2
+    assert st["tokens_consumed"] == 150
+    assert st["tokens_available"] == pytest.approx(7850.0)

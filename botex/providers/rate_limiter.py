@@ -258,6 +258,10 @@ class TokenBucket:
         self._refill()
         self._tokens -= max(0.0, float(amount))
 
+    def refund(self, amount: float) -> None:
+        self._refill()
+        self._tokens = min(self._capacity, self._tokens + max(0.0, float(amount)))
+
     async def acquire(self, amount: float = 1.0) -> float:
         """Book ``amount`` tokens, sleeping off the deficit. Returns wait seconds."""
         amount = float(amount)
@@ -551,8 +555,12 @@ class ProviderRateLimiter:
         est = _pos(est_tokens)
         bucket = self._tok_bucket(name)
         if bucket is not None and est > 0.0:
-            waited += await bucket.acquire(est)
-            self._tokens_reserved[name] = self._tokens_reserved.get(name, 0) + int(est)
+            effective_est = min(est, bucket.capacity)
+            if effective_est > 0.0:
+                waited += await bucket.acquire(effective_est)
+                self._tokens_reserved[name] = self._tokens_reserved.get(name, 0) + int(
+                    effective_est
+                )
         self._requests_consumed[name] = self._requests_consumed.get(name, 0) + 1
         self._throttle_wait_ms[name] = self._throttle_wait_ms.get(name, 0.0) + waited * 1000.0
         return waited
@@ -579,7 +587,16 @@ class ProviderRateLimiter:
         self._persist_cooldowns()
         return wait
 
-    def record_tokens(self, provider: str, tokens: float) -> None:
+    def refund_reserved(self, provider: str, reserved_tokens: float) -> None:
+        reserved = _pos(reserved_tokens)
+        if reserved <= 0.0:
+            return
+        name = _norm_name(provider)
+        bucket = self._tok_bucket(name)
+        if bucket is not None and bucket.capacity > 0.0:
+            bucket.refund(min(reserved, bucket.capacity))
+
+    def record_tokens(self, provider: str, tokens: float, *, reserved_tokens: float = 0.0) -> None:
         """Retroactively charge measured token usage to the provider's TPM bucket."""
         amount = _pos(tokens)
         if amount <= 0.0:
@@ -588,9 +605,14 @@ class ProviderRateLimiter:
         self._tokens_consumed[name] = self._tokens_consumed.get(name, 0) + int(amount)
         bucket = self._tok_bucket(name)
         if bucket is not None:
-            bucket.charge(amount)
+            reserved = min(_pos(reserved_tokens), bucket.capacity) if bucket.capacity > 0.0 else 0.0
+            delta = amount - reserved
+            if delta > 0.0:
+                bucket.charge(delta)
+            elif delta < 0.0:
+                bucket.refund(-delta)
 
-    def record_usage(self, provider: str, usage: Any) -> int:
+    def record_usage(self, provider: str, usage: Any, *, reserved_tokens: float = 0.0) -> int:
         """Extract total tokens from a response ``usage`` object/dict and charge TPM."""
         if usage is None:
             return 0
@@ -605,7 +627,7 @@ class ProviderRateLimiter:
             total = _pos(_get_field("prompt_tokens")) + _pos(_get_field("completion_tokens"))
         if total <= 0.0:
             return 0
-        self.record_tokens(provider, total)
+        self.record_tokens(provider, total, reserved_tokens=reserved_tokens)
         return int(total)
 
     # -- observed per-(provider, model) guards --------------------------------

@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -1538,6 +1539,7 @@ async def _base_lifespan(app: FastAPI):
     brief_curator_task: Optional[asyncio.Task] = None
     if get_bots_config().get("brief_curator_enabled", True):
         brief_curator_task = asyncio.create_task(_brief_curator_loop())
+    lease_sweeper_task = asyncio.create_task(_host_lease_sweeper_loop())
     try:
         yield
     finally:
@@ -1562,6 +1564,9 @@ async def _base_lifespan(app: FastAPI):
             brief_curator_task.cancel()
             with suppress(asyncio.CancelledError):
                 await brief_curator_task
+        lease_sweeper_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await lease_sweeper_task
         try:
             from botex.providers.http_pool import close_http_pool
 
@@ -4831,6 +4836,45 @@ async def sweep_expired_host_leases(
         else:
             queue_pending_host_fence(stale_host, event)
     return failovers
+
+
+_HOST_LEASE_SWEEP_DEFAULT_INTERVAL_S = 60.0
+_HOST_LEASE_SWEEP_MIN_INTERVAL_S = 5.0
+
+
+async def _host_lease_sweeper_loop(interval_s: Optional[float] = None) -> None:
+    if interval_s is None:
+        raw = os.environ.get("BOTEX_HOST_LEASE_SWEEP_INTERVAL_S", "").strip()
+        if raw:
+            try:
+                parsed = float(raw)
+            except ValueError:
+                parsed = _HOST_LEASE_SWEEP_DEFAULT_INTERVAL_S
+            if not math.isfinite(parsed):
+                parsed = _HOST_LEASE_SWEEP_DEFAULT_INTERVAL_S
+        else:
+            parsed = _HOST_LEASE_SWEEP_DEFAULT_INTERVAL_S
+        if parsed <= 0:
+            return
+        sleep_s = max(_HOST_LEASE_SWEEP_MIN_INTERVAL_S, parsed)
+    else:
+        if not math.isfinite(interval_s) or interval_s <= 0:
+            return
+        sleep_s = float(interval_s)
+
+    while True:
+        await asyncio.sleep(sleep_s)
+        try:
+            failovers = await sweep_expired_host_leases()
+            if failovers:
+                logger.info(
+                    "Host lease sweeper fenced %d expired lease(s).",
+                    len(failovers),
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Host lease sweeper tick failed: %s", type(exc).__name__)
 
 
 # SQLite error families that mean "this vault index cannot be read right now"

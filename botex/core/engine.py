@@ -124,6 +124,7 @@ try:
         tool_allowed,
     )
     from .context_guard import compact_verification_summary
+    from .context_inclusion import DeterministicSignalGate as ContextCompressor
     from .contracts import (
         STATUS_FAILURE_KIND,
         classify_api_error,
@@ -183,6 +184,7 @@ except (ImportError, ValueError):
         workspace_unmappable_result,
     )
     from context_guard import compact_verification_summary
+    from context_inclusion import DeterministicSignalGate as ContextCompressor
     from contracts import (
         STATUS_FAILURE_KIND,
         classify_api_error,
@@ -803,6 +805,37 @@ def _normalize_track_path(p: str, root: Path) -> Optional[str]:
         return resolve_safe_path(root, p).relative_to(root).as_posix()
     except Exception:
         return None
+
+
+def _compress_tool_result_for_prompt(fn_name: str, tool_result: Dict[str, Any]) -> Dict[str, Any]:
+    if fn_name != "run_command" or not isinstance(tool_result, dict):
+        return tool_result
+
+    with contextlib.suppress(Exception):
+        compressed_result = dict(tool_result)
+        returncode = tool_result.get("returncode")
+        if returncode is None:
+            returncode = tool_result.get("exit_code")
+        failed = tool_result.get("ok") is False or (returncode is not None and returncode != 0)
+        for key in ("stdout", "stderr"):
+            raw_text = tool_result.get(key)
+            if not isinstance(raw_text, str) or len(raw_text) <= 600:
+                continue
+            compressed_text = ContextCompressor.collapse_passed_tests(raw_text)
+            if failed and len(compressed_text) > 2000:
+                trace = ContextCompressor.pinpoint_failure_trace(raw_text)
+                if trace and "failure_pinpoint" not in compressed_result:
+                    compressed_result["failure_pinpoint"] = trace
+            if len(compressed_text) < len(raw_text):
+                compressed_result[key] = compressed_text
+
+        stdout = tool_result.get("stdout")
+        if isinstance(stdout, str) and "diff --git " in stdout and len(stdout) > 2000:
+            manifest = ContextCompressor.prune_diff_to_ast_manifest(stdout)
+            if manifest.get("symbols"):
+                compressed_result["diff_ast_manifest"] = manifest
+        return compressed_result
+    return tool_result
 
 
 def _extract_done_payload(text: str, path: str) -> Optional[str]:
@@ -1847,9 +1880,13 @@ async def run_botex_task(
                         )
                 if last_result.get("rollback_reason"):
                     in_flight_state.record_rollback_reason(str(last_result["rollback_reason"]))
+                handoff_state = copy.copy(in_flight_state)
+                handoff_state.observations = ContextCompressor.deduplicate_observations(
+                    in_flight_state.observations
+                )
                 if Path(workspace_dir).is_dir():
                     save_inflight_checkpoint(in_flight_state, workspace_dir)
-                handoff_context = in_flight_state.format_handoff_context()
+                handoff_context = handoff_state.format_handoff_context()
 
                 # Hard stop on unverified rollback from _rollback_attempt:
                 # workspace is now frozen — never retry or failover.
@@ -3271,6 +3308,17 @@ async def _run_botex_task_once_impl(
         if response_format is not None:
             create_kwargs["response_format"] = response_format
 
+        _turn_est_tokens = (
+            est_prompt_tokens
+            if turn == 1
+            else max(
+                1,
+                sum(len(str(m.get("content") or "")) for m in send_messages if isinstance(m, dict))
+                // 3,
+            )
+        )
+        _turn_reserved_tokens = 0
+
         # The retry unit wraps create() AND the full stream collection —
         # a mid-stream failure escapes a wrapper that only covers create().
         # Retried errors are unbilled rejections (429/conn, Google 503
@@ -3278,14 +3326,21 @@ async def _run_botex_task_once_impl(
         async def _run_model_request(
             _use_stream: bool = use_stream,
             _create_kwargs: Dict[str, Any] = create_kwargs,
+            _est_tokens: int = _turn_est_tokens,
         ) -> Any:
+            nonlocal _turn_reserved_tokens
             from botex.providers.rate_limiter import (
                 consume_admission_acquired,
                 get_rate_limiter,
             )
 
+            _acquired_est = 0
             if not consume_admission_acquired(provider_name):
-                await get_rate_limiter().acquire(provider_name)
+                await get_rate_limiter().acquire(provider_name, est_tokens=_est_tokens)
+                _acquired_est = _est_tokens
+                _turn_reserved_tokens = _est_tokens
+            else:
+                _turn_reserved_tokens = 0
 
             # Header telemetry (plan 049): real AsyncOpenAI clients expose
             # with_raw_response; compatible fakes/servers without it keep the
@@ -3335,35 +3390,42 @@ async def _run_botex_task_once_impl(
                                 await _close_res
                 return normalize_streaming_chunks(chunks, raw_model=model)
 
-            if _use_stream:
-                # with_raw_response buffers the whole SSE body before parse();
-                # with_streaming_response yields headers immediately and keeps
-                # the stream live (TTFT + ReadTimeout on slow models).
-                _wsr = getattr(client.chat.completions, "with_streaming_response", None)
-                if _wsr is not None:
-                    try:
-                        async with _wsr.create(**_create_kwargs) as raw_resp:
-                            get_rate_limiter().observe_headers(
-                                provider_name, getattr(raw_resp, "headers", None), model
-                            )
-                            parsed = raw_resp.parse()
-                            if inspect.isawaitable(parsed):
-                                parsed = await parsed
-                            if hasattr(parsed, "__aiter__"):
-                                return await _collect_stream(parsed)
-                            return normalize_response(parsed)
-                    except BaseException as e:
-                        normalize_api_error_shape(e)
-                        _observe_error_headers(e)
-                        raise
-                stream_resp = await _create_with_headers()
-                if hasattr(stream_resp, "__aiter__"):
-                    return await _collect_stream(stream_resp)
-                if hasattr(stream_resp, "__iter__") and not hasattr(stream_resp, "choices"):
-                    return normalize_streaming_chunks(list(stream_resp), raw_model=model)
-                return normalize_response(stream_resp)
-            raw_api_resp = await _create_with_headers()
-            return normalize_response(raw_api_resp)
+            try:
+                if _use_stream:
+                    # with_raw_response buffers the whole SSE body before parse();
+                    # with_streaming_response yields headers immediately and keeps
+                    # the stream live (TTFT + ReadTimeout on slow models).
+                    _wsr = getattr(client.chat.completions, "with_streaming_response", None)
+                    if _wsr is not None:
+                        try:
+                            async with _wsr.create(**_create_kwargs) as raw_resp:
+                                get_rate_limiter().observe_headers(
+                                    provider_name, getattr(raw_resp, "headers", None), model
+                                )
+                                parsed = raw_resp.parse()
+                                if inspect.isawaitable(parsed):
+                                    parsed = await parsed
+                                if hasattr(parsed, "__aiter__"):
+                                    return await _collect_stream(parsed)
+                                return normalize_response(parsed)
+                        except BaseException as e:
+                            normalize_api_error_shape(e)
+                            _observe_error_headers(e)
+                            raise
+                    stream_resp = await _create_with_headers()
+                    if hasattr(stream_resp, "__aiter__"):
+                        return await _collect_stream(stream_resp)
+                    if hasattr(stream_resp, "__iter__") and not hasattr(stream_resp, "choices"):
+                        return normalize_streaming_chunks(list(stream_resp), raw_model=model)
+                    return normalize_response(stream_resp)
+                raw_api_resp = await _create_with_headers()
+                return normalize_response(raw_api_resp)
+            except BaseException:
+                if _acquired_est > 0:
+                    with contextlib.suppress(Exception):
+                        get_rate_limiter().refund_reserved(provider_name, _acquired_est)
+                    _turn_reserved_tokens = 0
+                raise
 
         def _on_retry_wait(delay, exc):
             sys.stderr.write(
@@ -3518,7 +3580,9 @@ async def _run_botex_task_once_impl(
         with contextlib.suppress(Exception):
             from botex.providers.rate_limiter import get_rate_limiter
 
-            get_rate_limiter().record_usage(provider_name, usage)
+            get_rate_limiter().record_usage(
+                provider_name, usage, reserved_tokens=_turn_reserved_tokens
+            )
         if getattr(usage, "cost_usd", None) is not None:
             inline_cost_usd += float(usage.cost_usd)
             has_inline_cost = True
@@ -4631,11 +4695,12 @@ async def _run_botex_task_once_impl(
                 ok=bool(isinstance(tool_result, dict) and tool_result.get("ok")),
                 turn=_turn,
             )
+            prompt_payload = _compress_tool_result_for_prompt(fn_name, tool_result)
             messages.append(
                 {
                     "role": "tool",
                     "tool_call_id": tc.id,
-                    "content": json.dumps(tool_result, ensure_ascii=False),
+                    "content": json.dumps(prompt_payload, ensure_ascii=False),
                 }
             )
             if fn_name in ("run_command", "read_file", "read_file_lines"):
