@@ -1676,6 +1676,8 @@ async def run_botex_task(
         elif isinstance(configured_fb, str) and configured_fb != _zdr_pname:
             fallback_providers = [configured_fb]
         # Free/quota providers never silently spill over into paid openrouter.
+        # Non-openrouter providers may opt in via allow_as_fallback=true when
+        # their host credentials actually resolve (e.g. Vertex AI ADC).
         _free_quota_providers = {
             "openrouter-free",
             "nvidia",
@@ -1685,7 +1687,21 @@ async def run_botex_task(
             "cloudflare",
         }
         if _zdr_pname in _free_quota_providers:
-            fallback_providers = [p for p in fallback_providers if p in _free_quota_providers]
+            _providers_map = cfg.get("providers") if isinstance(cfg, dict) else {}
+            _secrets_map = cfg.get("secrets") if isinstance(cfg, dict) else {}
+            _allowed_fb: List[str] = []
+            for p in fallback_providers:
+                if p in _free_quota_providers:
+                    _allowed_fb.append(p)
+                elif p != "openrouter":
+                    p_cfg = _providers_map.get(p) if isinstance(_providers_map, dict) else None
+                    if (
+                        isinstance(p_cfg, dict)
+                        and p_cfg.get("allow_as_fallback")
+                        and resolve_api_key(None, p, p_cfg, _secrets_map)
+                    ):
+                        _allowed_fb.append(p)
+            fallback_providers = _allowed_fb
 
     candidate_list: List[str] = list(candidates)
     candidate_idx = 0
@@ -2675,6 +2691,7 @@ async def _run_botex_task_once_impl(
 
     # 3. Provider API client (OpenAI-compatible)
     # Key resolution: explicit param -> provider's env var -> secrets.<provider>_api_key
+    _explicit_api_key = api_key
     key_env = provider_cfg.get("api_key_env") or "OPENROUTER_API_KEY"
     api_key = resolve_api_key(
         api_key, provider_name, provider_cfg, load_config().get("secrets", {})
@@ -2686,23 +2703,40 @@ async def _run_botex_task_once_impl(
         if fallback:
             api_key = fallback
     if not api_key:
+        if str(provider_cfg.get("auth_mode") or "").strip().lower() == "adc":
+            missing_msg = (
+                f"Missing ADC credentials or project_id for provider '{provider_name}'. "
+                "Set GOOGLE_APPLICATION_CREDENTIALS and GOOGLE_CLOUD_PROJECT."
+            )
+        else:
+            missing_msg = (
+                f"Missing API key for provider '{provider_name}'. Set {key_env} (env), "
+                f".env in the project directory, or 'secrets.{provider_name}_api_key' "
+                "in botex.config.local.json."
+            )
         return {
             "ok": False,
             "task_id": task_id,
             "status": "CONFIG_ERROR",
-            "message": (
-                f"Missing API key for provider '{provider_name}'. Set {key_env} (env), "
-                f".env in the project directory, or 'secrets.{provider_name}_api_key' "
-                "in botex.config.local.json."
-            ),
+            "message": missing_msg,
             "files_touched": [],
             "steps": 0,
         }
 
+    # For ADC providers, pass None when no explicit key was injected so the
+    # provider attaches its auto-refreshing async OAuth2 token callable.
+    _client_api_key = (
+        None
+        if (
+            str(provider_cfg.get("auth_mode") or "").strip().lower() == "adc"
+            and not _explicit_api_key
+        )
+        else api_key
+    )
     client = build_async_client(
         provider_name,
         provider_cfg,
-        api_key,
+        _client_api_key,
         client_factory=AsyncOpenAI,
     )
     # Configured local model ids may be aliases (e.g. Ollama tags, HF slugs)

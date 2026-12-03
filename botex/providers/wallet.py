@@ -342,7 +342,20 @@ class WalletService:
             prov_instance = provider
             prov_name = prov_instance.name
         else:
+            prov_instance = None
             prov_name = str(provider).strip()
+
+        if provider_cfg is None:
+            try:
+                from botex.server.config import load_config
+
+                configured = load_config().get("providers", {}).get(prov_name)
+                if isinstance(configured, dict):
+                    provider_cfg = configured
+            except Exception:
+                pass
+
+        if prov_instance is None:
             try:
                 prov_instance = self.registry.get(prov_name, provider_cfg)
             except Exception:
@@ -359,7 +372,17 @@ class WalletService:
             else prov_instance.resolve_api_key(secrets_cfg=secrets_cfg, provider_cfg=provider_cfg)
         )
 
-        cache_key = self._build_cache_key(prov_name, resolved_key)
+        cache_identity = resolved_key
+        identity_getter = getattr(prov_instance, "wallet_cache_identity", None)
+        if callable(identity_getter):
+            try:
+                configured_identity = identity_getter(provider_cfg)
+                if configured_identity:
+                    cache_identity = str(configured_identity)
+            except Exception:
+                pass
+
+        cache_key = self._build_cache_key(prov_name, cache_identity)
         now = time.time()
 
         if not force_refresh and self.cache_ttl_seconds > 0:

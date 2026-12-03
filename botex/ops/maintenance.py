@@ -775,7 +775,15 @@ def _run_catalog_drift_sync_impl(
     if not bool(sync_cfg.get("enabled", True)):
         return {"status": "disabled"}
 
-    default_providers = ["google", "groq", "nvidia", "cloudflare", "openrouter", "openrouter-free"]
+    default_providers = [
+        "google",
+        "groq",
+        "nvidia",
+        "cloudflare",
+        "vertex",
+        "openrouter",
+        "openrouter-free",
+    ]
     raw_providers = sync_cfg.get("providers")
     if raw_providers is None or not isinstance(raw_providers, (list, tuple)):
         provider_names = list(default_providers)
@@ -1011,7 +1019,15 @@ def _dynamic_candidates_provider_names(cfg: Dict[str, Any], dc_cfg: Dict[str, An
     if isinstance(raw_sync_providers, (list, tuple)):
         base_names = [str(p).strip() for p in raw_sync_providers if str(p).strip()]
     else:
-        base_names = ["google", "groq", "nvidia", "cloudflare", "openrouter", "openrouter-free"]
+        base_names = [
+            "google",
+            "groq",
+            "nvidia",
+            "cloudflare",
+            "vertex",
+            "openrouter",
+            "openrouter-free",
+        ]
     for name in base_names:
         if name.lower() not in seen:
             seen.add(name.lower())

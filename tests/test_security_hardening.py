@@ -48,6 +48,13 @@ def test_mask_secrets_quoted_key_value_pairs():
     assert mask_secrets('"token": "short"') == '"token": "short"'
 
 
+def test_mask_secrets_google_oauth2_access_token():
+    token = "ya29.a0AfH6SMBxExampleToken1234567890"
+    masked = mask_secrets(f"access token: {token}")
+    assert token not in masked
+    assert "[REDACTED]" in masked
+
+
 def test_cloud_cli_refuses_public_bind_without_token(monkeypatch):
     monkeypatch.delenv("BOTEX_ACCESS_TOKEN", raising=False)
     with pytest.raises(SystemExit) as exc:

@@ -1048,3 +1048,71 @@ def test_format_key_status_dict_units_and_quota_windows():
     )
     d_usd_ok = WalletService._format_key_status_dict(info_usd_ok, low_budget_threshold_usd=1.0)
     assert d_usd_ok["low_budget_warning"] is False
+
+
+def test_wallet_uses_provider_cache_identity_over_rotating_key():
+    """TEST-WAL-36: wallet_cache_identity prevents hourly OAuth token rotation from busting cache."""
+
+    class IdentityProbeProvider(BaseProvider):
+        credit_calls = 0
+
+        def resolve_api_key(self, *args: Any, **kwargs: Any) -> str:
+            return "rotating-key"
+
+        def wallet_cache_identity(self, provider_cfg: Optional[Dict[str, Any]] = None) -> str:
+            return "project-id:global"
+
+        def get_credits(self, api_key: Optional[str] = None) -> CreditsInfo:
+            type(self).credit_calls += 1
+            return CreditsInfo(supported=True, provider=self.name, usage_usd=1.0)
+
+    IdentityProbeProvider.credit_calls = 0
+    ProviderRegistry.register("identity-probe", IdentityProbeProvider)
+    service = WalletService(cache_ttl_seconds=60.0)
+
+    first = service.get_credits("identity-probe", provider_cfg={}, api_key="ya29.firsttoken123456")
+    second = service.get_credits(
+        "identity-probe", provider_cfg={}, api_key="ya29.secondtoken123456"
+    )
+
+    assert first is second
+    assert IdentityProbeProvider.credit_calls == 1
+    assert len(service._cache) == 1
+
+
+def test_wallet_loads_provider_config_when_provider_cfg_omitted(monkeypatch: pytest.MonkeyPatch):
+    """TEST-WAL-37: string-provider wallet calls receive providers.<name> config from load_config."""
+    seen_configs = []
+
+    class ConfigProbeProvider(BaseProvider):
+        def resolve_api_key(self, *args: Any, **kwargs: Any) -> str:
+            return "probe-key"
+
+        def get_credits(self, api_key: Optional[str] = None) -> CreditsInfo:
+            return CreditsInfo(
+                supported=False,
+                provider=self.name,
+                label="probe",
+                error="no credits api",
+            )
+
+    class CapturingRegistry:
+        @classmethod
+        def get(cls, name: str, provider_cfg: Optional[Dict[str, Any]] = None) -> BaseProvider:
+            seen_configs.append(provider_cfg)
+            return ConfigProbeProvider(name=name, config=provider_cfg)
+
+    vertex_cfg = {"auth_mode": "adc", "project_id": "test-project", "location": "global"}
+
+    import botex.server.config as server_config
+
+    monkeypatch.setattr(
+        server_config,
+        "load_config",
+        lambda *args, **kwargs: {"providers": {"vertex": vertex_cfg}},
+    )
+    service = WalletService(cache_ttl_seconds=0.0, registry=CapturingRegistry)
+    info = service.get_credits("vertex")
+
+    assert info.provider == "vertex"
+    assert seen_configs == [vertex_cfg]

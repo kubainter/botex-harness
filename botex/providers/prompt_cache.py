@@ -47,6 +47,9 @@ IMPLICIT_PROVIDERS = frozenset(
         "google",
         "aistudio",
         "gemini",
+        "vertex",
+        "vertexai",
+        "vertex-ai",
         "openai",
         "generic_openai",
         "nvidia",
@@ -367,7 +370,7 @@ def _provider_family(provider_name: str) -> str:
         return "openrouter"
     if "nvidia" in prov or "nim" in prov:
         return "nvidia"
-    if "google" in prov or "aistudio" in prov or "gemini" in prov:
+    if "google" in prov or "aistudio" in prov or "gemini" in prov or "vertex" in prov:
         return "gemini"
     if "anthropic" in prov or "claude" in prov:
         return "anthropic"

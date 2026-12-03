@@ -252,7 +252,11 @@ class ModelCatalog:
     @property
     def cache_key(self) -> str:
         """Cache dictionary key corresponding to the provider's base_url."""
-        return mask_secrets(self.provider.base_url.rstrip("/"))
+        try:
+            url = self.provider.base_url
+        except ValueError:
+            return f"{self.provider_name}://unconfigured"
+        return mask_secrets(url.rstrip("/"))
 
     def get_model(self, model_id: str) -> Optional[ModelMetadata]:
         """Lookup model metadata by slug (case-insensitive and trimmed fallback)."""
@@ -594,6 +598,11 @@ _VALID_PROVIDERS_MAP: Dict[str, str] = {
     "workers_ai": "cloudflare",
     "cf-workers-ai": "cloudflare",
     "cf_workers_ai": "cloudflare",
+    # Google Cloud Vertex AI aliases collapse onto the canonical entry.
+    "vertex": "vertex",
+    "vertexai": "vertex",
+    "vertex-ai": "vertex",
+    "vertex_ai": "vertex",
 }
 
 _KNOWN_DISPLAY_NAMES: Dict[str, str] = {
@@ -749,6 +758,7 @@ def get_consolidated_models(
         "google",
         "groq",
         "cloudflare",
+        "vertex",
     ),
     config: Optional[Dict[str, Any]] = None,
     cache_file: Optional[Path | str] = None,
@@ -782,6 +792,7 @@ def get_consolidated_models(
             "google",
             "groq",
             "cloudflare",
+            "vertex",
         )
 
     if (

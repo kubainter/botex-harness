@@ -181,12 +181,18 @@ def _catalog_cache_pricing(model: str) -> Optional[Dict[str, float]]:
         for legacy_key in ("catalog", "models"):
             if isinstance(payload.get(legacy_key), dict):
                 entries.append({legacy_key: payload[legacy_key]})
+        candidate_slugs = {slug}
+        if slug.startswith("gemini-"):
+            candidate_slugs.add(f"google/{slug}")
         for entry in entries:
             raw_catalog = entry.get("catalog") or entry.get("models")
             if not isinstance(raw_catalog, dict):
                 continue
             for mid, data in raw_catalog.items():
-                if not isinstance(mid, str) or mid.strip().removeprefix("models/").lower() != slug:
+                if (
+                    not isinstance(mid, str)
+                    or mid.strip().removeprefix("models/").lower() not in candidate_slugs
+                ):
                     continue
                 meta = _catalog_mod.ModelMetadata.from_dict(
                     data if isinstance(data, dict) else {}, default_id=mid
