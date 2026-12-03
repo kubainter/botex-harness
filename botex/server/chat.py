@@ -1648,6 +1648,9 @@ async def stream_chat_turn(
         if _cache_helper is not None and _cache_policy is not None:
             _send_messages, _ = _cache_helper.apply_prompt_cache(request_messages, _cache_policy)
 
+        from botex.providers.rate_limiter import get_rate_limiter
+
+        _chat_limiter = get_rate_limiter()
         _allow_stream = not provider_forbids_stream(active_provider_name, active_provider_cfg)
         try:
             create_kwargs: dict[str, Any] = {
@@ -1658,9 +1661,12 @@ async def stream_chat_turn(
                 "extra_body": extra_body,
                 "stream": _allow_stream,
             }
+            if _allow_stream:
+                create_kwargs["stream_options"] = {"include_usage": True}
             if use_tools_this_turn:
                 create_kwargs["tools"] = active_tools
                 create_kwargs["tool_choice"] = "auto"
+            await _chat_limiter.acquire(active_provider_name)
             # Retry covers only request creation — once the first chunk
             # has streamed the turn is committed and must not retry.
             response = await call_with_backoff(
@@ -1671,6 +1677,8 @@ async def stream_chat_turn(
         except Exception as exc:
             err_lower = str(exc).lower()
             err_code = _classify_provider_error_code(exc)
+            if err_code == "rate_limited" or "429" in err_lower:
+                _chat_limiter.report_limited(active_provider_name)
             if err_code == "context_length_exceeded" or "maximum context length" in err_lower:
                 _chat_token_budget = max(2048, min(_chat_token_budget // 2, 12000))
                 recovery_messages: list[dict[str, Any]] = [
@@ -1691,6 +1699,7 @@ async def stream_chat_turn(
                 create_kwargs["messages"] = recovery_messages
                 create_kwargs["max_tokens"] = min(max_tokens, 2048)
                 try:
+                    await _chat_limiter.acquire(active_provider_name)
                     response = await call_with_backoff(
                         provider_adapter,
                         lambda _kw=create_kwargs: client.chat.completions.create(**_kw),
@@ -1709,18 +1718,20 @@ async def stream_chat_turn(
             elif use_tools_this_turn and ("tool" in err_lower or "function" in err_lower):
                 tools_supported = False
                 try:
+                    await _chat_limiter.acquire(active_provider_name)
+                    _no_tool_kwargs: dict[str, Any] = {
+                        "model": effective_model,
+                        "messages": _send_messages,
+                        "max_tokens": max_tokens,
+                        "temperature": temperature,
+                        "extra_body": extra_body,
+                        "stream": _allow_stream,
+                    }
+                    if _allow_stream:
+                        _no_tool_kwargs["stream_options"] = {"include_usage": True}
                     response = await call_with_backoff(
                         provider_adapter,
-                        lambda _msgs=_send_messages, _s=_allow_stream: (
-                            client.chat.completions.create(
-                                model=effective_model,
-                                messages=_msgs,
-                                max_tokens=max_tokens,
-                                temperature=temperature,
-                                extra_body=extra_body,
-                                stream=_s,
-                            )
-                        ),
+                        lambda _kw=_no_tool_kwargs: client.chat.completions.create(**_kw),
                         active_provider_cfg,
                     )
                 except Exception as retry_exc:
@@ -1745,9 +1756,15 @@ async def stream_chat_turn(
                 return
 
         # 4. Stream response chunks
+        turn_usage: Any = None
         try:
             if hasattr(response, "__aiter__"):
                 async for chunk in response:
+                    chunk_usage = getattr(chunk, "usage", None) or (
+                        chunk.get("usage") if isinstance(chunk, dict) else None
+                    )
+                    if chunk_usage is not None:
+                        turn_usage = chunk_usage
                     choices = getattr(chunk, "choices", None) or (
                         chunk.get("choices") if isinstance(chunk, dict) else []
                     )
@@ -1854,6 +1871,11 @@ async def stream_chat_turn(
                                     tool_calls_map[idx]["arguments"] += fn_args
             else:
                 # Non-streaming fallback (e.g. sync mock or completion object)
+                resp_usage = getattr(response, "usage", None) or (
+                    response.get("usage") if isinstance(response, dict) else None
+                )
+                if resp_usage is not None:
+                    turn_usage = resp_usage
                 choices = getattr(response, "choices", []) or (
                     response.get("choices") if isinstance(response, dict) else []
                 )
@@ -1928,6 +1950,11 @@ async def stream_chat_turn(
             )
             return
         finally:
+            if turn_usage is not None:
+                try:
+                    _chat_limiter.record_usage(active_provider_name, turn_usage)
+                except Exception:
+                    _log.debug("chat rate-limiter usage recording failed", exc_info=True)
             # Deterministically release the HTTP stream — an unclosed
             # httpx2 stream leaks an async generator that asyncio reports
             # as "didn't stop after athrow()" at shutdown.

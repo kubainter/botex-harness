@@ -27,6 +27,7 @@ window out instead of stampeding the same upstream limit.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import os
 import re
@@ -308,6 +309,26 @@ def parse_rate_limits(raw: Any) -> Dict[str, ProviderLimit]:
     return limits
 
 
+_admission_acquired_provider: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "_botex_rl_admission_provider", default=None
+)
+
+
+def mark_admission_acquired(provider: str) -> None:
+    """Record that the queue admission gate already acquired 1 RPM slot for ``provider``."""
+    name = _norm_name(provider)
+    _admission_acquired_provider.set(name or None)
+
+
+def consume_admission_acquired(provider: str) -> bool:
+    """Consume a prior queue-admission slot if it matches ``provider`` (one-shot)."""
+    name = _norm_name(provider)
+    if name and _admission_acquired_provider.get() == name:
+        _admission_acquired_provider.set(None)
+        return True
+    return False
+
+
 class ProviderRateLimiter:
     """Async per-provider token-bucket limiter with post-429 cooldowns.
 
@@ -568,6 +589,24 @@ class ProviderRateLimiter:
         bucket = self._tok_bucket(name)
         if bucket is not None:
             bucket.charge(amount)
+
+    def record_usage(self, provider: str, usage: Any) -> int:
+        """Extract total tokens from a response ``usage`` object/dict and charge TPM."""
+        if usage is None:
+            return 0
+
+        def _get_field(key: str) -> Any:
+            if isinstance(usage, dict):
+                return usage.get(key)
+            return getattr(usage, key, None)
+
+        total = _pos(_get_field("total_tokens"))
+        if total <= 0.0:
+            total = _pos(_get_field("prompt_tokens")) + _pos(_get_field("completion_tokens"))
+        if total <= 0.0:
+            return 0
+        self.record_tokens(provider, total)
+        return int(total)
 
     # -- observed per-(provider, model) guards --------------------------------
     # Guard timestamps are wall-clock epochs (like _last_429_at) so the

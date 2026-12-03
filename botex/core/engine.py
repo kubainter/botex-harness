@@ -3279,7 +3279,13 @@ async def _run_botex_task_once_impl(
             _use_stream: bool = use_stream,
             _create_kwargs: Dict[str, Any] = create_kwargs,
         ) -> Any:
-            from botex.providers.rate_limiter import get_rate_limiter
+            from botex.providers.rate_limiter import (
+                consume_admission_acquired,
+                get_rate_limiter,
+            )
+
+            if not consume_admission_acquired(provider_name):
+                await get_rate_limiter().acquire(provider_name)
 
             # Header telemetry (plan 049): real AsyncOpenAI clients expose
             # with_raw_response; compatible fakes/servers without it keep the
@@ -3509,6 +3515,10 @@ async def _run_botex_task_once_impl(
         total_completion_tokens += usage.completion_tokens
         total_cached_tokens += usage.cached_tokens
         total_cache_write_tokens += getattr(usage, "cache_write_tokens", 0)
+        with contextlib.suppress(Exception):
+            from botex.providers.rate_limiter import get_rate_limiter
+
+            get_rate_limiter().record_usage(provider_name, usage)
         if getattr(usage, "cost_usd", None) is not None:
             inline_cost_usd += float(usage.cost_usd)
             has_inline_cost = True

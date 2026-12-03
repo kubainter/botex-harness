@@ -438,7 +438,10 @@ async def _try_nvidia(prompt: str, tcfg: dict) -> Optional[str]:
     model = tcfg["model"]
     try:
         from botex.providers import ProviderRegistry
+        from botex.providers.rate_limiter import get_rate_limiter
 
+        limiter = get_rate_limiter()
+        await limiter.acquire("nvidia")
         provider = ProviderRegistry.get("nvidia")
         client = provider.get_client(api_key=api_key)
         extra_body = (
@@ -455,6 +458,7 @@ async def _try_nvidia(prompt: str, tcfg: dict) -> Optional[str]:
             timeout=float(tcfg["timeout_s"]),
             extra_body=extra_body,
         )
+        limiter.record_usage("nvidia", getattr(resp, "usage", None))
         return resp.choices[0].message.content
     except Exception as exc:
         logger.info(
@@ -471,7 +475,10 @@ async def _try_gemini(prompt: str, tcfg: dict) -> Optional[str]:
     model = tcfg["model"]
     try:
         from botex.providers import ProviderRegistry
+        from botex.providers.rate_limiter import get_rate_limiter
 
+        limiter = get_rate_limiter()
+        await limiter.acquire("google")
         provider = ProviderRegistry.get("google")
         client = provider.get_client(api_key=api_key)
         resp = await client.chat.completions.create(
@@ -484,6 +491,7 @@ async def _try_gemini(prompt: str, tcfg: dict) -> Optional[str]:
             max_tokens=RECALL_MAX_TOKENS,
             timeout=float(tcfg["timeout_s"]),
         )
+        limiter.record_usage("google", getattr(resp, "usage", None))
         return resp.choices[0].message.content
     except Exception as exc:
         logger.info(
@@ -500,7 +508,10 @@ async def _try_openrouter_free(prompt: str, tcfg: dict) -> Optional[str]:
     model = tcfg["model"]
     try:
         from botex.providers import ProviderRegistry
+        from botex.providers.rate_limiter import get_rate_limiter
 
+        limiter = get_rate_limiter()
+        await limiter.acquire("openrouter-free")
         provider = ProviderRegistry.get("openrouter-free")
         client = provider.get_client(api_key=api_key)
         resp = await client.chat.completions.create(
@@ -513,6 +524,7 @@ async def _try_openrouter_free(prompt: str, tcfg: dict) -> Optional[str]:
             max_tokens=RECALL_MAX_TOKENS,
             timeout=float(tcfg["timeout_s"]),
         )
+        limiter.record_usage("openrouter-free", getattr(resp, "usage", None))
         return resp.choices[0].message.content
     except Exception as exc:
         logger.info(
