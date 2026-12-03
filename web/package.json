@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "mock": "node mock-server.mjs",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview"
   },
