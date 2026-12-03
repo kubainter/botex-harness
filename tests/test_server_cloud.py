@@ -1201,6 +1201,72 @@ def test_mcp_sse_guard_binds_session_via_writer_delta(_live_mcp_transport):
     assert server_cloud._SSE_SESSION_BINDINGS[new_sid.hex]["ip"] == "198.51.100.9"
 
 
+def test_asgi_guard_suppresses_duplicate_response_start():
+    """A second http.response.start + its error body (shutdown injection)
+    are swallowed; the live stream keeps flowing."""
+    sent = []
+
+    async def inner(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.start", "status": 500, "headers": []})
+        await send({"type": "http.response.body", "body": b"Internal Server Error"})
+        await send({"type": "http.response.body", "body": b"still-streaming"})
+        await send({"type": "http.response.body", "body": b"more-data"})
+
+    async def _receive():
+        return {"type": "http.request", "body": b""}
+
+    async def _send(msg):
+        sent.append(msg)
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/mcp/sse",
+        "query_string": b"",
+        "client": ("203.0.113.60", 50000),
+        "headers": [],
+    }
+    asyncio.run(server_cloud._MCPSseErrorGuard(inner)(scope, _receive, _send))
+    starts = [m for m in sent if m["type"] == "http.response.start"]
+    bodies = [m.get("body") for m in sent if m["type"] == "http.response.body"]
+    assert len(starts) == 1
+    assert bodies == [b"still-streaming", b"more-data"]
+
+
+def test_asgi_guard_suppresses_duplicate_start_on_holder():
+    """_MCPHttpHolder applies the same duplicate-start suppression."""
+    sent = []
+
+    async def fake_app(scope, receive, send):
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"text/event-stream")],
+            }
+        )
+        await send({"type": "http.response.start", "status": 500, "headers": []})
+        await send({"type": "http.response.body", "body": b"err"})
+        await send({"type": "http.response.body", "body": b"chunk"})
+
+    async def _receive():
+        return {"type": "http.request", "body": b""}
+
+    async def _send(msg):
+        sent.append(msg)
+
+    holder = server_cloud._MCPHttpHolder()
+    holder.app = fake_app
+    scope = {"type": "http", "method": "POST", "path": "/mcp/http", "headers": []}
+    asyncio.run(holder(scope, _receive, _send))
+    starts = [m for m in sent if m["type"] == "http.response.start"]
+    assert len(starts) == 1
+    assert (b"x-accel-buffering", b"no") in starts[0]["headers"]
+    bodies = [m.get("body") for m in sent if m["type"] == "http.response.body"]
+    assert bodies == [b"chunk"]
+
+
 def test_mcp_messages_unknown_session_id_rejected(monkeypatch, _live_mcp_transport):
     """session_id not in the transport's active sessions cannot authenticate."""
     monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "master-secret")

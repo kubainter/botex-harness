@@ -1591,6 +1591,7 @@ async def run_botex_task(
             "cost_usd": 0.0,
         }
     last_result: Dict[str, Any] = {}
+    last_non_skipped: Optional[Dict[str, Any]] = None
     attempts: List[Dict[str, Any]] = []
     chain_start = time.time()
     _resolved_kw: Dict[str, Any] = {}
@@ -1753,6 +1754,8 @@ async def run_botex_task(
                         "cost_usd": 0.0,
                     }
                 last_result["zdr_enforced"] = zdr_on
+                if not last_result.get("skipped"):
+                    last_non_skipped = last_result
                 attempt_record = {
                     "model": candidate,
                     "provider": current_prov,
@@ -1762,6 +1765,7 @@ async def run_botex_task(
                     "duration_s": float(last_result.get("duration_s") or 0.0),
                     "cost_usd": float(last_result.get("cost_usd") or 0.0),
                     "zdr_enforced": zdr_on,
+                    "skipped": bool(last_result.get("skipped")),
                 }
                 if _dyn_active:
                     attempt_record["candidate_source"] = _cand_src
@@ -1940,6 +1944,15 @@ async def run_botex_task(
         if Path(workspace_dir).is_dir():
             clear_inflight_checkpoint(chain_task_id, workspace_dir)
 
+    # Pre-flight skips are placeholders, not attempts: a chain that only
+    # skipped reports all_candidates_skipped, and a trailing skip defers
+    # to the last real result so the outcome is not masked.
+    if attempts and all(a.get("skipped") for a in attempts):
+        last_result["failure_kind"] = "all_candidates_skipped"
+        last_result["skipped"] = True
+    elif last_result.get("skipped") and last_non_skipped is not None:
+        last_result = last_non_skipped
+
     last_result["attempts"] = attempts
     if _dyn_active:
         last_result["dynamic_candidates"] = {
@@ -1956,19 +1969,25 @@ async def run_botex_task(
     last_result.setdefault("applied_skills", [])
     if len(attempts) > 1:
         # Deprecated alias for the immediately-preceding failed candidate;
-        # attempts[] carries the full chain.
-        last_result["fallback_from"] = attempts[-2]["model"]
-        if last_result.get("ok"):
+        # attempts[] carries the full chain. Pre-flight skips are not real
+        # attempts — attribute fallback to the last non-skipped candidate.
+        prev_real = next(
+            (a for a in reversed(attempts[:-1]) if not a.get("skipped")),
+            None,
+        )
+        if prev_real is not None:
+            last_result["fallback_from"] = prev_real["model"]
+        if last_result.get("ok") and prev_real is not None:
             try:
                 tax = classify_task_taxonomy(task, files)
-                fail_m = str(attempts[-2].get("model") or "")
+                fail_m = str(prev_real.get("model") or "")
                 succ_m = str(attempts[-1].get("model") or "")
                 fail_reason = str(
-                    attempts[-2].get("status") or attempts[-2].get("failure_kind") or "model_failed"
+                    prev_real.get("status") or prev_real.get("failure_kind") or "model_failed"
                 )
                 if not is_infra_failure(
-                    attempts[-2].get("failure_kind"),
-                    str(attempts[-2].get("status") or ""),
+                    prev_real.get("failure_kind"),
+                    str(prev_real.get("status") or ""),
                 ):
                     fb_edge_sub, fb_edge_ws = parse_edge_workspace_key(
                         _executor_workspace_key(tool_executor, Path(workspace_dir))
@@ -1981,7 +2000,7 @@ async def run_botex_task(
                         workspace_dir=workspace_dir,
                         failed_model=fail_m,
                         successful_model=succ_m,
-                        failure_kind=str(attempts[-2].get("failure_kind") or ""),
+                        failure_kind=str(prev_real.get("failure_kind") or ""),
                         files_touched=list(last_result.get("files_touched") or []),
                         edge_sub=fb_edge_sub,
                         workspace_id=fb_edge_ws,
@@ -3062,6 +3081,63 @@ async def _run_botex_task_once_impl(
     # mutations (a possibly-dirty workspace is never handed to another model).
     exec_ran = False
 
+    # WS2/WS3-min pre-flight: a candidate already known unviable for this
+    # request size (learned token ceiling, open quota/cooldown window,
+    # observed content-filter threshold) is skipped without spending a
+    # provider call on a guaranteed 413/429/403.
+    try:
+        _preflight_payload = json.dumps(
+            {"messages": messages, "tools": active_tools},
+            ensure_ascii=False,
+            default=str,
+        )
+    except Exception:
+        _preflight_payload = ""
+    est_prompt_tokens = max(1, int(len(_preflight_payload) / 3.0))
+    try:
+        from botex.providers.rate_limiter import get_rate_limiter
+
+        _skip_reason = get_rate_limiter().preflight_skip(provider_name, model, est_prompt_tokens)
+    except Exception:
+        _skip_reason = None
+    if _skip_reason:
+        _skip_log = log_run(
+            task_id=task_id,
+            model=model,
+            provider=provider_name,
+            duration_s=time.time() - start_time,
+            steps=0,
+            prompt_tokens=est_prompt_tokens,
+            completion_tokens=0,
+            cached_tokens=0,
+            cache_write_tokens=0,
+            files_touched=[],
+            lines_added=0,
+            lines_removed=0,
+            status="SKIPPED",
+            summary=f"Pre-flight skip ({_skip_reason}): ~{est_prompt_tokens} est tokens.",
+            failure_kind="candidate_skipped",
+            cost_usd=0.0,
+            **attribution_kw,
+        )
+        print_run_summary(_skip_log)
+        return {
+            "ok": False,
+            "task_id": task_id,
+            "status": "FAILED",
+            "failure_kind": "candidate_skipped",
+            "skip_reason": _skip_reason,
+            "skipped": True,
+            "estimated_prompt_tokens": est_prompt_tokens,
+            "message": f"Candidate skipped pre-flight ({_skip_reason}).",
+            "files_touched": [],
+            "files_read": [],
+            "exec_ran": False,
+            "steps": 0,
+            "duration_s": round(time.time() - start_time, 2),
+            "cost_usd": 0.0,
+        }
+
     # 5. Autonomous Tool Loop
     time_limit_hit = False
     for turn in range(1, max_turns + 1):
@@ -3303,6 +3379,18 @@ async def _run_botex_task_once_impl(
             ct_out["rollback_count"] = rollback_count
             failure_kind = classify_api_error(e)
             ct_out["rollback_reason"] = f"rollback: provider api error ({failure_kind})"
+            try:
+                from botex.providers.rate_limiter import get_rate_limiter
+
+                get_rate_limiter().observe_error(
+                    provider_name,
+                    model,
+                    sanitize_provider_error(e, max_error_chars),
+                    est_tokens=max(est_prompt_tokens, total_prompt_tokens),
+                    failure_kind=failure_kind,
+                )
+            except Exception:
+                pass
             log_entry = log_run(
                 task_id=task_id,
                 model=model,

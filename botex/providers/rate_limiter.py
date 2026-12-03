@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -90,6 +91,104 @@ def _parse_reset_s(value: Any) -> Optional[float]:
     if n > 1e9:  # epoch s
         return max(0.0, n - time.time())
     return n
+
+
+# -- observed per-(provider, model) guards -----------------------------------
+# Learned from real provider rejections (plan 001 WS2/WS3-min): token
+# ceilings parsed out of 413/429 bodies, daily-quota reset times, sliding
+# cooldowns and content-filter 403 prompt-size thresholds. Persisted in the
+# same state file as provider cooldowns so deploys do not re-learn them.
+
+_MODEL_GUARD_TTL_S = 7 * 24 * 3600.0
+_DAILY_QUOTA_MIN_S = 900.0
+_LIMIT_NUM_RE = re.compile(r"\blimit\s*[:=]?\s*([\d,]+)", re.I)
+_REQUESTED_NUM_RE = re.compile(r"\brequested\s*[:=]?\s*([\d,]+)", re.I)
+_RETRY_KEYWORD_RE = re.compile(r"retry|try again|wait|reset|available", re.I)
+_DELAY_PART_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(milliseconds?|msecs?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)",
+    re.I,
+)
+_DELAY_UNIT_S = {
+    "ms": 0.001,
+    "msec": 0.001,
+    "msecs": 0.001,
+    "millisecond": 0.001,
+    "milliseconds": 0.001,
+    "s": 1.0,
+    "sec": 1.0,
+    "secs": 1.0,
+    "second": 1.0,
+    "seconds": 1.0,
+    "m": 60.0,
+    "min": 60.0,
+    "mins": 60.0,
+    "minute": 60.0,
+    "minutes": 60.0,
+    "h": 3600.0,
+    "hr": 3600.0,
+    "hrs": 3600.0,
+    "hour": 3600.0,
+    "hours": 3600.0,
+}
+
+
+def _parse_token_ceiling(text: str) -> Optional[int]:
+    """Parse a provider token ceiling out of an error body.
+
+    Groq-style rejections carry ``Limit 8000, Requested 8493`` next to a
+    ``per minute``/``TPM``/``ITPM`` marker. Both numbers must be present so
+    an unrelated "limit" word can never fabricate a ceiling.
+    """
+    low = str(text or "").lower()
+    if not low or ("per minute" not in low and "tpm" not in low and "itpm" not in low):
+        return None
+    lm = _LIMIT_NUM_RE.search(low)
+    if not lm or not _REQUESTED_NUM_RE.search(low):
+        return None
+    try:
+        return int(float(lm.group(1).replace(",", "")))
+    except ValueError:
+        return None
+
+
+def _parse_retry_delay_s(text: str) -> Optional[float]:
+    """Parse a retry delay ("retry in 18h5m32s", "try again in 12.4s") to
+    seconds. Sums every <num><unit> pair inside the keyword window so
+    compound durations work; returns None when nothing parses."""
+    low = str(text or "").lower()
+    m = _RETRY_KEYWORD_RE.search(low)
+    if not m:
+        return None
+    window = low[m.start() : m.start() + 120]
+    total = 0.0
+    found = False
+    for num_s, unit in _DELAY_PART_RE.findall(window):
+        mult = _DELAY_UNIT_S.get(unit.lower())
+        if mult is None:
+            continue
+        try:
+            total += float(num_s) * mult
+            found = True
+        except ValueError:
+            continue
+    return total if found else None
+
+
+def _is_content_filter_denial(text: str) -> bool:
+    low = str(text or "").lower()
+    return "content filter" in low or "content_filter" in low
+
+
+def _model_family_prefix(model: str) -> str:
+    """Provider-family prefix for sibling guards: text up to the first
+    digit (``nvidia/nemotron-3.5-lightning:free`` -> ``nvidia/nemotron``)."""
+    low = str(model or "").strip().lower()
+    prefix = re.split(r"\d", low, maxsplit=1)[0]
+    return prefix.rstrip("-/:._") or low
+
+
+def _next_utc_midnight(now: float) -> float:
+    return float(int(now // 86400) * 86400 + 86400)
 
 
 class TokenBucket:
@@ -248,6 +347,7 @@ class ProviderRateLimiter:
         # record_tokens()/cooldown/report_limited(); local buckets keep
         # gating. Missing or non-numeric headers are treated as absent.
         self._reported: Dict[str, Dict[str, Any]] = {}
+        self._model_guards: Dict[str, Dict[str, Any]] = {}
         self._state_path = state_path
         self._restore_cooldowns()
 
@@ -301,6 +401,24 @@ class ProviderRateLimiter:
                 t = _num(ts)
                 if name_n in self._limits and t is not None and t > 0.0:
                     self._last_429_at[name_n] = t
+        guards = raw.get("model_guards")
+        if isinstance(guards, dict):
+            for key, rec in guards.items():
+                if not isinstance(key, str) or not isinstance(rec, dict):
+                    continue
+                clean: Dict[str, Any] = {}
+                for field in (
+                    "tpm_ceiling",
+                    "cf_min_tokens",
+                    "quota_reset_at",
+                    "cooldown_until",
+                    "updated_at",
+                ):
+                    v = _num(rec.get(field))
+                    if v is not None:
+                        clean[field] = v
+                if clean:
+                    self._model_guards[key] = clean
 
     def _persist_cooldowns(self) -> None:
         if self._state_path is None:
@@ -322,6 +440,7 @@ class ProviderRateLimiter:
                         "cooldowns": entries,
                         "cooldown_hits": self._cooldown_hits,
                         "last_429_at": self._last_429_at,
+                        "model_guards": self._model_guards,
                     }
                 ),
                 encoding="utf-8",
@@ -449,6 +568,140 @@ class ProviderRateLimiter:
         bucket = self._tok_bucket(name)
         if bucket is not None:
             bucket.charge(amount)
+
+    # -- observed per-(provider, model) guards --------------------------------
+    # Guard timestamps are wall-clock epochs (like _last_429_at) so the
+    # state file survives restarts; unlike bucket cooldowns they are keyed
+    # per model and carry learned ceilings, not just open windows.
+
+    _GUARD_NUMERIC_FIELDS = (
+        "tpm_ceiling",
+        "cf_min_tokens",
+        "quota_reset_at",
+        "cooldown_until",
+        "updated_at",
+    )
+
+    @staticmethod
+    def _guard_key(provider: Any, model: Any) -> str:
+        return f"{_norm_name(provider)}|{str(model or '').strip().lower()}"
+
+    def _live_guard(self, key: str) -> Optional[Dict[str, Any]]:
+        rec = self._model_guards.get(key)
+        if not isinstance(rec, dict):
+            return None
+        updated = _num(rec.get("updated_at")) or 0.0
+        if time.time() - updated > _MODEL_GUARD_TTL_S:
+            return None
+        return rec
+
+    def preflight_skip(self, provider: Any, model: Any, est_tokens: float = 0.0) -> Optional[str]:
+        """Return a skip reason when the candidate is known-unviable for
+        this request size, else None. Reasons: ``quota-reset``,
+        ``cooldown``, ``budget``, ``content-filter``."""
+        prov = _norm_name(provider)
+        mdl = str(model or "").strip().lower()
+        if not prov or not mdl:
+            return None
+        now = time.time()
+        est = _pos(est_tokens)
+
+        exact = self._live_guard(self._guard_key(prov, mdl))
+        if exact is not None:
+            quota_reset = _num(exact.get("quota_reset_at")) or 0.0
+            if quota_reset > now:
+                return "quota-reset"
+            cooldown_until = _num(exact.get("cooldown_until")) or 0.0
+            if cooldown_until > now:
+                return "cooldown"
+
+        ceiling: Optional[float] = None
+        lim = self._limits.get(prov)
+        if lim is not None and lim.tpm > 0.0:
+            ceiling = lim.tpm
+        if exact is not None:
+            obs = _num(exact.get("tpm_ceiling"))
+            if obs is not None and obs > 0.0 and (ceiling is None or obs < ceiling):
+                ceiling = obs
+        if ceiling is not None and est > ceiling:
+            return "budget"
+
+        for key in (
+            self._guard_key(prov, mdl),
+            f"{prov}|fam:{_model_family_prefix(mdl)}",
+        ):
+            rec = self._live_guard(key)
+            if rec is None:
+                continue
+            cf_min = _num(rec.get("cf_min_tokens"))
+            if cf_min is not None and cf_min > 0.0 and est >= cf_min:
+                return "content-filter"
+        return None
+
+    def observe_error(
+        self,
+        provider: Any,
+        model: Any,
+        error_text: Any,
+        *,
+        est_tokens: float = 0.0,
+        failure_kind: str = "",
+    ) -> None:
+        """Learn from a provider rejection so later candidates skip
+        pre-flight instead of burning calls on guaranteed failures."""
+        prov = _norm_name(provider)
+        mdl = str(model or "").strip().lower()
+        text = str(error_text or "")
+        if not prov or not mdl or not text:
+            return
+        low = text.lower()
+        now = time.time()
+        key = self._guard_key(prov, mdl)
+        rec = self._model_guards.setdefault(key, {})
+        changed = False
+
+        ceiling = _parse_token_ceiling(low)
+        if ceiling is not None:
+            prev = _num(rec.get("tpm_ceiling"))
+            if prev is None or ceiling < prev:
+                rec["tpm_ceiling"] = ceiling
+                changed = True
+
+        delay = _parse_retry_delay_s(low)
+        kind = str(failure_kind or "").lower()
+        if "quota" in low or (delay is not None and delay >= _DAILY_QUOTA_MIN_S):
+            reset_at = now + delay if delay is not None else _next_utc_midnight(now)
+            prev = _num(rec.get("quota_reset_at"))
+            if prev is None or reset_at > prev:
+                rec["quota_reset_at"] = reset_at
+                changed = True
+        elif delay is not None and delay > 0.0:
+            until = now + delay
+            prev = _num(rec.get("cooldown_until"))
+            if prev is None or until > prev:
+                rec["cooldown_until"] = until
+                changed = True
+
+        fam_key: Optional[str] = None
+        fam_rec: Optional[Dict[str, Any]] = None
+        if kind == "provider_policy_denied" and _is_content_filter_denial(low):
+            est = _pos(est_tokens)
+            if est > 0.0:
+                prev_cf = _num(rec.get("cf_min_tokens"))
+                if prev_cf is None or est < prev_cf:
+                    rec["cf_min_tokens"] = int(est)
+                    changed = True
+                fam_key = f"{prov}|fam:{_model_family_prefix(mdl)}"
+                fam_rec = self._model_guards.setdefault(fam_key, {})
+                prev_f = _num(fam_rec.get("cf_min_tokens"))
+                if prev_f is None or est < prev_f:
+                    fam_rec["cf_min_tokens"] = int(est)
+
+        if changed or fam_rec is not None:
+            rec["updated_at"] = now
+            if fam_rec is not None:
+                fam_rec["updated_at"] = now
+            self._persist_cooldowns()
 
     _REPORTED_FIELDS = {
         "limit_req": ("x-ratelimit-limit-requests", "ratelimit-limit-requests"),

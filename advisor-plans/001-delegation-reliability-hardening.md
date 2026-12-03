@@ -538,3 +538,52 @@ Etap 4 PR3 WS2+WS3-min; Etap 5 PR4 WS1 (hot path, last). Deferred:
 turns_exhausted council, WS5b pending 2-week restart-hygiene data, WS3
 runtime-TTL pending WS3-min stop-condition. Deploy to VPS after merge
 (restart `botex-cloud.service` in low-traffic window).
+
+WS5a + WS2/WS3-min landed on `advisor/ws5a-ws2-ws1` (stacked on
+`advisor/ws6-ws4`, targets its own PR):
+
+- `b212551` **WS5a DONE** — shared `_send_with_no_buffer` ASGI helper +
+  `started`-flag guard in `server_cloud.py` (`_MCPHttpHolder` and
+  `_MCPSseErrorGuard` mounts); double `http.response.start` during
+  shutdown is suppressed instead of crashing the request task.
+- WS2/WS3-min **DONE** — observed per-(provider, model) guards in
+  `ProviderRateLimiter` persisted in `rate_limits_state.json`
+  (`model_guards` section, 7-day TTL): learned TPM ceilings parsed from
+  413/429 `Limit N, Requested M` bodies, daily-quota `quota_reset_at`
+  ("quota" wording or retry delay >= 15 min), sliding `cooldown_until`,
+  and content-filter `cf_min_tokens` thresholds keyed per model plus a
+  provider-family prefix so sibling `:free` variants skip together.
+  Engine pre-flight (`len(serialized request)/3.0` over messages+tools)
+  returns `candidate_skipped` without a provider call; provider
+  exceptions feed `observe_error`. Skips are fallbackable, infra-class
+  (no lessons/quality counts), terminal `all_candidates_skipped` when
+  every candidate skips, and a trailing skip defers to the last real
+  result. Shared fixtures in `tests/provider_error_fixtures.py`.
+
+Verification: 14 new tests (`test_rate_limiter_guards`,
+`test_candidate_skip`) + 200 regression tests green; ruff
+check/format + repo-map clean.
+
+WS1 handoff notes (not started — needs fresh context):
+
+- Entry point: `run_botex_task` candidate chain built by
+  `_resolve_chain` -> `resolve_task_model_candidates` (engine.py ~1521).
+  Explicit pinned `model` collapses to a static list via
+  `resolve_execution_candidates` (config.py ~1304, zero-I/O path).
+- Required shape: `engine.pinned_failover` gate; fallback limited to
+  same-provider sibling models; cost class from `catalog.py`
+  (`is_free` flag ~line 850 / `is_free_slug` ~665 /
+  `get_free_tier_failover_candidates` ~1088) — fail-closed when the
+  catalog cannot classify; provider-class failures only; `pinned_fallback`
+  row kind in `log_run` (watch `SWARM_SCHEMA_VERSION=5` consumers);
+  mandatory negative test "no failover after any write" (engine.py
+  ~1270 `has_mutations` invariant already blocks post-write fallback —
+  the test must prove the pinned path respects it too).
+- Do NOT blanket-denylist `nemotron*:free` — ledger shows DONE results
+  incl. reviewer recipes; runtime guards (WS2/WS3-min, now landed) own
+  the size/quota/content-filter dimension.
+- Nemotron `:free` 403 content-filter evidence: openrouter-free rejects
+  large tool-call payloads; guards now skip by (provider, family,
+  est_tokens) — WS1 sibling failover must not resurrect a candidate the
+  guard just skipped (preflight_skip runs per attempt, so skipped
+  siblings cost nothing but still occupy chain slots).
