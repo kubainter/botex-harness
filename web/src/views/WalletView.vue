@@ -195,7 +195,7 @@
           <div class="flex items-center justify-between text-xs">
             <span class="font-mono font-bold text-slate-100 uppercase">{{ prov }}</span>
             <Badge :variant="info.cooldown_s > 0 ? 'warning' : 'info'">
-              {{ info.cooldown_s > 0 ? `Cooldown ${info.cooldown_s.toFixed(0)}s` : 'Active' }}
+              {{ info.cooldown_s > 0 ? `${t('wallet.rateLimits.cooldown')} ${info.cooldown_s.toFixed(0)}s` : t('wallet.rateLimits.active') }}
             </Badge>
           </div>
 
@@ -231,7 +231,7 @@
               </div>
             </div>
             <div v-if="info.wait_s > 0" class="text-amber-400 text-xs">
-              Wait: {{ info.wait_s.toFixed(1) }}s
+              {{ t('wallet.rateLimits.wait') }}: {{ info.wait_s.toFixed(1) }}s
             </div>
           </div>
         </div>
@@ -265,7 +265,7 @@
                 <span class="text-slate-100">{{ p.tokens.toLocaleString() }}</span>
               </div>
               <div v-if="p.cached_tokens > 0" class="flex justify-between text-emerald-400/90">
-                <span>Cache:</span>
+                <span>{{ t('wallet.cache') }}:</span>
                 <span>{{ p.cache_hit_pct ?? 0 }}%</span>
               </div>
             </div>
@@ -296,7 +296,7 @@
                 <div class="font-medium text-xs text-slate-100 break-all">{{ item.name }}</div>
                 <div v-if="item.name !== item.id" class="text-xs text-slate-400 font-mono break-all">{{ item.id }}</div>
               </div>
-              <Badge v-if="item.role" :variant="roleBadgeVariant(item.role)" class="shrink-0">{{ item.role }}</Badge>
+              <Badge v-if="item.role" :variant="roleBadgeVariant(item.role)" class="shrink-0">{{ roleLabel(item.role) }}</Badge>
             </div>
             <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs font-mono text-slate-300">
               <span>{{ t('colRuns') }}: <span class="text-slate-100">{{ item.runs }}</span></span>
@@ -307,7 +307,7 @@
               <span>{{ t('colCost') }}: <span class="text-emerald-300 font-semibold">${{ item.cost.toFixed(4) }}</span></span>
             </div>
             <div v-if="item.inputCost !== null" class="text-xs font-mono text-slate-400">
-              ${{ item.inputCost.toFixed(2) }} / ${{ item.outputCost!.toFixed(2) }} per 1M
+              ${{ item.inputCost.toFixed(2) }} / ${{ item.outputCost!.toFixed(2) }} {{ t('wallet.per1M') }}
             </div>
           </div>
         </div>
@@ -315,13 +315,13 @@
           <table class="w-full text-left border-collapse text-xs min-w-[640px]">
             <thead>
               <tr class="border-b border-botex-800 bg-botex-950/60 text-slate-300 font-mono text-xs">
-                <th class="py-2.5 px-4 font-semibold">Model</th>
-                <th class="py-2.5 px-4 font-semibold">Role</th>
+                <th class="py-2.5 px-4 font-semibold">{{ t('wallet.model') }}</th>
+                <th class="py-2.5 px-4 font-semibold">{{ t('wallet.role') }}</th>
                 <th class="py-2.5 px-4 font-semibold">{{ t('colRuns') }}</th>
                 <th class="py-2.5 px-4 font-semibold">{{ t('colTokens') }}</th>
                 <th class="py-2.5 px-4 font-semibold">{{ t('colCacheSave') }}</th>
                 <th class="py-2.5 px-4 font-semibold">{{ t('colCost') }}</th>
-                <th class="py-2.5 px-4 font-semibold text-right">Rates (In/Out 1M)</th>
+                <th class="py-2.5 px-4 font-semibold text-right">{{ t('wallet.ratesInOut') }}</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-botex-800 font-mono text-slate-200">
@@ -335,7 +335,7 @@
                   <div v-if="item.name !== item.id" class="text-xs text-slate-300 break-all">{{ item.id }}</div>
                 </td>
                 <td class="py-2.5 px-4">
-                  <Badge v-if="item.role" :variant="roleBadgeVariant(item.role)">{{ item.role }}</Badge>
+                  <Badge v-if="item.role" :variant="roleBadgeVariant(item.role)">{{ roleLabel(item.role) }}</Badge>
                   <span v-else class="text-slate-400">—</span>
                 </td>
                 <td class="py-2.5 px-4 text-slate-100">{{ item.runs }}</td>
@@ -380,7 +380,7 @@
             ]"
             @click="selectedRole = roleName"
           >
-            {{ roleName }}
+            {{ roleLabel(roleName) }}
           </button>
         </div>
       </div>
@@ -399,7 +399,7 @@
             <div>
               <div class="flex items-center space-x-2">
                 <h4 class="text-sm font-semibold text-slate-100">{{ model.name }}</h4>
-                <Badge :variant="roleBadgeVariant(model.role)">{{ model.role }}</Badge>
+                <Badge :variant="roleBadgeVariant(model.role)">{{ roleLabel(model.role) }}</Badge>
               </div>
               <p class="text-xs font-mono text-cyan-300 mt-0.5">{{ model.id }}</p>
             </div>
@@ -410,15 +410,15 @@
 
           <div class="pt-2 border-t border-botex-800 grid grid-cols-3 gap-2 text-center text-xs font-mono">
             <div class="bg-botex-950 p-2 rounded-lg border border-botex-800 min-w-0">
-              <span class="block text-[10px] sm:text-xs text-slate-300 uppercase truncate">Context</span>
+              <span class="block text-xs text-slate-300 uppercase truncate">{{ t('wallet.context') }}</span>
               <span class="text-slate-100 font-semibold">{{ formatContext(model.context_length) }}</span>
             </div>
             <div class="bg-botex-950 p-2 rounded-lg border border-botex-800 min-w-0">
-              <span class="block text-[10px] sm:text-xs text-slate-300 uppercase truncate">Input / 1M</span>
+              <span class="block text-xs text-slate-300 uppercase truncate">{{ t('wallet.inputPer1M') }}</span>
               <span class="text-slate-100 font-semibold">${{ model.input_cost_per_m.toFixed(2) }}</span>
             </div>
             <div class="bg-botex-950 p-2 rounded-lg border border-botex-800 min-w-0">
-              <span class="block text-[10px] sm:text-xs text-slate-300 uppercase truncate">Output / 1M</span>
+              <span class="block text-xs text-slate-300 uppercase truncate">{{ t('wallet.outputPer1M') }}</span>
               <span class="text-slate-100 font-semibold">${{ model.output_cost_per_m.toFixed(2) }}</span>
             </div>
           </div>
@@ -533,6 +533,12 @@ onMounted(async () => {
 watch(selectedRole, (r) => {
   walletStore.fetchRecommended(r)
 })
+
+function roleLabel(role: string) {
+  const key = `wallet.role.${role}`
+  const label = t(key)
+  return label === key ? role : label
+}
 
 function roleBadgeVariant(role: string) {
   switch (role) {
