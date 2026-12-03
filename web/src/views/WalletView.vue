@@ -234,45 +234,51 @@
     </div>
 
     <!-- Lifetime Per-Provider Usage -->
-    <div v-if="providerLedgerRows.length > 0" class="space-y-3">
-      <div class="flex items-center justify-between text-xs text-slate-300 px-1 border-b border-botex-800 pb-2">
+    <details v-if="providerLedgerRows.length > 0" class="group overflow-hidden rounded-xl border border-botex-800 bg-botex-950/40">
+      <summary class="flex min-h-[44px] cursor-pointer select-none items-center justify-between gap-3 px-4 py-3 text-xs text-slate-300 transition hover:bg-botex-800/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/60">
         <span class="font-semibold uppercase tracking-wider font-mono">{{ t('providerUsageTitle') }}</span>
-      </div>
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div
-          v-for="p in providerLedgerRows"
-          :key="p.provider"
-          class="rounded-xl border border-botex-800 bg-botex-900 p-4 shadow-sm space-y-2 font-mono text-xs"
-        >
-          <div class="flex items-center justify-between">
-            <span class="font-bold text-cyan-200 uppercase">{{ p.provider }}</span>
-            <span class="text-emerald-300 font-semibold">${{ p.cost_usd.toFixed(4) }}</span>
-          </div>
-          <div class="space-y-1 text-slate-300">
-            <div class="flex justify-between">
-              <span>{{ t('colRuns') }}:</span>
-              <span class="text-slate-100">{{ p.runs }} ({{ p.done_pct }}%)</span>
+        <ChevronDownIcon class="w-4 h-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180" aria-hidden="true" />
+      </summary>
+      <div class="border-t border-botex-800 p-4">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div
+            v-for="p in providerLedgerRows"
+            :key="p.provider"
+            class="rounded-xl border border-botex-800 bg-botex-900 p-4 shadow-sm space-y-2 font-mono text-xs"
+          >
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-cyan-200 uppercase">{{ p.provider }}</span>
+              <span class="text-emerald-300 font-semibold">${{ p.cost_usd.toFixed(4) }}</span>
             </div>
-            <div class="flex justify-between">
-              <span>{{ t('colTokens') }}:</span>
-              <span class="text-slate-100">{{ p.tokens.toLocaleString() }}</span>
-            </div>
-            <div v-if="p.cached_tokens > 0" class="flex justify-between text-emerald-400/90">
-              <span>Cache:</span>
-              <span>{{ p.cache_hit_pct ?? 0 }}%</span>
+            <div class="space-y-1 text-slate-300">
+              <div class="flex justify-between">
+                <span>{{ t('colRuns') }}:</span>
+                <span class="text-slate-100">{{ p.runs }} ({{ p.done_pct }}%)</span>
+              </div>
+              <div class="flex justify-between">
+                <span>{{ t('colTokens') }}:</span>
+                <span class="text-slate-100">{{ p.tokens.toLocaleString() }}</span>
+              </div>
+              <div v-if="p.cached_tokens > 0" class="flex justify-between text-emerald-400/90">
+                <span>Cache:</span>
+                <span>{{ p.cache_hit_pct ?? 0 }}%</span>
+              </div>
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </details>
 
     <!-- Token & Cost Analytics Ledger Table -->
-    <div class="space-y-3">
-      <div class="flex items-center justify-between text-xs text-slate-300 px-1 border-b border-botex-800 pb-2">
-        <span class="font-semibold uppercase tracking-wider font-mono">{{ t('ledgerTitle') }}</span>
-        <span class="text-slate-400">{{ t('ledgerSubtitle') }}</span>
-      </div>
-
+    <details class="group overflow-hidden rounded-xl border border-botex-800 bg-botex-950/40">
+      <summary class="flex min-h-[44px] cursor-pointer select-none items-center justify-between gap-3 px-4 py-3 text-xs text-slate-300 transition hover:bg-botex-800/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/60">
+        <span class="min-w-0">
+          <span class="block font-semibold uppercase tracking-wider font-mono">{{ t('ledgerTitle') }}</span>
+          <span class="mt-0.5 block text-slate-400">{{ t('ledgerSubtitle') }}</span>
+        </span>
+        <ChevronDownIcon class="w-4 h-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180" aria-hidden="true" />
+      </summary>
+      <div class="border-t border-botex-800 p-4">
       <div class="rounded-xl border border-botex-800 bg-botex-900 overflow-hidden shadow-sm">
         <div v-if="ledgerRows.length === 0" class="p-6 text-center text-xs text-slate-400">
           {{ t('noTelemetry') }}
@@ -343,13 +349,17 @@
           </table>
         </div>
       </div>
-    </div>
+      </div>
+    </details>
 
     <!-- Recommended Models by Role -->
-    <div class="space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300 px-1 border-b border-botex-800 pb-2">
+    <details class="group overflow-hidden rounded-xl border border-botex-800 bg-botex-950/40">
+      <summary class="flex min-h-[44px] cursor-pointer select-none items-center justify-between gap-3 px-4 py-3 text-xs text-slate-300 transition hover:bg-botex-800/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/60">
         <span class="font-semibold uppercase tracking-wider font-mono">{{ t('recommendedRoster') }}</span>
-        
+        <ChevronDownIcon class="w-4 h-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180" aria-hidden="true" />
+      </summary>
+      <div class="border-t border-botex-800 p-4 space-y-4">
+      <div class="flex justify-end">
         <!-- Role Filter Tabs -->
         <div class="flex items-center bg-botex-950 p-0.5 rounded-lg border border-botex-800 space-x-1">
           <button
@@ -409,7 +419,8 @@
           </div>
         </div>
       </div>
-    </div>
+      </div>
+    </details>
     </template>
   </div>
 </template>
@@ -431,7 +442,8 @@ import {
   CreditCard as CreditCardIcon,
   TrendingUp as TrendingUpIcon,
   Shield as ShieldIcon,
-  Clock as ClockIcon
+  Clock as ClockIcon,
+  ChevronDown as ChevronDownIcon
 } from 'lucide-vue-next'
 
 const walletStore = useWalletStore()
@@ -532,3 +544,13 @@ function formatCompactTokens(tokens: number) {
   return String(n)
 }
 </script>
+
+<style scoped>
+summary {
+  list-style: none;
+}
+
+summary::-webkit-details-marker {
+  display: none;
+}
+</style>
