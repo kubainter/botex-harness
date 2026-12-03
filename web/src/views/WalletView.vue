@@ -65,6 +65,8 @@
     <StatsPanel v-if="activeTab === 'stats'" />
 
     <template v-else>
+    <WalletHero v-if="walletInfo" :wallet="walletInfo" />
+
     <!-- Quota Windows Grid (rendered when provider reports quota windows) -->
     <div v-if="walletInfo?.quota_windows && walletInfo.quota_windows.length > 0" class="space-y-3">
       <div class="flex items-center justify-between text-xs text-slate-300 px-1 border-b border-botex-800 pb-2">
@@ -158,20 +160,6 @@
       </div>
     </div>
 
-    <!-- Unsupported / Direct API Notice -->
-    <div
-      v-else-if="walletInfo && !walletInfo.supported && (!walletInfo.quota_windows || walletInfo.quota_windows.length === 0)"
-      class="rounded-xl border border-botex-800 bg-botex-900/60 p-4 shadow-sm text-xs text-slate-300 space-y-1.5"
-    >
-      <div class="font-semibold text-slate-200 text-sm font-mono flex items-center justify-between">
-        <span>{{ walletInfo.label || walletStore.activeProvider }}</span>
-        <Badge variant="info">{{ walletInfo.is_free_tier ? 'Free Tier' : 'Direct API' }}</Badge>
-      </div>
-      <p class="text-slate-400">
-        {{ walletInfo.error || (locale === 'pl' ? 'Dostawca nie udostępnia zewnętrznego API salda kredytowego.' : 'Provider does not expose an external credits/balance API.') }}
-      </p>
-    </div>
-
     <!-- API error notice -->
     <div
       v-if="walletStore.errorMessage"
@@ -180,11 +168,6 @@
     >
       <span class="font-mono truncate">{{ walletStore.errorMessage }}</span>
       <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="walletStore.fetchWallet()">{{ t('refresh') }}</button>
-    </div>
-
-    <!-- Error Notice if any -->
-    <div v-if="walletInfo?.error" role="alert" class="p-3 rounded-xl bg-amber-950/50 border border-amber-700/60 text-xs text-amber-200">
-      <strong>Provider Notice:</strong> {{ walletInfo.error }}
     </div>
 
     <!-- Rate Limits & Token Buckets Strip -->
@@ -441,6 +424,7 @@ import type { AnalyticsResponse } from '../api/types'
 import Badge from '../components/common/Badge.vue'
 import StatsPanel from '../components/stats/StatsPanel.vue'
 import QuotaWindowCard from '../components/wallet/QuotaWindowCard.vue'
+import WalletHero from '../components/wallet/WalletHero.vue'
 import {
   Wallet as WalletIcon,
   RefreshCw as RefreshCwIcon,
