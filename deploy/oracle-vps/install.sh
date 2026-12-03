@@ -127,9 +127,9 @@ else
     log_info "Existing .env found at $INSTALL_DIR/.env - preserving."
 fi
 
-# 7. Optional Bielik local inference engine (Q4_K_M 11B default + Q8_0 4.5B chat model)
+# 7. Optional Bielik local inference engine (Q4_K_M 11B heavy + Q4_K_M 4.5B chat + Qwen3.5-9B curator — exactly the files referenced by models-preset.ini)
 if [ "$INSTALL_BIELIK" = true ]; then
-    log_info "Installing llama.cpp ARM NEON engine and downloading Bielik models..."
+    log_info "Installing llama.cpp ARM NEON engine and downloading router models..."
     if [ ! -d "/opt/llama.cpp" ]; then
         git clone https://github.com/ggml-org/llama.cpp /opt/llama.cpp
         cd /opt/llama.cpp
@@ -141,18 +141,26 @@ if [ "$INSTALL_BIELIK" = true ]; then
 
     MODEL_FILE="$BIELIK_DIR/models/Bielik-11B-v3.2-Instruct.Q4_K_M.gguf"
     if [ ! -f "$MODEL_FILE" ]; then
-        log_info "Downloading Bielik-11B-v3.2 Q4_K_M GGUF (~6.26 GiB)..."
+        log_info "Downloading Bielik-11B-v3.2 Q4_K_M GGUF (~6.26 GiB, on-demand heavy batch model)..."
         sudo -u botex curl -fL -o "$MODEL_FILE" \
             "https://huggingface.co/speakleash/Bielik-11B-v3.2-Instruct-GGUF/resolve/main/Bielik-11B-v3.2-Instruct.Q4_K_M.gguf"
         log_ok "Bielik 11B v3.2 Q4_K_M model downloaded successfully."
     fi
 
-    CHAT_MODEL_FILE="$BIELIK_DIR/models/Bielik-4.5B-v3.0-Instruct.Q8_0.gguf"
+    CHAT_MODEL_FILE="$BIELIK_DIR/models/Bielik-4.5B-v3.0-Instruct-Q4_K_M.gguf"
     if [ ! -f "$CHAT_MODEL_FILE" ]; then
-        log_info "Downloading Bielik-4.5B-v3.0 Q8_0 GGUF (~4.71 GiB, on-demand chat model)..."
+        log_info "Downloading Bielik-4.5B-v3.0 Q4_K_M GGUF (~2.9 GB, warm chat slot)..."
         sudo -u botex curl -fL -o "$CHAT_MODEL_FILE" \
-            "https://huggingface.co/speakleash/Bielik-4.5B-v3.0-Instruct-GGUF/resolve/main/Bielik-4.5B-v3.0-Instruct.Q8_0.gguf"
-        log_ok "Bielik 4.5B Q8_0 chat model downloaded successfully."
+            "https://huggingface.co/second-state/Bielik-4.5B-v3.0-Instruct-GGUF/resolve/main/Bielik-4.5B-v3.0-Instruct-Q4_K_M.gguf"
+        log_ok "Bielik 4.5B Q4_K_M chat model downloaded successfully."
+    fi
+
+    CURATOR_MODEL_FILE="$BIELIK_DIR/models/Qwen3.5-9B-OBLITERATED.i1-Q4_K_M.gguf"
+    if [ ! -f "$CURATOR_MODEL_FILE" ]; then
+        log_info "Downloading Qwen3.5-9B-OBLITERATED i1-Q4_K_M GGUF (~5.6 GB, warm curator slot)..."
+        sudo -u botex curl -fL -o "$CURATOR_MODEL_FILE" \
+            "https://huggingface.co/mradermacher/Qwen3.5-9B-OBLITERATED-i1-GGUF/resolve/main/Qwen3.5-9B-OBLITERATED.i1-Q4_K_M.gguf"
+        log_ok "Qwen3.5-9B curator model downloaded successfully."
     fi
 fi
 

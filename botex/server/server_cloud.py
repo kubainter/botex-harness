@@ -118,6 +118,7 @@ from botex.core.swarm_store import (
     list_channels,
     list_host_harnesses,
     list_host_workspaces,
+    list_stale_queued_orders,
     list_work_orders,
     pause_bot,
     post_channel_message,
@@ -395,6 +396,12 @@ class ApprovalDecisionRequest(BaseModel):
     remember: bool = False
 
 
+_ALLOWED_CALLER_MEMORY_STATUS: Dict[str, str] = {
+    "active": "active",
+    "candidate": "candidate",
+}
+
+
 class MemorySaveRequest(BaseModel):
     title: str
     content: str
@@ -405,6 +412,7 @@ class MemorySaveRequest(BaseModel):
     scope: str = "local"
     workspace_dir: str = "."
     project: Optional[str] = None
+    status: str = "active"
 
 
 class ChatRequest(BaseModel):
@@ -3057,6 +3065,9 @@ async def post_memory(body: MemorySaveRequest) -> Dict[str, Any]:
         logger.warning(
             "Rejected reserved origin claim on POST /api/memory; using server provenance."
         )
+    effective_status = _ALLOWED_CALLER_MEMORY_STATUS.get(
+        str(body.status or "active").strip().lower(), "active"
+    )
     res = await asyncio.to_thread(
         save_memory,
         workspace_dir=ws,
@@ -3068,6 +3079,7 @@ async def post_memory(body: MemorySaveRequest) -> Dict[str, Any]:
         origin=origin,
         scope=body.scope,
         project=body.project,
+        status=effective_status,
     )
     if not res.get("ok"):
         logger.warning("Memory save failed.")
@@ -3734,6 +3746,9 @@ def _sanitize_harness_spec(raw: str) -> str:
     return clean if clean == text else ""
 
 
+_INITIAL_ORDER_STATUS_MAP: Dict[str, str] = {"QUEUED": "QUEUED"}
+
+
 class SwarmOrderCreateRequest(BaseModel):
     order_id: str = Field(..., min_length=1, max_length=128)
     bot_slug: str = Field(default="", max_length=96)
@@ -3755,6 +3770,12 @@ class SwarmOrderDispatchRequest(BaseModel):
     workspace_id: str = Field(..., min_length=1, max_length=160)
     harness_id: str = Field(..., min_length=1, max_length=96)
     fencing_token: str = Field(default="", max_length=256)
+
+
+class SwarmOrderReconcileRequest(BaseModel):
+    older_than_minutes: int = Field(default=60, ge=0)
+    dry_run: bool = True
+    include_all: bool = False
 
 
 async def dispatch_edge_control_frame(
@@ -3932,6 +3953,118 @@ async def _transition_order_and_dispatch(
             detail="Invalid order_id format.",
         )
     req = body or SwarmOrderActionRequest()
+
+    if target_status == "RUNNING":
+        stored_order = await asyncio.to_thread(get_work_order, clean_order)
+        if not isinstance(stored_order, dict):
+            _raise_for_order_mutation_error(
+                {"ok": False, "error": "ORDER_NOT_FOUND", "order_id": clean_order}
+            )
+        current_status = str(stored_order.get("status") or "")
+        try:
+            current_epoch = int(stored_order.get("epoch") or 0)
+        except (TypeError, ValueError):
+            current_epoch = 0
+        if req.fencing_epoch is not None and int(req.fencing_epoch) != current_epoch:
+            _raise_for_order_mutation_error(
+                {
+                    "ok": False,
+                    "error": "EPOCH_MISMATCH",
+                    "order_id": clean_order,
+                    "current_epoch": current_epoch,
+                }
+            )
+        if current_status in work_orders.TERMINAL_STATUSES:
+            _raise_for_order_mutation_error(
+                {
+                    "ok": False,
+                    "status": current_status,
+                    "reason": "order_terminal",
+                    "order_id": clean_order,
+                }
+            )
+        if not work_orders.can_transition(current_status, "RUNNING"):
+            _raise_for_order_mutation_error(
+                {
+                    "ok": False,
+                    "status": current_status,
+                    "reason": "illegal_transition",
+                    "from": current_status,
+                    "to": "RUNNING",
+                    "order_id": clean_order,
+                }
+            )
+
+        target_host = str(
+            req.host_id or stored_order.get("host_id") or stored_order.get("assigned_host") or ""
+        ).strip()
+        target_ws = str(stored_order.get("workspace_id") or "").strip()
+        fencing_token = str(
+            req.fencing_token
+            or stored_order.get("fencing_token")
+            or stored_order.get("fence_id")
+            or str(stored_order.get("epoch") or "")
+        ).strip()
+        control_dispatch = await dispatch_edge_control_frame(
+            target_host,
+            control_action,
+            order_id=clean_order,
+            fencing_token=fencing_token,
+            fencing_epoch=current_epoch,
+            workspace_id=target_ws or None,
+        )
+        if control_dispatch.get("reason") == "ack_timeout":
+            return botex_server.mask_secrets_recursive(
+                {
+                    "ok": True,
+                    "dispatch": "unconfirmed",
+                    "order_id": clean_order,
+                    "status": current_status,
+                    "epoch": current_epoch,
+                    "control_dispatch": control_dispatch,
+                }
+            )
+
+        reply = (
+            control_dispatch.get("reply") if isinstance(control_dispatch.get("reply"), dict) else {}
+        )
+        ack_ok = bool(reply.get("type") == "control_ack" and reply.get("ok") is not False)
+        if not control_dispatch.get("dispatched") or not ack_ok:
+            is_nack = bool(reply.get("type") == "control_nack" or reply.get("ok") is False)
+            raise HTTPException(
+                status_code=(status.HTTP_409_CONFLICT if is_nack else status.HTTP_502_BAD_GATEWAY),
+                detail=botex_server.mask_secrets_recursive(
+                    {
+                        "ok": False,
+                        "error": "CONTROL_REJECTED" if is_nack else "CONTROL_DISPATCH_FAILED",
+                        "order_id": clean_order,
+                        "control_dispatch": control_dispatch,
+                    }
+                ),
+            )
+
+        res = await asyncio.to_thread(
+            update_work_order_status,
+            clean_order,
+            "RUNNING",
+            reason=req.reason,
+            fencing_epoch=current_epoch,
+        )
+        if not res.get("ok"):
+            _raise_for_order_mutation_error(res)
+        res["control_dispatch"] = control_dispatch
+        updated_order = await asyncio.to_thread(get_work_order, clean_order)
+        _broadcast_swarm_event(
+            "work_order_update",
+            {
+                "order_id": res.get("order_id"),
+                "status": res.get("status"),
+                "epoch": res.get("epoch"),
+                "order": updated_order if isinstance(updated_order, dict) else res,
+            },
+        )
+        return botex_server.mask_secrets_recursive(res)
+
     res = await asyncio.to_thread(
         update_work_order_status,
         clean_order,
@@ -4091,6 +4224,12 @@ async def create_swarm_order_endpoint(body: SwarmOrderCreateRequest) -> Dict[str
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid order_id format.",
         )
+    initial_status = _INITIAL_ORDER_STATUS_MAP.get(str(body.status or "").strip().upper(), "")
+    if not initial_status:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"ok": False, "error": "invalid_initial_status"},
+        )
     order_payload: Dict[str, Any] = dict(body.payload or {})
     order_payload["order_id"] = clean_order
     if body.bot_slug:
@@ -4099,7 +4238,7 @@ async def create_swarm_order_endpoint(body: SwarmOrderCreateRequest) -> Dict[str
         order_payload["host_id"] = body.host_id
     if body.fencing_token:
         order_payload["fencing_token"] = body.fencing_token
-    order_payload["status"] = body.status
+    order_payload["status"] = initial_status
 
     res = await asyncio.to_thread(create_work_order, order_payload)
     if not res.get("ok"):
@@ -4114,6 +4253,61 @@ async def create_swarm_order_endpoint(body: SwarmOrderCreateRequest) -> Dict[str
         },
     )
     return botex_server.mask_secrets_recursive(res)
+
+
+@app.post("/api/swarm/orders/reconcile")
+async def reconcile_swarm_orders_endpoint(
+    body: Optional[SwarmOrderReconcileRequest] = None,
+) -> Dict[str, Any]:
+    """Operator-invoked stale QUEUED hygiene; dry-run unless explicitly disabled."""
+    req = body or SwarmOrderReconcileRequest()
+    candidates = await asyncio.to_thread(
+        list_stale_queued_orders,
+        older_than_minutes=req.older_than_minutes,
+        include_all=req.include_all,
+    )
+    candidate_ids = [
+        str(order.get("order_id") or "") for order in candidates if str(order.get("order_id") or "")
+    ]
+    cancelled: List[str] = []
+    errors: List[Dict[str, str]] = []
+    if not req.dry_run:
+        for clean_order in candidate_ids:
+            res = await asyncio.to_thread(
+                update_work_order_status,
+                clean_order,
+                "CANCELLED",
+                reason="stale_queued_reconcile",
+            )
+            if res.get("ok"):
+                cancelled.append(clean_order)
+                _broadcast_swarm_event(
+                    "work_order_update",
+                    {
+                        "order_id": clean_order,
+                        "status": res.get("status"),
+                        "epoch": res.get("epoch"),
+                        "order": res,
+                    },
+                )
+            else:
+                errors.append(
+                    {
+                        "order_id": clean_order,
+                        "error": str(res.get("error") or res.get("reason") or "update_failed"),
+                    }
+                )
+    return botex_server.mask_secrets_recursive(
+        {
+            "ok": not errors,
+            "scanned": len(candidate_ids),
+            "candidates": candidate_ids,
+            "cancelled": cancelled,
+            "errors": errors,
+            "dry_run": req.dry_run,
+            "include_all": req.include_all,
+        }
+    )
 
 
 @app.get("/api/swarm/orders/{order_id}")
@@ -6172,12 +6366,33 @@ async def delegate_to_edge_device(body: EdgeDelegateRequest) -> Dict[str, Any]:
 _EDGE_REGISTER_ACTION = "register_work_order"
 _EDGE_ORDER_GOAL_MAX_CHARS = 8000
 _EDGE_ORDER_POLICY_MAX_CHARS = 4096
+_EDGE_ORDER_VERIFY_MAX_CHARS = 512
+_EDGE_ORDER_SCOPE_MAX_ITEMS = 16
+_EDGE_ORDER_SCOPE_ITEM_MAX_CHARS = 64
+_EDGE_ORDER_BOT_SLUG_MAX_CHARS = 96
+_EDGE_ORDER_BASE_REF_MAX_CHARS = 128
 # Mirrors ``RESTRICTIVENESS_RANK`` in ``botex/edge/adapters.py``. Kept as a literal
 # so the gateway never imports edge code; drift fails closed (rejection), never open.
 _EDGE_ORDER_MODES: Dict[str, str] = {
     mode: mode for mode in ("readonly", "plan", "edit", "fs_write", "destructive", "full", "yolo")
 }
 _EDGE_ORDER_HARNESSES: Dict[str, str] = {h: h for h in ("botex", "zcode", "devin")}
+
+
+def _sanitize_edge_git_ref(raw: Any) -> str:
+    if not isinstance(raw, str):
+        return ""
+    clean = raw.strip()
+    forbidden = (":", "..", "~", "^", "@{", "\\")
+    if (
+        not clean
+        or len(clean) > _EDGE_ORDER_BASE_REF_MAX_CHARS
+        or clean.startswith("-")
+        or any(ch.isspace() or ord(ch) < 32 for ch in clean)
+        or any(token in clean for token in forbidden)
+    ):
+        return ""
+    return clean
 
 
 async def _register_edge_work_order(session: _EdgeSession, frame: Dict[str, Any]) -> Dict[str, Any]:
@@ -6278,9 +6493,61 @@ async def _register_edge_work_order(session: _EdgeSession, frame: Dict[str, Any]
             if policy_chars > _EDGE_ORDER_POLICY_MAX_CHARS:
                 return _reply(False, "invalid_handoff_policy")
 
+        verify_text: Optional[str] = None
+        if "verify" in frame:
+            raw_verify = frame.get("verify")
+            if (
+                not isinstance(raw_verify, str)
+                or not raw_verify.strip()
+                or len(raw_verify) > _EDGE_ORDER_VERIFY_MAX_CHARS
+            ):
+                return _reply(False, "invalid_verify")
+            verify_text = coerce_text(mask_secrets(raw_verify)).strip()
+            if not verify_text or len(verify_text) > _EDGE_ORDER_VERIFY_MAX_CHARS:
+                return _reply(False, "invalid_verify")
+
+        scope_values: Optional[List[str]] = None
+        if "scope" in frame:
+            raw_scope = frame.get("scope")
+            if not isinstance(raw_scope, list) or len(raw_scope) > _EDGE_ORDER_SCOPE_MAX_ITEMS:
+                return _reply(False, "invalid_scope")
+            scope_values = []
+            for item in raw_scope:
+                text = item.strip() if isinstance(item, str) else ""
+                clean_scope_item = sanitize_identifier(text)
+                if (
+                    not text
+                    or len(text) > _EDGE_ORDER_SCOPE_ITEM_MAX_CHARS
+                    or not clean_scope_item
+                    or clean_scope_item != text
+                ):
+                    return _reply(False, "invalid_scope")
+                scope_values.append(clean_scope_item)
+
+        bot_slug_value: Optional[str] = None
+        if "bot_slug" in frame:
+            raw_bot_slug = frame.get("bot_slug")
+            text = raw_bot_slug.strip() if isinstance(raw_bot_slug, str) else ""
+            clean_bot_slug = sanitize_identifier(text)
+            if (
+                not text
+                or len(text) > _EDGE_ORDER_BOT_SLUG_MAX_CHARS
+                or not clean_bot_slug
+                or clean_bot_slug != text
+            ):
+                return _reply(False, "invalid_bot_slug")
+            bot_slug_value = clean_bot_slug
+
+        base_ref_value: Optional[str] = None
+        if "base_ref" in frame:
+            base_ref_value = _sanitize_edge_git_ref(frame.get("base_ref"))
+            if not base_ref_value:
+                return _reply(False, "invalid_base_ref")
+
         order_payload: Dict[str, Any] = {
             "order_id": clean_order,
             "status": work_orders.WorkOrderStatus.QUEUED,
+            "origin": "edge_loopback",
             "goal": goal,
             "mode_request": mode,
             "workspace_id": session.workspace_id,
@@ -6291,6 +6558,14 @@ async def _register_edge_work_order(session: _EdgeSession, frame: Dict[str, Any]
             order_payload["target_harness"] = target_harness
         if handoff_policy is not None:
             order_payload["handoff_policy"] = handoff_policy
+        if verify_text is not None:
+            order_payload["verify"] = verify_text
+        if scope_values is not None:
+            order_payload["scope"] = scope_values
+        if bot_slug_value is not None:
+            order_payload["bot_slug"] = bot_slug_value
+        if base_ref_value is not None:
+            order_payload["base_ref"] = base_ref_value
         try:
             res = await asyncio.to_thread(create_work_order, order_payload)
         except Exception:

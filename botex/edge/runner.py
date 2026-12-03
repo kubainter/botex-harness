@@ -36,6 +36,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -174,6 +175,7 @@ _OUTBOX_MAX_LINES = 10_000
 _PID_CTIME_TOLERANCE_S = 0.01
 _OUTPUT_TAIL_MAX_LINES = 200
 _OUTPUT_TAIL_MAX_BYTES = 16_384
+_OUTPUT_RING_MAX_BYTES = 1_048_576
 
 # F6: secret-bearing env vars never reach spawned harness children; the
 # SWARM_* namespace is reserved for supervisor-only state.
@@ -565,38 +567,77 @@ class EdgeActiveOrdersStore:
         return out
 
 
-def _read_bounded_masked_tail(
-    *handles: Any,
+class _OutputRing:
+    """Bounded, thread-safe last-N-byte buffer for one captured child stream."""
+
+    __slots__ = ("_buf", "_lock", "_max_bytes")
+
+    def __init__(self, max_bytes: int = _OUTPUT_RING_MAX_BYTES) -> None:
+        self._max_bytes = max(1, int(max_bytes))
+        self._buf = bytearray()
+        self._lock = threading.Lock()
+
+    def append(self, chunk: bytes) -> None:
+        with self._lock:
+            self._buf.extend(chunk)
+            if len(self._buf) > self._max_bytes:
+                del self._buf[: len(self._buf) - self._max_bytes]
+
+    def tail_bytes(self, limit: int) -> bytes:
+        n = int(limit)
+        if n <= 0:
+            return b""
+        with self._lock:
+            if n >= len(self._buf):
+                return bytes(self._buf)
+            return bytes(self._buf[-n:])
+
+
+def _drain_stream(stream: Any, ring: _OutputRing) -> None:
+    """Blocking drainer: keeps only the last ``ring`` cap bytes; closes on EOF.
+
+    Runs on a daemon thread (never the event loop) — avoids pipe-buffer
+    deadlocks while bounding memory. EOF may be delayed by grandchildren
+    inheriting the pipe write end; callers join with a timeout.
+    """
+    if stream is None:
+        return
+    try:
+        while True:
+            chunk = stream.read(65_536)
+            if not chunk:
+                break
+            ring.append(chunk)
+    except Exception:
+        pass
+    finally:
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+
+def _join_drainers(drainers: Any, timeout_s: float = 10.0) -> None:
+    for thread in drainers:
+        try:
+            thread.join(timeout=timeout_s)
+        except Exception:
+            pass
+
+
+def _tail_from_rings(
+    rings: Any,
     max_lines: int = _OUTPUT_TAIL_MAX_LINES,
     max_bytes: int = _OUTPUT_TAIL_MAX_BYTES,
 ) -> str:
-    """Seek-bounded read + secret-masking of child ``TemporaryFile`` handles."""
+    """Masked output tail from bounded ``_OutputRing`` capture buffers."""
     chunks: List[str] = []
-    seek_window = max(1024, int(max_bytes) * 2)
-    for fh in handles:
-        if fh is None:
+    for ring in rings:
+        if ring is None:
             continue
-        try:
-            fh.flush()
-            fh.seek(0, os.SEEK_END)
-            size = int(fh.tell())
-            fh.seek(max(0, size - seek_window), os.SEEK_SET)
-            raw = fh.read()
-        except Exception:
-            raw = b""
-        finally:
-            try:
-                fh.close()
-            except Exception:
-                pass
-        if isinstance(raw, bytes):
-            if len(raw) > max_bytes:
-                raw = raw[-max_bytes:]
-            text = raw.decode("utf-8", errors="replace")
-        else:
-            text = str(raw or "")
-        if text:
-            chunks.append(text)
+        raw = ring.tail_bytes(max_bytes)
+        if raw:
+            chunks.append(raw.decode("utf-8", errors="replace"))
     combined = "\n".join(chunks).strip()
     if not combined:
         return ""
@@ -1198,6 +1239,18 @@ class EdgeRunner:
 
     # -- active order control registry & harness discovery -------------------
 
+    @staticmethod
+    def _proc_live_or_unknown(proc: Any) -> bool:
+        if proc is None:
+            return True
+        poll = getattr(proc, "poll", None)
+        if not callable(poll):
+            return True
+        try:
+            return poll() is None
+        except Exception:
+            return False
+
     def register_active_order(
         self,
         order_id: str,
@@ -1215,6 +1268,14 @@ class EdgeRunner:
         if not key:
             return
         pid_int = int(pid or 0)
+        previous = self._active_order_controls.get(key)
+        if (
+            previous is not None
+            and int(previous.get("pid") or 0) > 0
+            and self._proc_live_or_unknown(self._order_procs.get(key))
+        ):
+            order_fp = hashlib.sha256(key.encode("utf-8", errors="replace")).hexdigest()[:12]
+            self._log.warning("active order overwritten with live pid order_fp=%s", order_fp)
         # F5: capture the OS create time once so later signals can detect PID
         # reuse; ``None`` stays ``None`` (legacy callers, gone/unsupported).
         if pid_int > 0 and pid_create_time is None:
@@ -1419,6 +1480,21 @@ class EdgeRunner:
             return _nack("draining")
         if not bool(getattr(self.caps, "harness_spawn", False)):
             return _nack("harness_spawn_disabled")
+
+        existing_entry = self._active_order_controls.get(order_id)
+        if (
+            existing_entry is not None
+            and not existing_entry.get("stale")
+            and self._proc_live_or_unknown(self._order_procs.get(order_id))
+        ):
+            return {
+                "type": "control_ack",
+                "request_id": req_id,
+                "order_id": order_id,
+                "ok": True,
+                "duplicate": True,
+                "pid": existing_entry.get("pid"),
+            }
 
         workspace_id = str(frame.get("workspace_id") or self.workspace_id).strip()
         fencing_token = str(frame.get("fencing_token") or "").strip()
@@ -1684,14 +1760,13 @@ class EdgeRunner:
         capture: bool = True,
     ) -> Tuple[Any, Any]:
         """Spawn the harness child in a new POSIX session / Win32 process group."""
-        stdout_fh = tempfile.TemporaryFile(mode="w+b") if capture else None
-        stderr_fh = tempfile.TemporaryFile(mode="w+b") if capture else None
+        use_capture = bool(capture)
         kwargs: Dict[str, Any] = {
             "cwd": str(cwd),
             "env": env,
             "stdin": subprocess.DEVNULL,
-            "stdout": stdout_fh if stdout_fh is not None else subprocess.DEVNULL,
-            "stderr": stderr_fh if stderr_fh is not None else subprocess.DEVNULL,
+            "stdout": subprocess.PIPE if use_capture else subprocess.DEVNULL,
+            "stderr": subprocess.PIPE if use_capture else subprocess.DEVNULL,
         }
         if os.name == "nt":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -1700,19 +1775,18 @@ class EdgeRunner:
             preexec = pdeathsig_preexec()
             if preexec is not None:
                 kwargs["preexec_fn"] = preexec
-        try:
-            proc = subprocess.Popen(argv, **kwargs)
-        except Exception:
-            for fh in (stdout_fh, stderr_fh):
-                if fh is not None:
-                    try:
-                        fh.close()
-                    except Exception:
-                        pass
-            raise
-        if capture:
+        proc = subprocess.Popen(argv, **kwargs)
+        if use_capture:
+            stdout_ring = _OutputRing()
+            stderr_ring = _OutputRing()
+            threads = []
+            for stream, ring in ((proc.stdout, stdout_ring), (proc.stderr, stderr_ring)):
+                thread = threading.Thread(target=_drain_stream, args=(stream, ring), daemon=True)
+                thread.start()
+                threads.append(thread)
             try:
-                proc._botex_capture_fhs = (stdout_fh, stderr_fh)  # type: ignore[attr-defined]
+                proc._botex_output_rings = (stdout_ring, stderr_ring)  # type: ignore[attr-defined]
+                proc._botex_drainer_threads = tuple(threads)  # type: ignore[attr-defined]
             except Exception:
                 pass
         guard = None
@@ -1737,10 +1811,12 @@ class EdgeRunner:
             rc = await asyncio.to_thread(proc.wait)
         except Exception:
             rc = None
-        capture_fhs = getattr(proc, "_botex_capture_fhs", ())
+        rings = getattr(proc, "_botex_output_rings", ())
+        drainers = getattr(proc, "_botex_drainer_threads", ())
         summary = ""
-        if capture_fhs:
-            summary = await asyncio.to_thread(_read_bounded_masked_tail, *capture_fhs)
+        if rings:
+            await asyncio.to_thread(_join_drainers, drainers)
+            summary = await asyncio.to_thread(_tail_from_rings, rings)
             if self._store is not None and summary:
                 self._store.update_fields(order_id, output_summary=summary)
         entry = self._active_order_controls.get(order_id) or {}
@@ -1785,6 +1861,9 @@ class EdgeRunner:
             frame["target_harness"] = str(payload["target_harness"]).strip()
         if isinstance(payload.get("handoff_policy"), dict):
             frame["handoff_policy"] = payload["handoff_policy"]
+        for optional_key in ("verify", "scope", "bot_slug", "base_ref"):
+            if optional_key in payload:
+                frame[optional_key] = payload[optional_key]
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[Dict[str, Any]] = loop.create_future()
         self._pending_cloud_acks[req_id] = fut
@@ -3520,6 +3599,11 @@ class EdgeHostDaemon:
         }
         if isinstance(order.get("handoff_policy"), dict):
             reg_payload["handoff_policy"] = order["handoff_policy"]
+        for optional_key in ("verify", "scope", "bot_slug", "base_ref"):
+            if optional_key in order:
+                reg_payload[optional_key] = order[optional_key]
+            elif optional_key in body_obj:
+                reg_payload[optional_key] = body_obj[optional_key]
         reg_res = await agent.register_work_order_with_cloud(reg_payload)
         if not reg_res.get("ok"):
             err_code = str(reg_res.get("error") or "registration_unavailable")
@@ -3553,6 +3637,10 @@ class EdgeHostDaemon:
                     "workspace_id",
                     "target_harness",
                     "handoff_policy",
+                    "verify",
+                    "scope",
+                    "bot_slug",
+                    "base_ref",
                 )
                 if key in order
             }

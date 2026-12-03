@@ -1199,3 +1199,47 @@ def test_control_nack_unknown_order_drops_outbox_frame(tmp_path):
     assert status == "closed"
     assert runner._outbox_buffer.pending() == []
     assert not outbox_file.exists() or outbox_file.read_text(encoding="utf-8").strip() == ""
+
+
+# --- Plan 065: Bounded output capture rings ---
+
+
+def test_output_ring_keeps_last_bytes():
+    from botex.edge.runner import _OUTPUT_RING_MAX_BYTES, _OutputRing
+
+    ring = _OutputRing(max_bytes=_OUTPUT_RING_MAX_BYTES)
+    chunk = b"x" * 1024
+    for _ in range(4096):
+        ring.append(chunk)
+    ring.append(b"END-MARK")
+
+    tail = ring.tail_bytes(1 << 20)
+    assert len(tail) <= 1 << 20
+    assert tail.endswith(b"END-MARK")
+
+
+def test_output_ring_exact_cap_boundary():
+    from botex.edge.runner import _OutputRing
+
+    ring = _OutputRing(max_bytes=8)
+    ring.append(b"ABCDEFGH")
+    assert ring.tail_bytes(8) == b"ABCDEFGH"
+    ring.append(b"Z")
+    assert len(ring.tail_bytes(16)) == 8
+    assert ring.tail_bytes(16) == b"BCDEFGHZ"
+    assert ring.tail_bytes(0) == b""
+    assert ring.tail_bytes(-5) == b""
+
+
+def test_drain_stream_stops_at_eof():
+    import io
+
+    from botex.edge.runner import _OutputRing, _drain_stream
+
+    payload = b"abc" * 70_000
+    stream = io.BytesIO(payload)
+    ring = _OutputRing()
+    _drain_stream(None, ring)
+    _drain_stream(stream, ring)
+    assert stream.closed is True
+    assert ring.tail_bytes(len(payload)) == payload

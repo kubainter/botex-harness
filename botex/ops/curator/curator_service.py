@@ -705,6 +705,19 @@ def _parse_json_analysis(raw_output: Optional[str]) -> Optional[Dict[str, Any]]:
     return None
 
 
+_DEVIN_SESSION_PROVENANCE_RE = re.compile(
+    r"source:\s*devin session\s+([A-Za-z0-9\-]+)",
+    re.IGNORECASE,
+)
+
+
+def _extract_provenance_session(text: str) -> Optional[str]:
+    if not isinstance(text, str) or not text:
+        return None
+    match = _DEVIN_SESSION_PROVENANCE_RE.search(text)
+    return match.group(1).lower() if match else None
+
+
 class CuratorService:
     """Autonomous Knowledge Graph Curator engine."""
 
@@ -2015,6 +2028,47 @@ class CuratorService:
                 logger.debug("Analytics ledger unreadable for lesson promotion: %s", exc)
         return confirmations
 
+    def _vault_native_confirmation_counts(self) -> Dict[str, set]:
+        """Count distinct confirming provenance sessions per lesson from active
+        vault notes tagged ``confirmation`` that wikilink the target lesson."""
+        confirmations: Dict[str, set] = {}
+        try:
+            res = memory.search_memory(
+                workspace_dir=str(self.ws_path),
+                query="",
+                tag="confirmation",
+                kind=None,
+                scope="local",
+                status="active",
+            )
+        except Exception as exc:
+            logger.debug("Vault-native confirmation search failed: %s", exc)
+            return confirmations
+
+        entries = res.get("memories", []) if isinstance(res, dict) else []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            confirming_id = str(entry.get("id") or "").strip()
+            tags = entry.get("tags") or []
+            if isinstance(tags, str):
+                tags = re.split(r"[\s,]+", tags)
+            tag_lows = {str(t).strip().lower() for t in tags if str(t).strip()}
+            if "confirmation" not in tag_lows:
+                continue
+            session_id = _extract_provenance_session(str(entry.get("content") or ""))
+            if not session_id:
+                continue
+            links = entry.get("links") or []
+            if not isinstance(links, list):
+                continue
+            for raw_target in links:
+                target_id = str(raw_target or "").strip()
+                if not target_id or target_id == confirming_id:
+                    continue
+                confirmations.setdefault(target_id, set()).add(session_id)
+        return confirmations
+
     def _analytics_ledger_paths(self) -> List[Path]:
         """Resolve analytics ledger candidates: workspace default plus any
         ``BOTEX_ANALYTICS_FILE``-configured ledger (or root ledger when the
@@ -2107,11 +2161,13 @@ class CuratorService:
 
         candidates = candidates_res.get("memories", []) if isinstance(candidates_res, dict) else []
         confirmations = self._lesson_confirmation_counts()
+        vault_confirmations = self._vault_native_confirmation_counts()
         stats: Dict[str, Any] = {
             "candidates": len(candidates),
             "promoted": 0,
             "promoted_global": 0,
             "skipped_human": 0,
+            "vault_native_confirmations": 0,
             "promoted_ids": [],
             "promoted_global_ids": [],
         }
@@ -2129,6 +2185,9 @@ class CuratorService:
             if isinstance(tags, str):
                 tags = re.split(r"[\s,]+", tags)
             tag_lows = {str(t).strip().lower() for t in tags if str(t).strip()}
+            # Confirmation records are evidence notes, never promotion targets.
+            if "confirmation" in tag_lows:
+                continue
             # Human/frozen guard: never mutate or downgrade curated notes.
             if "human-curated" in tag_lows or "frozen" in tag_lows:
                 stats["skipped_human"] += 1
@@ -2149,14 +2208,22 @@ class CuratorService:
             confidence = _entry_confidence(entry)
             if confidence is None:
                 continue
-            confirms = len(confirmations.get(lesson_id, set()))
+            ledger_confirms = len(confirmations.get(lesson_id, set()))
+            candidate_session = _extract_provenance_session(str(entry.get("content") or ""))
+            if candidate_session is not None:
+                vault_sessions = vault_confirmations.get(lesson_id, set()) - {candidate_session}
+                vault_confirms = len(vault_sessions)
+            else:
+                vault_confirms = 0
+            stats["vault_native_confirmations"] += vault_confirms
+            effective_confirms = ledger_confirms + 0.5 * vault_confirms
             # envfact lessons encode deterministic command-form rules, not
             # model behavior: they fast-track at >=0.6 confidence with a
             # single confirmation while standard lessons keep full gating.
             is_envfact = "envfact" in tag_lows
             eff_min_conf = min(float(min_confidence), 0.6) if is_envfact else float(min_confidence)
             eff_min_confirms = 1 if is_envfact else int(min_confirmations)
-            if confidence < eff_min_conf or confirms < eff_min_confirms:
+            if confidence < eff_min_conf or effective_confirms < eff_min_confirms:
                 continue
 
             promoted = memory.set_memory_status(
@@ -2168,7 +2235,7 @@ class CuratorService:
             today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             audit_line = (
                 f"- {today_str}: Curator promoted candidate -> active "
-                f"(confirmations: {confirms}, confidence: {confidence:.2f})."
+                f"(confirmations: {effective_confirms:g}, confidence: {confidence:.2f})."
             )
             try:
                 memory.patch_memory_section(
@@ -2184,9 +2251,9 @@ class CuratorService:
             stats["promoted"] += 1
             stats["promoted_ids"].append(lesson_id)
             logger.info(
-                "Lesson promotion: %s -> active (confirms=%d, conf=%.2f)",
+                "Lesson promotion: %s -> active (confirms=%g, conf=%.2f)",
                 lesson_id,
-                confirms,
+                effective_confirms,
                 confidence,
             )
 

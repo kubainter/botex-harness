@@ -69,6 +69,7 @@ __all__ = [
     "list_work_orders",
     "update_work_order_status",
     "list_expired_work_orders",
+    "list_stale_queued_orders",
     "record_work_order_event",
     "list_work_order_events",
     "list_active_brief_payloads",
@@ -1504,6 +1505,58 @@ def list_expired_work_orders(
         (*skipped, now_ts),
     ).fetchall()
     return [_order_row_dict(r) for r in rows]
+
+
+def _iso_timestamp_utc(value: Any) -> Optional[float]:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = f"{text[:-1]}+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def list_stale_queued_orders(
+    *,
+    older_than_minutes: int = 60,
+    include_all: bool = False,
+    now: Optional[datetime] = None,
+    db_path: Optional[Path] = None,
+) -> list[dict]:
+    """Return old QUEUED orders eligible for operator-invoked reconciliation."""
+    try:
+        minutes = max(0, int(older_than_minutes))
+    except (TypeError, ValueError):
+        minutes = 60
+    if isinstance(now, datetime):
+        now_dt = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+        now_ts = now_dt.timestamp()
+    else:
+        now_ts = time.time()
+    cutoff_ts = now_ts - float(minutes * 60)
+    conn = get_swarm_store_conn(db_path)
+    rows = conn.execute(
+        "SELECT order_id, bot_slug, epoch, status, payload_json, created_at, updated_at"
+        " FROM work_orders WHERE status = ?"
+        " ORDER BY created_at ASC, order_id ASC;",
+        ("QUEUED",),
+    ).fetchall()
+    stale: list[dict] = []
+    for row in rows:
+        item = _order_row_dict(row)
+        if not include_all and item.get("origin") != "edge_loopback":
+            continue
+        created_ts = _iso_timestamp_utc(item.get("created_at"))
+        if created_ts is None or created_ts > cutoff_ts:
+            continue
+        stale.append(item)
+    return stale
 
 
 _MAX_EVENT_KIND_CHARS = 64

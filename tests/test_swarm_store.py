@@ -887,6 +887,37 @@ def test_list_expired_work_orders_excludes_paused_and_terminal(db_path):
     ]
 
 
+def test_list_stale_queued_orders_origin_age_and_include_all(db_path):
+    rows = (
+        ("ord-stale-edge", "QUEUED", "edge_loopback"),
+        ("ord-stale-rest", "QUEUED", "rest"),
+        ("ord-fresh-edge", "QUEUED", "edge_loopback"),
+        ("ord-running-edge", "RUNNING", "edge_loopback"),
+        ("ord-paused-edge", "PAUSED", "edge_loopback"),
+    )
+    for oid, st, origin in rows:
+        swarm_store.create_work_order(_mk_order(oid, status=st, origin=origin), db_path=db_path)
+    conn = swarm_store.get_swarm_store_conn(db_path)
+    old_iso = "2000-01-01T00:00:00+00:00"
+    for oid in ("ord-stale-edge", "ord-stale-rest", "ord-running-edge", "ord-paused-edge"):
+        conn.execute(
+            "UPDATE work_orders SET created_at = ?, updated_at = ? WHERE order_id = ?;",
+            (old_iso, old_iso, oid),
+        )
+    conn.commit()
+
+    stale = swarm_store.list_stale_queued_orders(older_than_minutes=60, db_path=db_path)
+    assert [o["order_id"] for o in stale] == ["ord-stale-edge"]
+    assert stale[0]["origin"] == "edge_loopback"
+
+    all_stale = swarm_store.list_stale_queued_orders(
+        older_than_minutes=60, include_all=True, db_path=db_path
+    )
+    assert [o["order_id"] for o in all_stale] == ["ord-stale-edge", "ord-stale-rest"]
+    zero_minutes = swarm_store.list_stale_queued_orders(older_than_minutes=0, db_path=db_path)
+    assert "ord-fresh-edge" in {o["order_id"] for o in zero_minutes}
+
+
 # ---------------------------------------------------------------------------
 # Agent-to-agent channels (v4 schema, isolated data-only bus)
 # ---------------------------------------------------------------------------

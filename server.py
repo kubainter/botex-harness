@@ -1251,6 +1251,12 @@ async def get_outline(
     return _get_file_outline(path, resolve_workspace(workspace_dir))
 
 
+_ALLOWED_CALLER_MEMORY_STATUS: dict[str, str] = {
+    "active": "active",
+    "candidate": "candidate",
+}
+
+
 @mcp.tool()
 async def save_memory(
     title: str,
@@ -1272,9 +1278,16 @@ async def save_memory(
         str,
         Field(description="'<agent>@<host>'; reserved claims (human/curator/operator) rejected."),
     ] = "",
+    status: Annotated[
+        str,
+        Field(description="Lifecycle status: 'active' (default) or 'candidate' (quarantined)."),
+    ] = "active",
 ) -> dict[str, Any]:
     """Save a persistent note into the Memory Vault (secret-masked); never log penal violations here."""
     effective_origin = _resolve_call_origin(origin)
+    effective_status = _ALLOWED_CALLER_MEMORY_STATUS.get(
+        str(status or "active").strip().lower(), "active"
+    )
     ws = (
         "."
         if str(scope).strip().lower() == "global" and is_cross_host_windows_path(workspace_dir)
@@ -1291,6 +1304,7 @@ async def save_memory(
         scope=scope,
         confidence=confidence,
         project=project,
+        status=effective_status,
     )
     norm_proj = str(res.get("project") or project or "").strip() if isinstance(res, dict) else ""
     if (

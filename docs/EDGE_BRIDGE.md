@@ -184,6 +184,24 @@ The Cloud REST API and the local supervisor pulse control the work-order lifecyc
 - `POST /api/swarm/orders/{order_id}/pause` | `.../resume` | `.../cancel` — CAS-guarded FSM transitions (`PAUSED` / `RUNNING` / `CANCELLED`) that also dispatch the matching typed control frame (`harness_pause`, `harness_resume`, `harness_cancel_task`) to the assigned Edge host when `host_id` + `fencing_token` resolve.
 - `POST /api/bots/{slug}/pause` | `.../resume` — freeze/release a Tethered Bot (`paused` / `active`).
 
+### Order lifecycle truth rules
+
+`work_orders.status = RUNNING` is written only after a confirmed Edge `control_ack` in the same request. Resume is therefore dispatch-first: Cloud sends `harness_resume` with the stored pre-transition fencing epoch, and only an ok `control_ack` permits the FSM transition. `host_offline` and explicit `control_nack` responses leave the order in its prior status and surface an error; an `ack_timeout` is returned as `{"dispatch": "unconfirmed"}` without marking the order `RUNNING`, so the operator can retry safely. Pause and cancel remain status-first intent-recording operations even if the control frame cannot be delivered.
+
+`POST /api/swarm/orders` accepts only `QUEUED` as the initial status (or the omitted default). Edge `register_work_order` rows always start at `QUEUED` and carry `origin: "edge_loopback"`; optional `verify`, `scope`, `bot_slug`, and `base_ref` metadata is validated before persistence.
+
+Stale loopback registrations are reconciled by operator invocation only — no cron or automatic sweep:
+
+```json
+POST /api/swarm/orders/reconcile
+{
+  "older_than_minutes": 60,
+  "dry_run": true
+}
+```
+
+The first call should remain a dry run. The response `candidates` lists old `QUEUED` / `origin="edge_loopback"` orders while `cancelled` stays empty. Re-post with `"dry_run": false` to apply the legal `QUEUED → CANCELLED` transition (`reason="stale_queued_reconcile"`); `"include_all": true` widens the scan to all stale `QUEUED` orders regardless of origin. Non-`QUEUED` orders, including lease-frozen `PAUSED` rows, are never touched.
+
 Successful bot and order mutations broadcast `bot_status` and `work_order_update` events to connected `/api/chat/ws` clients, `hello` and `heartbeat` inventory updates emit `host_harness_update`, and new channel posts emit `channel_message`. Every payload passes secret masking before fan-out.
 
 ## 7. Host Daemon Multi-Workspace Mode (Plan 051)

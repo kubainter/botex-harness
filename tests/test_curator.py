@@ -1626,3 +1626,289 @@ def test_parse_think_block_and_preamble_braces_before_payload():
 def test_parse_truncated_json_still_returns_none():
     raw = '{"summary": "ok", "links": ['
     assert _parse_json_analysis(raw) is None
+
+
+# --- Plan 069: Vault-native lesson confirmations ---
+
+
+def _seed_confirmation(
+    ws: Path,
+    memory_id: str,
+    target_id: str,
+    session_id: str | None,
+    *,
+    status: str = "active",
+    kind: str = "context",
+):
+    prov = f"\nsource: devin session {session_id}" if session_id is not None else ""
+    res = save_memory(
+        workspace_dir=str(ws),
+        memory_id=memory_id,
+        title=f"Confirm {target_id}",
+        content=f"confirms: [[{target_id}]]{prov}",
+        kind=kind,
+        tags=["devin-session-mining", "confirmation"],
+        status=status,
+        confidence=0.9,
+    )
+    assert res["ok"] is True
+
+
+def test_vault_native_confirmations_mixed_ledger_and_vault_promotes(tmp_path):
+    """1 ledger citation + 2 distinct-session vault confirmations -> effective 2.0 -> promoted."""
+    ws = tmp_path / "ws_mixed"
+    ws.mkdir(parents=True)
+    _seed_lesson(
+        ws,
+        "lesson_mixed",
+        content="Durable lesson.\nsource: devin session orig-001",
+        confidence=0.9,
+    )
+    _write_analytics_entry(ws, "task_1", applied=("lesson_mixed",))
+    _seed_confirmation(ws, "conf_1", "lesson_mixed", "sess-a")
+    _seed_confirmation(ws, "conf_2", "lesson_mixed", "sess-b")
+
+    stats = CuratorService(workspace_dir=str(ws)).promote_candidate_lessons()
+    assert stats["promoted"] == 1
+    assert stats["promoted_ids"] == ["lesson_mixed"]
+    assert stats["vault_native_confirmations"] == 2
+    assert (
+        read_memory(workspace_dir=str(ws), memory_id="lesson_mixed", scope="local")["metadata"][
+            "status"
+        ]
+        == "active"
+    )
+
+
+def test_vault_native_confirmations_three_not_enough_four_promotes(tmp_path):
+    """Pure-vault confirmations require 4 distinct sessions (0.5 weight each); 3 is insufficient."""
+    ws = tmp_path / "ws_pure_vault"
+    ws.mkdir(parents=True)
+    _seed_lesson(
+        ws,
+        "lesson_three",
+        content="Lesson three.\nsource: devin session orig-3",
+        confidence=0.9,
+    )
+    for i in range(3):
+        _seed_confirmation(ws, f"c3_{i}", "lesson_three", f"sess-3-{i}")
+
+    _seed_lesson(
+        ws,
+        "lesson_four",
+        content="Lesson four.\nsource: devin session orig-4",
+        confidence=0.9,
+    )
+    for i in range(4):
+        _seed_confirmation(ws, f"c4_{i}", "lesson_four", f"sess-4-{i}")
+
+    stats = CuratorService(workspace_dir=str(ws)).promote_candidate_lessons()
+    assert stats["promoted"] == 1
+    assert stats["promoted_ids"] == ["lesson_four"]
+    assert stats["vault_native_confirmations"] == 7
+    assert (
+        read_memory(workspace_dir=str(ws), memory_id="lesson_three", scope="local")["metadata"][
+            "status"
+        ]
+        == "candidate"
+    )
+    assert (
+        read_memory(workspace_dir=str(ws), memory_id="lesson_four", scope="local")["metadata"][
+            "status"
+        ]
+        == "active"
+    )
+
+
+def test_vault_native_same_session_never_confirms(tmp_path):
+    """Even 5 confirmations from the lesson's own source session grant zero credit."""
+    ws = tmp_path / "ws_same_sess"
+    ws.mkdir(parents=True)
+    _seed_lesson(
+        ws,
+        "lesson_same",
+        content="Self-mined.\nsource: devin session twin-99",
+        confidence=0.9,
+    )
+    for i in range(5):
+        _seed_confirmation(ws, f"cs_{i}", "lesson_same", "twin-99")
+
+    stats = CuratorService(workspace_dir=str(ws)).promote_candidate_lessons()
+    assert stats["promoted"] == 0
+    assert stats["vault_native_confirmations"] == 0
+    assert (
+        read_memory(workspace_dir=str(ws), memory_id="lesson_same", scope="local")["metadata"][
+            "status"
+        ]
+        == "candidate"
+    )
+
+
+def test_vault_native_missing_provenance_never_confirms(tmp_path):
+    """Confirmation notes lacking a parseable provenance line never count, nor do lessons without provenance."""
+    ws = tmp_path / "ws_noprov"
+    ws.mkdir(parents=True)
+    _seed_lesson(
+        ws,
+        "lesson_with_prov",
+        content="Has prov.\nsource: devin session orig-p",
+        confidence=0.9,
+    )
+    for i in range(5):
+        _seed_confirmation(ws, f"cnp_{i}", "lesson_with_prov", None)
+
+    _seed_lesson(
+        ws,
+        "lesson_no_prov",
+        content="No provenance line at all.",
+        confidence=0.9,
+    )
+    for i in range(4):
+        _seed_confirmation(ws, f"cwp_{i}", "lesson_no_prov", f"sess-ok-{i}")
+
+    stats = CuratorService(workspace_dir=str(ws)).promote_candidate_lessons()
+    assert stats["promoted"] == 0
+    assert stats["vault_native_confirmations"] == 0
+
+
+def test_vault_native_human_curated_and_confirmation_self_guard(tmp_path):
+    """Human-curated candidates and confirmation-tagged notes are never promoted."""
+    ws = tmp_path / "ws_guards"
+    ws.mkdir(parents=True)
+    _seed_lesson(
+        ws,
+        "lesson_human",
+        content="Human note.\nsource: devin session orig-h",
+        tags=["human-curated"],
+        confidence=0.95,
+    )
+    for i in range(4):
+        _seed_confirmation(ws, f"ch_{i}", "lesson_human", f"sess-h-{i}")
+
+    # Confirmation note itself stored as candidate lesson wikilinking itself
+    _seed_lesson(
+        ws,
+        "conf_self",
+        content="confirms: [[conf_self]]\nsource: devin session orig-s",
+        tags=["confirmation"],
+        confidence=0.95,
+    )
+    for i in range(4):
+        _seed_confirmation(ws, f"csf_{i}", "conf_self", f"sess-s-{i}")
+
+    stats = CuratorService(workspace_dir=str(ws)).promote_candidate_lessons()
+    assert stats["promoted"] == 0
+    assert stats["skipped_human"] == 1
+    assert (
+        read_memory(workspace_dir=str(ws), memory_id="lesson_human", scope="local")["metadata"][
+            "status"
+        ]
+        == "candidate"
+    )
+    assert (
+        read_memory(workspace_dir=str(ws), memory_id="conf_self", scope="local")["metadata"][
+            "status"
+        ]
+        == "candidate"
+    )
+
+
+def test_vault_native_ledger_only_status_quo_preserved(tmp_path):
+    """Status quo: 2 distinct ledger citations with zero vault notes promote exactly as before."""
+    ws = tmp_path / "ws_ledger_only"
+    ws.mkdir(parents=True)
+    _seed_lesson(ws, "lesson_ledger", confidence=0.9)
+    _write_analytics_entry(ws, "task_l1", applied=("lesson_ledger",))
+    _write_analytics_entry(ws, "task_l2", applied=("lesson_ledger",))
+
+    stats = CuratorService(workspace_dir=str(ws)).promote_candidate_lessons()
+    assert stats["promoted"] == 1
+    assert stats["promoted_ids"] == ["lesson_ledger"]
+    assert stats["vault_native_confirmations"] == 0
+
+
+@pytest.mark.anyio
+async def test_mcp_save_memory_status_allowlist(tmp_path):
+    """MCP save_memory accepts 'candidate' and falls back to 'active' for disallowed statuses."""
+    import server as botex_server
+
+    ws = tmp_path / "ws_mcp_status"
+    ws.mkdir(parents=True)
+
+    res_cand = await botex_server.save_memory(
+        title="Quarantined mined lesson",
+        content="source: devin session test-1",
+        workspace_dir=str(ws),
+        kind="lesson",
+        memory_id="mined_cand",
+        confidence=0.5,
+        status="candidate",
+    )
+    assert res_cand["ok"] is True
+    assert (
+        read_memory(workspace_dir=str(ws), memory_id="mined_cand", scope="local")["metadata"][
+            "status"
+        ]
+        == "candidate"
+    )
+
+    res_bad = await botex_server.save_memory(
+        title="Disallowed status attempt",
+        content="body",
+        workspace_dir=str(ws),
+        kind="lesson",
+        memory_id="bad_status",
+        status="deprecated",
+    )
+    assert res_bad["ok"] is True
+    assert (
+        read_memory(workspace_dir=str(ws), memory_id="bad_status", scope="local")["metadata"][
+            "status"
+        ]
+        == "active"
+    )
+
+
+@pytest.mark.anyio
+async def test_rest_post_memory_status_allowlist(tmp_path):
+    """REST POST /api/memory accepts 'candidate' and falls back to 'active' for disallowed statuses."""
+    from botex.server.server_cloud import MemorySaveRequest, post_memory
+
+    ws = tmp_path / "ws_rest_status"
+    ws.mkdir(parents=True)
+
+    res_cand = await post_memory(
+        MemorySaveRequest(
+            title="REST candidate",
+            content="source: devin session rest-1",
+            kind="lesson",
+            memory_id="rest_cand",
+            workspace_dir=str(ws),
+            status="candidate",
+        )
+    )
+    assert res_cand["ok"] is True
+    assert (
+        read_memory(workspace_dir=str(ws), memory_id="rest_cand", scope="local")["metadata"][
+            "status"
+        ]
+        == "candidate"
+    )
+
+    res_bad = await post_memory(
+        MemorySaveRequest(
+            title="REST bad status",
+            content="body",
+            kind="lesson",
+            memory_id="rest_bad",
+            workspace_dir=str(ws),
+            status="superseded",
+        )
+    )
+    assert res_bad["ok"] is True
+    assert (
+        read_memory(workspace_dir=str(ws), memory_id="rest_bad", scope="local")["metadata"][
+            "status"
+        ]
+        == "active"
+    )

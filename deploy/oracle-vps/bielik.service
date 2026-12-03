@@ -18,8 +18,9 @@ Environment=BIELIK_BIN=/opt/llama.cpp/build/bin/llama-server
 Environment=BIELIK_MODELS_DIR=/opt/bielik/models
 
 # Router mode: serves all GGUFs in /opt/bielik/models with --models-max 2 so the
-# chat slot (Bielik-4.5B Q4_K_M) and curator slot (Qwen3.5-9B) stay warm together;
-# a third on-demand model (Bielik-11B) evicts an LRU slot without OOM.
+# chat slot (Bielik-4.5B-v3.0-Instruct-Q4_K_M.gguf, second-state build) and curator
+# slot (Qwen3.5-9B-OBLITERATED.i1-Q4_K_M.gguf) stay warm together; a third on-demand
+# model (Bielik-11B-v3.2-Instruct.Q4_K_M.gguf) evicts an LRU slot without OOM.
 # Keep perf args out of ExecStart: router CLI values overwrite every preset in
 # models-preset.ini (preset.merge(base_preset)), so ctx-size/threads/load-mode
 # live in the ini instead.
