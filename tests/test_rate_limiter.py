@@ -1235,3 +1235,78 @@ def test_acquire_caps_est_tokens_at_bucket_capacity():
     st = limiter.stats()["groq"]
     assert st["tokens_reserved"] == 8000
     assert st["tokens_available"] == pytest.approx(0.0)
+
+
+def test_engine_run_refunds_reserved_tokens_on_retry(monkeypatch, tmp_path):
+    """A failed first attempt must refund its TPM reservation before retry."""
+    from botex.core import engine
+
+    limiter, _ = _limiter({"groq": {"rpm": 30.0, "tpm": 8000.0, "burst_multiplier": 1.0}})
+    monkeypatch.setattr("botex.providers.rate_limiter.get_rate_limiter", lambda: limiter)
+
+    final_resp = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content="STATUS: DONE\nok", tool_calls=None),
+                finish_reason="stop",
+                index=0,
+            )
+        ],
+        usage=SimpleNamespace(prompt_tokens=110, completion_tokens=40, total_tokens=150),
+        model="openai/gpt-oss-120b",
+        id="chatcmpl-rl-retry-1",
+    )
+
+    class _RawResp:
+        headers = {}
+
+        def parse(self):
+            return final_resp
+
+    attempts = 0
+
+    async def _wr_create(**_kw):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("503 Service Unavailable")
+        return _RawResp()
+
+    async def _retry_once(_adapter, fn, *_a, **_k):
+        try:
+            return await fn()
+        except RuntimeError:
+            return await fn()
+
+    fake = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=AsyncMock(return_value=final_resp),
+                with_raw_response=SimpleNamespace(create=_wr_create),
+            )
+        )
+    )
+    monkeypatch.setattr(engine, "AsyncOpenAI", lambda **_: fake)
+    monkeypatch.setattr(engine, "call_with_backoff", _retry_once)
+    monkeypatch.setattr(engine, "check_model_price", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(engine, "check_model_tools", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(engine, "check_budget_limit", lambda *a, **k: (False, 0.0))
+    monkeypatch.setattr(engine, "log_run", lambda **kw: {"cost_usd": 0.0})
+    monkeypatch.setattr(engine, "print_run_summary", lambda *a, **k: None)
+
+    result = asyncio.run(
+        engine.run_botex_task(
+            task="rate limiter retry refund check",
+            workspace_dir=str(tmp_path),
+            model="openai/gpt-oss-120b",
+            api_key="gsk_test",
+            provider="groq",
+            mode="readonly",
+        )
+    )
+    assert result["status"] == "DONE", result
+    assert attempts == 2
+    st = limiter.stats()["groq"]
+    assert st["requests_consumed"] == 2
+    assert st["tokens_consumed"] == 150
+    assert st["tokens_available"] == pytest.approx(7850.0)

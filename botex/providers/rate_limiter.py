@@ -587,6 +587,15 @@ class ProviderRateLimiter:
         self._persist_cooldowns()
         return wait
 
+    def refund_reserved(self, provider: str, reserved_tokens: float) -> None:
+        reserved = _pos(reserved_tokens)
+        if reserved <= 0.0:
+            return
+        name = _norm_name(provider)
+        bucket = self._tok_bucket(name)
+        if bucket is not None and bucket.capacity > 0.0:
+            bucket.refund(min(reserved, bucket.capacity))
+
     def record_tokens(self, provider: str, tokens: float, *, reserved_tokens: float = 0.0) -> None:
         """Retroactively charge measured token usage to the provider's TPM bucket."""
         amount = _pos(tokens)

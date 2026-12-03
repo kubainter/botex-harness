@@ -3334,8 +3334,10 @@ async def _run_botex_task_once_impl(
                 get_rate_limiter,
             )
 
+            _acquired_est = 0
             if not consume_admission_acquired(provider_name):
                 await get_rate_limiter().acquire(provider_name, est_tokens=_est_tokens)
+                _acquired_est = _est_tokens
                 _turn_reserved_tokens = _est_tokens
             else:
                 _turn_reserved_tokens = 0
@@ -3388,35 +3390,42 @@ async def _run_botex_task_once_impl(
                                 await _close_res
                 return normalize_streaming_chunks(chunks, raw_model=model)
 
-            if _use_stream:
-                # with_raw_response buffers the whole SSE body before parse();
-                # with_streaming_response yields headers immediately and keeps
-                # the stream live (TTFT + ReadTimeout on slow models).
-                _wsr = getattr(client.chat.completions, "with_streaming_response", None)
-                if _wsr is not None:
-                    try:
-                        async with _wsr.create(**_create_kwargs) as raw_resp:
-                            get_rate_limiter().observe_headers(
-                                provider_name, getattr(raw_resp, "headers", None), model
-                            )
-                            parsed = raw_resp.parse()
-                            if inspect.isawaitable(parsed):
-                                parsed = await parsed
-                            if hasattr(parsed, "__aiter__"):
-                                return await _collect_stream(parsed)
-                            return normalize_response(parsed)
-                    except BaseException as e:
-                        normalize_api_error_shape(e)
-                        _observe_error_headers(e)
-                        raise
-                stream_resp = await _create_with_headers()
-                if hasattr(stream_resp, "__aiter__"):
-                    return await _collect_stream(stream_resp)
-                if hasattr(stream_resp, "__iter__") and not hasattr(stream_resp, "choices"):
-                    return normalize_streaming_chunks(list(stream_resp), raw_model=model)
-                return normalize_response(stream_resp)
-            raw_api_resp = await _create_with_headers()
-            return normalize_response(raw_api_resp)
+            try:
+                if _use_stream:
+                    # with_raw_response buffers the whole SSE body before parse();
+                    # with_streaming_response yields headers immediately and keeps
+                    # the stream live (TTFT + ReadTimeout on slow models).
+                    _wsr = getattr(client.chat.completions, "with_streaming_response", None)
+                    if _wsr is not None:
+                        try:
+                            async with _wsr.create(**_create_kwargs) as raw_resp:
+                                get_rate_limiter().observe_headers(
+                                    provider_name, getattr(raw_resp, "headers", None), model
+                                )
+                                parsed = raw_resp.parse()
+                                if inspect.isawaitable(parsed):
+                                    parsed = await parsed
+                                if hasattr(parsed, "__aiter__"):
+                                    return await _collect_stream(parsed)
+                                return normalize_response(parsed)
+                        except BaseException as e:
+                            normalize_api_error_shape(e)
+                            _observe_error_headers(e)
+                            raise
+                    stream_resp = await _create_with_headers()
+                    if hasattr(stream_resp, "__aiter__"):
+                        return await _collect_stream(stream_resp)
+                    if hasattr(stream_resp, "__iter__") and not hasattr(stream_resp, "choices"):
+                        return normalize_streaming_chunks(list(stream_resp), raw_model=model)
+                    return normalize_response(stream_resp)
+                raw_api_resp = await _create_with_headers()
+                return normalize_response(raw_api_resp)
+            except BaseException:
+                if _acquired_est > 0:
+                    with contextlib.suppress(Exception):
+                        get_rate_limiter().refund_reserved(provider_name, _acquired_est)
+                    _turn_reserved_tokens = 0
+                raise
 
         def _on_retry_wait(delay, exc):
             sys.stderr.write(
