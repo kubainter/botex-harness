@@ -508,6 +508,11 @@ DEFAULTS: Dict[str, Any] = {
             "destructive": "coding",
             "full": "coding",
         },
+        # Pinned-model failover gate (plan 001 WS1): "off" keeps the
+        # single-candidate chain; "provider_errors" (default) appends
+        # same-provider, equal-or-lower-cost siblings reachable only on
+        # provider-class failures; "all" allows every fallbackable kind.
+        "pinned_failover": "provider_errors",
         # Capability-mode -> step-limit override, consulted ONLY when the
         # caller leaves `max_turns` unset. A readonly review pass legitimately
         # needs more read steps than an edit run needs write steps — observed
@@ -1220,6 +1225,185 @@ def resolve_model_candidates(
         require_tools=require_tools,
         catalog=catalog,
     )
+
+
+_PINNED_FAILOVER_MODES = frozenset({"off", "provider_errors", "all"})
+
+
+def pinned_failover_mode() -> str:
+    """Normalized ``engine.pinned_failover`` gate.
+
+    Unset -> ``provider_errors`` (documented default); an explicit value
+    outside the vocabulary fails closed to ``off``.
+    """
+    raw = str(engine_setting("pinned_failover") or "").strip().lower()
+    if not raw:
+        return "provider_errors"
+    return raw if raw in _PINNED_FAILOVER_MODES else "off"
+
+
+def _provider_catalog_base(provider_name: str) -> str:
+    """Resolved provider base_url used as the catalog-cache key.
+
+    Mirrors ``ModelCatalog.cache_key`` (``mask_secrets(base_url.rstrip("/"))``)
+    so cloudflare-style ``{account_id}`` templates resolve identically.
+    """
+    try:
+        try:
+            from botex.providers.providers import ProviderRegistry
+        except (ImportError, ValueError):
+            from providers import ProviderRegistry  # type: ignore[no-redef]
+        cfg = load_config()
+        pcfg = (cfg.get("providers", {}) or {}).get(provider_name)
+        prov = ProviderRegistry.get(provider_name, pcfg if isinstance(pcfg, dict) else None)
+        base = str(getattr(prov, "base_url", "") or "").rstrip("/")
+        try:
+            from botex.tools.security import mask_secrets
+        except (ImportError, ValueError):
+            from security import mask_secrets  # type: ignore[no-redef]
+        return mask_secrets(base)
+    except Exception:
+        return ""
+
+
+def _catalog_cost_class(provider_name: str, model_id: str) -> Optional[str]:
+    """Cost class from the OFFLINE catalog cache: ``"free"`` | ``"paid"`` | None.
+
+    Provider-scoped — the same slug can be free on one host and paid on
+    another. Missing/ambiguous entries return None; callers fail closed.
+    Never triggers a ``ModelCatalog`` network refresh.
+    """
+    slug = str(model_id or "").strip().removeprefix("models/").lower()
+    if not slug:
+        return None
+    base = _provider_catalog_base(provider_name)
+    if not base:
+        return None
+    try:
+        payload = json.loads(Path(catalog_cache_file()).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    catalogs = payload.get("catalogs") if isinstance(payload, dict) else None
+    if not isinstance(catalogs, dict):
+        return None
+    inner: Optional[Dict[str, Any]] = None
+    for key, entry in catalogs.items():
+        if not isinstance(entry, dict):
+            continue
+        if str(key).rstrip("/") != base:
+            continue
+        inner = entry.get("catalog") or entry.get("models")
+        break
+    if not isinstance(inner, dict):
+        return None
+    found_id = ""
+    found_data: Any = None
+    for mid, mdata in inner.items():
+        if isinstance(mid, str) and mid.strip().removeprefix("models/").lower() == slug:
+            found_id, found_data = mid, mdata
+            break
+    if found_data is None:
+        return None
+    try:
+        from botex.providers.catalog import ModelMetadata
+    except (ImportError, ValueError):
+        try:
+            from catalog import ModelMetadata  # type: ignore[no-redef]
+        except (ImportError, ValueError):
+            return None
+    try:
+        meta = ModelMetadata.from_dict(
+            found_data if isinstance(found_data, dict) else {}, default_id=found_id or slug
+        )
+    except Exception:
+        return None
+    if meta.is_free:
+        return "free"
+    p, c = meta.prompt_price_per_m, meta.completion_price_per_m
+    if (isinstance(p, (int, float)) and not isinstance(p, bool) and p > 0) or (
+        isinstance(c, (int, float)) and not isinstance(c, bool) and c > 0
+    ):
+        return "paid"
+    return None
+
+
+def resolve_pinned_fallback_candidates(
+    provider: str,
+    profile: str,
+    pinned_model: str,
+) -> list[str]:
+    """Same-provider sibling candidates for a pinned-model chain (WS1).
+
+    Siblings come from the provider's configured ``model_fallbacks`` for
+    the resolved profile — operator-vetted alternates, never the
+    implicit-routing tail and never another provider's models. Each must
+    classify in the offline catalog cache at an equal-or-lower cost class
+    than the pinned model (``free`` pinned -> ``free`` only; unknown
+    classes are excluded, fail-closed) and survive the standard
+    ``DenylistFilter``. Returns ``[]`` when the gate is ``off`` or no
+    eligible sibling exists — the caller then keeps the single-candidate
+    chain and fails terminally as before.
+    """
+    if pinned_failover_mode() == "off":
+        return []
+    pname = str(provider or "").strip()
+    pinned = str(pinned_model or "").strip()
+    if not pname or not pinned:
+        return []
+    cfg = load_config()
+    _zpname, pcfg = resolve_provider(pname)
+    prov_name = _zpname or pname
+    eff_profile = profile or (cfg.get("engine", {}).get("default_profile") or "default")
+    fallbacks = (pcfg.get("model_fallbacks", {}) if isinstance(pcfg, dict) else {}) or {}
+    configured = fallbacks.get(eff_profile) or fallbacks.get("default") or []
+    if isinstance(configured, str):
+        configured = [configured]
+    pinned_norm = _normalize_model_for_provider(pinned, prov_name, bool(pname.strip()))
+    pinned_key = pinned_norm.strip().lower()
+
+    pinned_class = _catalog_cost_class(prov_name, pinned_norm)
+    if pinned_class is None:
+        return []
+
+    eligible: list[str] = []
+    seen = {pinned_key}
+    for raw in configured:
+        sib = str(raw or "").strip()
+        if not sib:
+            continue
+        sib_norm = _normalize_model_for_provider(sib, prov_name, True)
+        sib_key = sib_norm.strip().lower()
+        if sib_key in seen:
+            continue
+        seen.add(sib_key)
+        sib_class = _catalog_cost_class(prov_name, sib_norm)
+        if sib_class is None:
+            continue
+        if pinned_class == "free" and sib_class != "free":
+            continue
+        eligible.append(sib_norm)
+    if not eligible:
+        return []
+
+    try:
+        from botex.providers.denylist import DenylistFilter
+    except (ImportError, ValueError):
+        from denylist import DenylistFilter  # type: ignore[no-redef]
+    try:
+        flt = DenylistFilter(cfg)
+    except Exception:
+        return []
+    try:
+        return list(
+            flt.filter_candidates(
+                eligible,
+                provider=prov_name,
+                profile=eff_profile,
+                require_tools=True,
+            )
+        )
+    except Exception:
+        return list(eligible)
 
 
 def resolve_task_model_candidates(

@@ -68,8 +68,10 @@ try:
         env_file,
         is_decisions_model,
         load_config,
+        pinned_failover_mode,
         resolve_model,
         resolve_model_candidates,
+        resolve_pinned_fallback_candidates,
         resolve_provider,
         resolve_task_model_candidates,
         resolve_workspace,
@@ -170,8 +172,10 @@ except (ImportError, ValueError):
         env_file,
         is_decisions_model,
         load_config,
+        pinned_failover_mode,
         resolve_model,
         resolve_model_candidates,
+        resolve_pinned_fallback_candidates,
         resolve_provider,
         resolve_task_model_candidates,
         resolve_workspace,
@@ -1368,6 +1372,22 @@ def _bounded_exclusions(excluded: Any) -> Dict[str, List[str]]:
     return out
 
 
+# Failure kinds that may consume a pinned-chain sibling under
+# ``engine.pinned_failover = "provider_errors"``: provider-class failures
+# plus pre-flight skips (a skipped pinned head must not mask runnable
+# siblings). Quality failures stay terminal — a pinned model is never
+# silently swapped for capability reasons.
+_PINNED_PROVIDER_FAILURE_KINDS = frozenset(
+    {
+        "provider_policy_denied",
+        "provider_unavailable",
+        "provider_rate_limited",
+        "provider_error",
+        "candidate_skipped",
+    }
+)
+
+
 async def run_botex_task(
     task: str,
     files: Optional[List[str]] = None,
@@ -1590,6 +1610,20 @@ async def run_botex_task(
             "duration_s": 0.0,
             "cost_usd": 0.0,
         }
+    # WS1: a pinned model gets same-provider, equal-or-lower-cost siblings
+    # appended behind it so provider-class failures have somewhere to go.
+    # The gate resolves inside the helper; an empty result keeps the
+    # historical single-candidate chain.
+    _pinned_fb_mode = pinned_failover_mode()
+    _pinned_fb_keys: set = set()
+    if model and str(model).strip() and _pinned_fb_mode != "off":
+        try:
+            _pinned_siblings = resolve_pinned_fallback_candidates(provider, resolved_profile, model)
+        except Exception:
+            _pinned_siblings = []
+        if _pinned_siblings:
+            _pinned_fb_keys = {_norm_model_key(m) for m in _pinned_siblings}
+            candidates = list(dict.fromkeys(list(candidates) + list(_pinned_siblings)))
     last_result: Dict[str, Any] = {}
     last_non_skipped: Optional[Dict[str, Any]] = None
     attempts: List[Dict[str, Any]] = []
@@ -1701,9 +1735,11 @@ async def run_botex_task(
                         _extra_once_kw["tool_executor"] = tool_executor
                     _extra_once_kw["in_flight_state"] = in_flight_state
                     _cand_src = "static"
-                    if _dyn_active:
-                        if (current_prov, _norm_model_key(candidate)) in _dyn_keys:
-                            _cand_src = "dynamic"
+                    if _norm_model_key(candidate) in _pinned_fb_keys:
+                        _cand_src = "pinned_fallback"
+                    elif _dyn_active and (current_prov, _norm_model_key(candidate)) in _dyn_keys:
+                        _cand_src = "dynamic"
+                    if _dyn_active or _cand_src == "pinned_fallback":
                         _extra_once_kw["candidate_source"] = _cand_src
                     last_result = await _run_botex_task_once(
                         task=task,
@@ -1767,8 +1803,10 @@ async def run_botex_task(
                     "zdr_enforced": zdr_on,
                     "skipped": bool(last_result.get("skipped")),
                 }
-                if _dyn_active:
+                if _dyn_active or _cand_src == "pinned_fallback":
                     attempt_record["candidate_source"] = _cand_src
+                if _cand_src == "pinned_fallback":
+                    attempt_record["pinned_fallback"] = True
                 # Record state in in_flight_state checkpoint
                 for f in last_result.get("files_read", []):
                     in_flight_state.add_inspected_file(f)
@@ -1886,11 +1924,16 @@ async def run_botex_task(
                 chain_expired = (
                     max_task_duration_s > 0 and time.time() - chain_start > max_task_duration_s
                 )
+                fb_allowed = should_fallback(last_result, has_mutations)
                 if (
-                    last_result.get("ok")
-                    or not should_fallback(last_result, has_mutations)
-                    or chain_expired
+                    fb_allowed
+                    and _pinned_fb_mode == "provider_errors"
+                    and _pinned_fb_keys
+                    and str(last_result.get("failure_kind") or "")
+                    not in _PINNED_PROVIDER_FAILURE_KINDS
                 ):
+                    fb_allowed = False
+                if last_result.get("ok") or not fb_allowed or chain_expired:
                     break
                 if last_result.get("failure_kind") == "turns_exhausted":
                     exhaustion_retries += 1
