@@ -1,0 +1,441 @@
+#!/usr/bin/env node
+// BoteX PWA audit mock backend — zero-dep Node http server.
+// Serves deterministic fixtures for the /api/* endpoints the PWA consumes so UI/UX
+// audits run against POPULATED states with zero provider calls and no real backend.
+//
+// Usage:
+//   node web/mock-server.mjs [--port 8000] [--token botex-audit-token]
+//
+// Audit recipe:
+//   1. Stop the real backend (`server.py cloud`) — the mock binds the same :8000
+//      the vite proxy expects. Or pass --port 8001 and point the PWA at it directly.
+//   2. node web/mock-server.mjs
+//   3. cd web && npm run dev
+//   4. In the PWA console (or Settings UI):
+//        localStorage.setItem('botex_access_token', 'botex-audit-token')
+//      then reload. (botex_backend_url stays unset -> same-origin -> vite proxy.)
+//
+// Auth mirrors production: every /api/* except /api/health requires
+// `Authorization: Bearer <token>`; missing/wrong -> 401 {detail: ...}.
+// Unimplemented /api/* -> 404 {detail:'mock-unimplemented ...'} — visible, not silent.
+// WS upgrade requests are refused; the UI shows "disconnected" (expected in audits).
+
+import http from 'node:http'
+import { randomUUID } from 'node:crypto'
+
+const args = process.argv.slice(2)
+const argVal = (name, dflt) => {
+  const i = args.indexOf(name)
+  return i >= 0 ? args[i + 1] : dflt
+}
+const PORT = Number(argVal('--port', '8000'))
+const TOKEN = argVal('--token', 'botex-audit-token')
+// --open: skip bearer check so headless detector scans (no localStorage) see
+// populated states instead of 401s. Auth-error states stay reachable by running
+// without --open. Default keeps production-like auth.
+const OPEN = args.includes('--open')
+const now = Date.now()
+const iso = (msAgo) => new Date(now - msAgo).toISOString()
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+const MEMORY = [
+  { memory_id: 'mem_a1f3c2', title: 'Edge bridge WSS architecture', kind: 'architecture', scope: 'global', project: 'swarm', status: 'active', confidence: 0.9, compiled_truth: true, tags: ['path:botex/edge', 'domain:swarm', 'zdr'], origin: 'human-curated', created_at: iso(86400e3 * 20), updated_at: iso(86400e3 * 2), content: 'Outbound compressed WSS bridge. Edge daemon keeps QoS control lane on 127.0.0.1 loopback; Cloud never dials inward. See [[mem_b2d4e1]] for fencing and [[mem_c3f5a2]] for verify_gate.' },
+  { memory_id: 'mem_b2d4e1', title: 'WorkOrder fencing protocol', kind: 'decision', scope: 'global', project: 'swarm', status: 'active', confidence: 0.85, compiled_truth: true, tags: ['path:botex/core', 'domain:swarm'], origin: 'human', created_at: iso(86400e3 * 18), updated_at: iso(86400e3 * 5), content: 'Supervisor fences orders via REST /api/swarm/orders/{id}/fence before handoff. Fencing epoch increments on every claim; stale epochs are rejected. Related: [[mem_a1f3c2]], [[mem_d4e6b3]].' },
+  { memory_id: 'mem_c3f5a2', title: 'verify_gate PATHEXT handling', kind: 'bug', scope: 'local', project: 'harness', status: 'active', confidence: 0.7, compiled_truth: false, tags: ['path:botex/edge', 'windows'], origin: 'botex', created_at: iso(86400e3 * 9), updated_at: iso(86400e3 * 1), content: 'PATHEXT resolution order matters on Win64; Test-Taint Guard writes supervisor_ledger.jsonl. Fix landed in [[mem_e5f7c4]].' },
+  { memory_id: 'mem_d4e6b3', title: 'Curator lesson promotion gates', kind: 'architecture', scope: 'local', project: 'harness', status: 'active', confidence: 0.8, compiled_truth: true, tags: ['path:botex/ops', 'learning'], origin: 'human-curated', created_at: iso(86400e3 * 14), updated_at: iso(86400e3 * 3), content: 'candidate -> active requires confidence >= 0.8 AND >= 2 DONE zero-rollback ledger confirmations. human/human-curated/frozen notes are never mutated. See [[mem_b2d4e1]].' },
+  { memory_id: 'mem_e5f7c4', title: 'PWA wallet tab layout debt', kind: 'handoff', scope: 'local', project: 'web-pwa', status: 'candidate', confidence: 0.45, compiled_truth: false, tags: ['path:web/src', 'ux', 'temp-handoff'], origin: 'devin', created_at: iso(86400e3 * 1), updated_at: iso(86400e3 * 0.2), content: 'WalletView stacks 6+ sections; provider picker + role filter + ledger compete. Candidate fix: accordion secondary sections. Expires: 2026-12-10. Related [[mem_f6a8d5]].' },
+  { memory_id: 'mem_f6a8d5', title: 'i18n PL-first migration notes', kind: 'handoff', scope: 'local', project: 'web-pwa', status: 'candidate', confidence: 0.5, compiled_truth: false, tags: ['path:web/src', 'i18n'], origin: 'devin', created_at: iso(86400e3 * 2), updated_at: iso(86400e3 * 0.5), content: 't() falls back PL->EN silently; hardcoded strings remain in ModelSelectorModal, ChatView inspector, WalletView role names. See [[mem_e5f7c4]].' },
+  { memory_id: 'mem_a7b9e1', title: 'Swarm dispatch ledger format', kind: 'decision', scope: 'global', project: 'swarm', status: 'active', confidence: 0.75, compiled_truth: false, tags: ['domain:swarm', 'protocol'], origin: 'antigravity', created_at: iso(86400e3 * 7), updated_at: iso(86400e3 * 2), content: 'Async delegations MUST write ~/.ai/.swarm/dispatch_ledger.jsonl at dispatch; collect via check tool; pending_runs in swarm/1.1 completion JSON.' },
+  { memory_id: 'mem_b8c0f2', title: 'Memory vault two-tier layout', kind: 'context', scope: 'local', project: 'harness', status: 'active', confidence: 0.65, compiled_truth: false, tags: ['path:botex/memory'], origin: 'botex', created_at: iso(86400e3 * 11), updated_at: iso(86400e3 * 4), content: 'Local .botex/memory/ + global ~/.botex/memory/, wikilink graph, lesson lifecycle candidate->active->deprecated.' },
+  { memory_id: 'mem_c9d1a3', title: 'Deprecated: old recall cascade', kind: 'context', scope: 'local', project: 'harness', status: 'deprecated', confidence: 0.2, compiled_truth: false, tags: ['path:botex/memory'], origin: 'botex', created_at: iso(86400e3 * 30), updated_at: iso(86400e3 * 12), content: 'Superseded by recall_curator 4-tier cascade. Do not apply.' },
+  { memory_id: 'mem_d0e2b4', title: 'VPS topology notes', kind: 'context', scope: 'global', project: 'botex-cloud', status: 'active', confidence: 0.7, compiled_truth: true, tags: ['domain:vps', 'deploy'], origin: 'human', created_at: iso(86400e3 * 16), updated_at: iso(86400e3 * 6), content: 'Oracle Cloud 4vCPU/24GB runs botex-cloud.service + bielik llama.cpp router; private bare git remote for epoch checkpoints.' },
+  { memory_id: 'mem_e1f3c5', title: 'CodeQL taint rules for BoteX', kind: 'architecture', scope: 'local', project: 'harness', status: 'active', confidence: 0.85, compiled_truth: true, tags: ['path:botex', 'security'], origin: 'human-curated', created_at: iso(86400e3 * 13), updated_at: iso(86400e3 * 7), content: 're.sub/str.replace are TaintSteps not sanitizers; use module constant maps for enums; mask_secrets at persistence boundary.' },
+  { memory_id: 'mem_f2a4d6', title: 'UI audit findings 2026-12-03', kind: 'handoff', scope: 'local', project: 'web-pwa', status: 'candidate', confidence: 0.55, compiled_truth: false, tags: ['path:web/src', 'ux', 'audit'], origin: 'devin', created_at: iso(86400e3 * 0.1), updated_at: iso(86400e3 * 0.05), content: 'Impeccable critique 23/40: mobile nav hides 3/10 tabs, raw 401/403 errors, wallet+graph overload, i18n leaks, Modal.vue no focus trap. Snapshot .impeccable/critique/.' },
+  { memory_id: 'mem_a3b5e7', title: 'Graph noise filter defaults', kind: 'decision', scope: 'local', project: 'web-pwa', status: 'candidate', confidence: 0.4, compiled_truth: false, tags: ['path:web/src', 'ux'], origin: 'devin', created_at: iso(86400e3 * 0.1), updated_at: iso(86400e3 * 0.02), content: 'Receipts/orphans/deprecated hidden by default in MemoryView graph — operator sees curated subset. Question: who decided receipts are noise?' },
+  { memory_id: 'mem_b4c6f8', title: 'Provider catalog freshness', kind: 'context', scope: 'local', project: 'harness', status: 'active', confidence: 0.6, compiled_truth: false, tags: ['path:botex/providers'], origin: 'botex', created_at: iso(86400e3 * 5), updated_at: iso(86400e3 * 1), content: 'catalog.py caches provider model lists; X-Catalog-Stale headers surface freshness to UI.' },
+]
+
+const PROVIDERS = ['openrouter', 'nvidia', 'google', 'vertex', 'ollama']
+const WALLET_FIXTURES = {
+  openrouter: { supported: true, provider: 'openrouter', units: 'usd', quota_windows: [{ name: '5h', limit: 25, current_usage: 6.4, percentage: 25.6, next_reset_time: iso(-4 * 3600e3) }, { name: 'weekly', limit: 100, current_usage: 23.81, percentage: 23.8, next_reset_time: iso(-2 * 86400e3) }], balance_usd: 14.37, usage_usd: 23.81, spend_usd: 23.81, limit_usd: 50, limit_remaining_usd: 26.19, resets_at: iso(-2 * 86400e3), is_free_tier: false, free_model_daily_requests: null, label: 'OpenRouter (USD)', error: null },
+  nvidia: { supported: true, provider: 'nvidia', units: 'quota', quota_windows: [{ name: 'daily', limit: 1000, current_usage: 312, percentage: 31.2, next_reset_time: iso(-20 * 3600e3) }], balance_usd: null, usage_usd: null, spend_usd: null, limit_usd: null, limit_remaining_usd: null, resets_at: iso(-20 * 3600e3), is_free_tier: true, free_model_daily_requests: 1000, label: 'NVIDIA NIM', error: null },
+  google: { supported: true, provider: 'google', units: 'quota', quota_windows: [{ name: 'daily', limit: 1500, current_usage: 489, percentage: 32.6, next_reset_time: iso(-9 * 3600e3) }], balance_usd: null, usage_usd: null, spend_usd: null, limit_usd: null, limit_remaining_usd: null, resets_at: iso(-9 * 3600e3), is_free_tier: true, free_model_daily_requests: 1500, label: 'Google AI Studio', error: null },
+  vertex: { supported: false, provider: 'vertex', units: 'usd', quota_windows: [], balance_usd: null, usage_usd: null, spend_usd: null, limit_usd: null, limit_remaining_usd: null, resets_at: null, is_free_tier: false, free_model_daily_requests: null, label: 'Vertex AI (GCP)', error: 'Vertex billing account not linked — configure GCP credentials' },
+  ollama: { supported: true, provider: 'ollama', units: 'quota', quota_windows: [], balance_usd: null, usage_usd: null, spend_usd: null, limit_usd: null, limit_remaining_usd: null, resets_at: null, is_free_tier: true, free_model_daily_requests: null, label: 'Ollama (lokalny)', error: null },
+}
+
+const KEY_STATUS_FIXTURES = {
+  openrouter: { supported: true, provider: 'openrouter', units: 'usd', quota_windows: WALLET_FIXTURES.openrouter.quota_windows, limit: 50, limit_remaining: 26.19, spend_usd: 23.81, balance_usd: 14.37, resets_at: iso(-2 * 86400e3), is_free_tier: false, free_model_daily_requests: null, low_budget_warning: false, label: 'sk-or-...xK2', error: null },
+  nvidia: { supported: true, provider: 'nvidia', units: 'quota', quota_windows: WALLET_FIXTURES.nvidia.quota_windows, limit: null, limit_remaining: null, spend_usd: null, balance_usd: null, resets_at: iso(-20 * 3600e3), is_free_tier: true, free_model_daily_requests: 1000, low_budget_warning: false, label: 'nvapi-...9Qm', error: null },
+  google: { supported: true, provider: 'google', units: 'quota', quota_windows: WALLET_FIXTURES.google.quota_windows, limit: null, limit_remaining: null, spend_usd: null, balance_usd: null, resets_at: iso(-9 * 3600e3), is_free_tier: true, free_model_daily_requests: 1500, low_budget_warning: false, label: 'AIza...Lp0', error: null },
+  vertex: { supported: false, provider: 'vertex', units: 'usd', quota_windows: [], limit: null, limit_remaining: null, spend_usd: null, balance_usd: null, resets_at: null, is_free_tier: false, free_model_daily_requests: null, low_budget_warning: false, label: null, error: 'Vertex billing account not linked' },
+  ollama: { supported: true, provider: 'ollama', units: 'quota', quota_windows: [], limit: null, limit_remaining: null, spend_usd: null, balance_usd: null, resets_at: null, is_free_tier: true, free_model_daily_requests: null, low_budget_warning: false, label: 'http://127.0.0.1:11434', error: null },
+}
+
+const RATE_LIMITS = {
+  openrouter: { rpm: 200, tpm: 800000, burst_multiplier: 1.5, requests_available: 143, requests_capacity: 200, tokens_available: 512000, tokens_capacity: 800000, cooldown_s: 0, wait_s: 0, requests_consumed: 57, tokens_consumed: 288000 },
+  nvidia: { rpm: 40, tpm: 40000, burst_multiplier: 1.2, requests_available: 12, requests_capacity: 40, tokens_available: 8800, tokens_capacity: 40000, cooldown_s: 0, wait_s: 0, requests_consumed: 28, tokens_consumed: 31200 },
+  google: { rpm: 60, tpm: 120000, burst_multiplier: 1.0, requests_available: 31, requests_capacity: 60, tokens_available: 64000, tokens_capacity: 120000, cooldown_s: 0, wait_s: 0, requests_consumed: 29, tokens_consumed: 56000 },
+  ollama: { rpm: 0, tpm: 0, burst_multiplier: 1.0, requests_available: null, requests_capacity: null, tokens_available: null, tokens_capacity: null, cooldown_s: 0, wait_s: 0 },
+}
+
+const MODELS = [
+  { id: 'deepseek/deepseek-v3.2', name: 'DeepSeek V3.2', provider: 'openrouter', is_free: false, context_length: 128000, pricing: { prompt_per_m: 0.28, completion_per_m: 0.42 }, supports_tools: true, is_zdr_compliant: true },
+  { id: 'qwen/qwen3-coder:free', name: 'Qwen3 Coder (free)', provider: 'openrouter-free', is_free: true, context_length: 262144, pricing: { prompt_per_m: 0, completion_per_m: 0 }, supports_tools: true, is_zdr_compliant: false },
+  { id: 'meta-llama/llama-3.3-70b-instruct', name: 'Llama 3.3 70B', provider: 'nvidia', is_free: true, context_length: 131072, pricing: { prompt_per_m: 0, completion_per_m: 0 }, supports_tools: true, is_zdr_compliant: true },
+  { id: 'mistralai/mistral-large-3-675b', name: 'Mistral Large 3', provider: 'nvidia', is_free: false, context_length: 262144, pricing: { prompt_per_m: 2.0, completion_per_m: 6.0 }, supports_tools: true, is_zdr_compliant: true },
+  { id: 'google/gemini-2.5-flash', name: 'Gemini 2.5 Flash', provider: 'google', is_free: true, context_length: 1048576, pricing: { prompt_per_m: 0.15, completion_per_m: 0.6 }, supports_tools: true, is_zdr_compliant: false },
+  { id: 'google/gemini-2.5-pro', name: 'Gemini 2.5 Pro', provider: 'google', is_free: false, context_length: 1048576, pricing: { prompt_per_m: 1.25, completion_per_m: 10.0 }, supports_tools: true, is_zdr_compliant: false },
+  { id: 'deepseek/deepseek-r1', name: 'DeepSeek R1', provider: 'vertex', is_free: false, context_length: 128000, pricing: { prompt_per_m: 0.6, completion_per_m: 2.4 }, supports_tools: false, is_zdr_compliant: true },
+  { id: 'llama3.1:8b', name: 'Llama 3.1 8B (local)', provider: 'ollama', is_free: true, context_length: 131072, pricing: { prompt_per_m: 0, completion_per_m: 0 }, supports_tools: true, is_zdr_compliant: true },
+  { id: 'qwen2.5-coder:7b', name: 'Qwen2.5 Coder 7B (local)', provider: 'ollama', is_free: true, context_length: 32768, pricing: { prompt_per_m: 0, completion_per_m: 0 }, supports_tools: true, is_zdr_compliant: true },
+]
+
+const RECOMMENDED_BY_TASK = {
+  architecture: [
+    { id: 'google/gemini-2.5-pro', name: 'Gemini 2.5 Pro', provider: 'google', description: 'Large context, strong reasoning for planning', context_length: 1048576, pricing: { prompt_1M: 1.25, completion_1M: 10.0 } },
+    { id: 'deepseek/deepseek-v3.2', name: 'DeepSeek V3.2', provider: 'openrouter', description: 'Strong agentic coding + architecture', context_length: 128000, pricing: { prompt_1M: 0.28, completion_1M: 0.42 } },
+    { id: 'mistralai/mistral-large-3-675b', name: 'Mistral Large 3', provider: 'nvidia', description: 'Reasoning-heavy MoE', context_length: 262144, pricing: { prompt_1M: 2.0, completion_1M: 6.0 } },
+  ],
+  coding: [
+    { id: 'deepseek/deepseek-v3.2', name: 'DeepSeek V3.2', provider: 'openrouter', description: 'Top coding benchmark per $', context_length: 128000, pricing: { prompt_1M: 0.28, completion_1M: 0.42 } },
+    { id: 'qwen/qwen3-coder:free', name: 'Qwen3 Coder (free)', provider: 'openrouter-free', description: 'Free-tier coder, ZDR off', context_length: 262144, pricing: { prompt_1M: 0, completion_1M: 0 } },
+    { id: 'meta-llama/llama-3.3-70b-instruct', name: 'Llama 3.3 70B', provider: 'nvidia', description: 'Free NIM tier, tool-capable', context_length: 131072, pricing: { prompt_1M: 0, completion_1M: 0 } },
+  ],
+  general: [
+    { id: 'google/gemini-2.5-flash', name: 'Gemini 2.5 Flash', provider: 'google', description: 'Fast cheap chat', context_length: 1048576, pricing: { prompt_1M: 0.15, completion_1M: 0.6 } },
+    { id: 'qwen/qwen3-coder:free', name: 'Qwen3 Coder (free)', provider: 'openrouter-free', description: 'Free generalist', context_length: 262144, pricing: { prompt_1M: 0, completion_1M: 0 } },
+  ],
+  review: [
+    { id: 'deepseek/deepseek-v3.2', name: 'DeepSeek V3.2', provider: 'openrouter', description: 'Careful reviewer persona', context_length: 128000, pricing: { prompt_1M: 0.28, completion_1M: 0.42 } },
+    { id: 'google/gemini-2.5-pro', name: 'Gemini 2.5 Pro', provider: 'google', description: 'Thorough diff review', context_length: 1048576, pricing: { prompt_1M: 1.25, completion_1M: 10.0 } },
+  ],
+}
+
+const CHAT_SESSIONS = [
+  {
+    session_id: 'sess_audit_01', title: 'Audyt UX PWA — zakładki wallet/memory/chat', workspace_dir: 'C:/Users/kubai/.ai/harness', model: 'deepseek/deepseek-v3.2', provider: 'openrouter', message_count: 6, created_at: now - 86400e3, updated_at: now - 3600e3,
+    messages: [
+      { id: 'm1', role: 'user', content: 'Przeanalizuj zakładki wallet, memory i chat pod kątem responsywności.', timestamp: now - 86400e3 },
+      { id: 'm2', role: 'assistant', content: 'Przeprowadziłem audyt impeccable (dual-agent). Wynik: **23/40 — Acceptable**. Kluczowe problemy:\n\n- **[P1]** Mobilna nawygacja chowa 3 z 10 zakładek (scrollWidth 626px vs viewport ~481px, scrollbar ukryty)\n- **[P1]** Gołe `API Error 401/403` w banerach i jako fałszywe wiadomości asystenta\n- **[P1]** Przeciążenie kognitywne Wallet + graf Memory\n- **[P2]** Wycieki i18n PL/EN, mylące stany "No limit" przy 401', reasoning: 'Muszę sprawdzić czy nawigacja mobilna faktycznie chowa zakładki — potwierdzone w DOM: scrollWidth 626px > viewport. Błędy API renderowane verbatim to antywzorzec.', timestamp: now - 86400e3 + 45000, model: 'deepseek/deepseek-v3.2', cost_usd: 0.012, duration_ms: 18400 },
+      { id: 'm3', role: 'user', content: 'Który obszar brać pierwszy?', timestamp: now - 82800e3 },
+      { id: 'm4', role: 'assistant', content: 'Priorytet: **przeciążenie Wallet/Memory** (Twój wybór). Plan: akordeon dla sekcji drugorzędnych wallet + konsolidacja kontrolek grafu w jeden popover filtrów.', reasoning: 'Wallet ma 6+ sekcji bez collapse; graf nakłada ~10 elementów chrome. Cognitive load rubric: HIGH.', timestamp: now - 82800e3 + 32000, model: 'deepseek/deepseek-v3.2', cost_usd: 0.008, duration_ms: 12100 },
+      { id: 'm5', role: 'user', content: 'Przygotuj mock backend do audytów z danymi.', timestamp: now - 7200e3 },
+      { id: 'm6', role: 'assistant', content: 'Gotowe — `web/mock-server.mjs` serwuje fixture-y dla /api/* bez providerów. Token: `botex-audit-token`.', timestamp: now - 3600e3, model: 'deepseek/deepseek-v3.2', cost_usd: 0.004, duration_ms: 9800 },
+    ],
+  },
+  {
+    session_id: 'sess_swarm_02', title: 'Diagnoza lease fencing w swarm', workspace_dir: 'C:/Users/kubai/.ai/harness', model: 'meta-llama/llama-3.3-70b-instruct', provider: 'nvidia', message_count: 4, created_at: now - 3 * 86400e3, updated_at: now - 2 * 86400e3,
+    messages: [
+      { id: 's1', role: 'user', content: 'Dlaczego order fencing odrzuca stale epoch?', timestamp: now - 3 * 86400e3 },
+      { id: 's2', role: 'assistant', content: 'Fencing epoch inkrementuje się przy każdym claim; supervisor odrzuca dispatch z starszym epoch. Sprawdź `swarm_store.py` — `SWARM_SCHEMA_VERSION=5`.', timestamp: now - 3 * 86400e3 + 21000, model: 'meta-llama/llama-3.3-70b-instruct', cost_usd: 0, duration_ms: 8400 },
+      { id: 's3', role: 'user', content: 'A jak zweryfikować?', timestamp: now - 2 * 86400e3 },
+      { id: 's4', role: 'assistant', content: 'REST `/api/swarm/orders/{id}/fence` + `supervisor_ledger.jsonl` w verify_gate.', timestamp: now - 2 * 86400e3 + 15000, model: 'meta-llama/llama-3.3-70b-instruct', cost_usd: 0, duration_ms: 5200 },
+    ],
+  },
+  {
+    session_id: 'sess_i18n_03', title: 'Przepięcie i18n na PL-first', workspace_dir: 'C:/Users/kubai/.ai/harness', model: 'google/gemini-2.5-flash', provider: 'google', message_count: 2, created_at: now - 5 * 86400e3, updated_at: now - 5 * 86400e3,
+    messages: [
+      { id: 'i1', role: 'user', content: 'Gdzie są hardcodowane stringi PL/EN?', timestamp: now - 5 * 86400e3 },
+      { id: 'i2', role: 'assistant', content: 'ModelSelectorModal (`Wszyscy Dostawcy`), ChatView inspector (cały EN), WalletView role names, SaveToMemoryModal. `t()` fallbackuje PL→EN cicho.', timestamp: now - 5 * 86400e3 + 18000, model: 'google/gemini-2.5-flash', cost_usd: 0.002, duration_ms: 6100 },
+    ],
+  },
+]
+
+const ANALYTICS = {
+  period: 'all', days: null, runs: 142, done_runs: 118, failed_runs: 24, done_pct: 83.1,
+  cost_usd: 23.41, prompt_tokens: 18400000, completion_tokens: 920000, cached_tokens: 5100000, cache_hit_pct: 27.7, cache_savings_usd: 4.12,
+  lines_added: 18420, lines_removed: 3920, avg_duration_s: 94.2, avg_generation_ms: 412,
+  status_counts: { DONE: 118, FAILED: 24 },
+  by_model: [
+    { model: 'deepseek/deepseek-v3.2', runs: 61, done_runs: 54, done_pct: 88.5, cost_usd: 12.8, tokens: 9200000, prompt_tokens: 6100000, cached_tokens: 2800000, cache_hit_pct: 30.4, cache_savings_usd: 2.35, failures: { timeout: 4, rate_limit: 2, quality: 1 }, top_failure: 'timeout' },
+    { model: 'google/gemini-2.5-flash', runs: 38, done_runs: 33, done_pct: 86.8, cost_usd: 3.1, tokens: 4100000, prompt_tokens: 2700000, cached_tokens: 900000, cache_hit_pct: 22.0, cache_savings_usd: 0.61, failures: { timeout: 3, auth: 2 }, top_failure: 'timeout' },
+    { model: 'meta-llama/llama-3.3-70b-instruct', runs: 27, done_runs: 22, done_pct: 81.5, cost_usd: 0, tokens: 3100000, prompt_tokens: 2100000, cached_tokens: 800000, cache_hit_pct: 26.1, cache_savings_usd: 0, failures: { oom: 3, timeout: 2 }, top_failure: 'oom' },
+    { model: 'qwen/qwen3-coder:free', runs: 16, done_runs: 9, done_pct: 56.3, cost_usd: 0, tokens: 2000000, prompt_tokens: 1500000, cached_tokens: 600000, cache_hit_pct: 28.6, cache_savings_usd: 0, failures: { rate_limit: 5, quality: 2 }, top_failure: 'rate_limit' },
+  ],
+  by_provider: [
+    { provider: 'openrouter', runs: 61, done_runs: 54, done_pct: 88.5, cost_usd: 12.8, tokens: 9200000, prompt_tokens: 6100000, completion_tokens: 3100000, cached_tokens: 2800000, cache_hit_pct: 30.4, cache_savings_usd: 2.35, avg_duration_s: 88.1, avg_generation_ms: 390, failures: { timeout: 4, rate_limit: 2, quality: 1 }, top_failure: 'timeout' },
+    { provider: 'google', runs: 38, done_runs: 33, done_pct: 86.8, cost_usd: 3.1, tokens: 4100000, prompt_tokens: 2700000, completion_tokens: 1400000, cached_tokens: 900000, cache_hit_pct: 22.0, cache_savings_usd: 0.61, avg_duration_s: 71.4, avg_generation_ms: 355, failures: { timeout: 3, auth: 2 }, top_failure: 'timeout' },
+    { provider: 'nvidia', runs: 27, done_runs: 22, done_pct: 81.5, cost_usd: 0, tokens: 3100000, prompt_tokens: 2100000, completion_tokens: 1000000, cached_tokens: 800000, cache_hit_pct: 26.1, cache_savings_usd: 0, avg_duration_s: 102.3, avg_generation_ms: 480, failures: { oom: 3, timeout: 2 }, top_failure: 'oom' },
+    { provider: 'openrouter-free', runs: 16, done_runs: 9, done_pct: 56.3, cost_usd: 0, tokens: 2000000, prompt_tokens: 1500000, completion_tokens: 500000, cached_tokens: 600000, cache_hit_pct: 28.6, cache_savings_usd: 0, avg_duration_s: 131.7, avg_generation_ms: 520, failures: { rate_limit: 5, quality: 2 }, top_failure: 'rate_limit' },
+  ],
+  by_taxonomy: [
+    { key: 'bugfix', runs: 52, done_runs: 44, done_pct: 84.6, cost_usd: 8.2, tokens: 6100000, avg_duration_s: 76.4 },
+    { key: 'feature', runs: 48, done_runs: 40, done_pct: 83.3, cost_usd: 9.8, tokens: 7200000, avg_duration_s: 108.2 },
+    { key: 'refactor', runs: 27, done_runs: 22, done_pct: 81.5, cost_usd: 3.9, tokens: 3400000, avg_duration_s: 92.7 },
+    { key: 'docs', runs: 15, done_runs: 12, done_pct: 80.0, cost_usd: 1.5, tokens: 1500000, avg_duration_s: 44.1 },
+  ],
+  by_recipe: [
+    { key: 'tdd-verification', runs: 34, done_runs: 30, done_pct: 88.2, cost_usd: 5.1, tokens: 4100000, avg_duration_s: 98.3 },
+    { key: 'code-review', runs: 28, done_runs: 24, done_pct: 85.7, cost_usd: 4.4, tokens: 3300000, avg_duration_s: 61.9 },
+    { key: 'build-resolver', runs: 22, done_runs: 19, done_pct: 86.4, cost_usd: 3.2, tokens: 2600000, avg_duration_s: 88.4 },
+  ],
+  by_tier: [
+    { key: 'paid', runs: 99, done_runs: 87, done_pct: 87.9, cost_usd: 15.91, tokens: 13300000, avg_duration_s: 84.2 },
+    { key: 'free', runs: 43, done_runs: 31, done_pct: 72.1, cost_usd: 0, tokens: 5100000, avg_duration_s: 117.6 },
+  ],
+  cost_source_counts: { provider: 99, free: 43 },
+  estimated_cost_usd: 23.41, total_steps: 1870, avg_steps: 13.2, syntax_rejections: 34, rollback_count: 11,
+  avg_queue_ms: 420, avg_generation_ms: 412,
+  learning_summary: {
+    runs_with_applied_lessons: 96, runs_with_applied_skills: 71, runs_with_shadow_advice: 58,
+    top_applied_lessons: [{ id: 'mem_d4e6b3', runs: 41, done_runs: 38 }, { id: 'mem_e1f3c5', runs: 27, done_runs: 25 }],
+    top_applied_skills: [{ id: 'tdd-verification', runs: 34, done_runs: 30 }, { id: 'code-review', runs: 28, done_runs: 24 }],
+    shadow_recommendations: [{ recipe: 'bugfix', taxonomy: 'backend', model: 'deepseek/deepseek-v3.2', runs: 22 }],
+  },
+  daily: Array.from({ length: 14 }, (_, i) => ({ date: new Date(now - (13 - i) * 86400e3).toISOString().slice(0, 10), runs: 6 + ((i * 7) % 11), cost_usd: +(0.8 + ((i * 13) % 17) / 10).toFixed(2), tokens: 400000 + ((i * 977) % 900000) })),
+  recent: [
+    { task_id: 'task_9f2c', timestamp: iso(3600e3), model: 'deepseek/deepseek-v3.2', provider: 'openrouter', status: 'DONE', failure_kind: null, cost_usd: 0.31, duration_s: 142, tokens: 88000 },
+    { task_id: 'task_8e1b', timestamp: iso(7200e3), model: 'google/gemini-2.5-flash', provider: 'google', status: 'DONE', failure_kind: null, cost_usd: 0.04, duration_s: 61, tokens: 22000 },
+    { task_id: 'task_7d4a', timestamp: iso(14400e3), model: 'qwen/qwen3-coder:free', provider: 'openrouter-free', status: 'FAILED', failure_kind: 'rate_limit', cost_usd: 0, duration_s: 12, tokens: 4000 },
+    { task_id: 'task_6c9f', timestamp: iso(28800e3), model: 'meta-llama/llama-3.3-70b-instruct', provider: 'nvidia', status: 'DONE', failure_kind: null, cost_usd: 0, duration_s: 203, tokens: 150000 },
+    { task_id: 'task_5b8e', timestamp: iso(43200e3), model: 'deepseek/deepseek-v3.2', provider: 'openrouter', status: 'DONE', failure_kind: null, cost_usd: 0.22, duration_s: 98, tokens: 64000 },
+  ],
+  latest_digest: { id: 'digest_20261203', title: 'Tygodniowy rozkład kosztów', timestamp: iso(86400e3), content: 'Tydzień: 31 runów, $4.12. Dominują bugfix (+18%) i deepseek-v3.2 (61% kosztu). Free tier: 34% runów przy 28% failure rate — głównie rate_limit.' },
+}
+
+const LEARNING_STATUS = {
+  ok: true,
+  lessons: {
+    counts: { candidate: 4, active: 7, deprecated: 2, superseded: 1, total: 14 },
+    avg_confidence: 0.62,
+    items: MEMORY.filter((m) => m.kind !== 'context' || m.status !== 'active').slice(0, 8).map((m) => ({ memory_id: m.memory_id, title: m.title, status: m.status, confidence: m.confidence, tags: m.tags, scope: m.scope, updated_at: m.updated_at })),
+  },
+  proposals: [{ name: 'learned-web-pwa-ux-patterns', files: ['SKILL.md', 'recipe.md'], updated_at: iso(86400e3 * 3) }],
+  ledger: { runs_total: 142, runs_with_applied_lessons: 96, runs_with_applied_skills: 71, runs_with_shadow_advice: 58, shadow_recommendations: [{ recipe: 'bugfix', taxonomy: 'backend', model: 'deepseek/deepseek-v3.2', count: 22 }] },
+  curator: { is_healthy: true, last_run_timestamp: iso(86400e3) },
+}
+
+const CURATOR_STATUS = {
+  last_run_id: 'cur_20261203_0412', last_run_timestamp: iso(86400e3 * 0.6), status: 'ok', is_healthy: true, severity: 'ok',
+  degraded_reasons: [], orphan_ratio: 0.12, ledger_count: 142, is_stale: false, age_seconds: 51000, stale_after_seconds: 172800,
+  links_applied: 23, batches_processed: 4, total_nodes: 16, total_edges: 21, orphan_count: 2, broken_count: 1,
+  tier_used: 'auto', duration_seconds: 84.2, lock_active: false, beacon_path: '.botex/curator/beacon.json',
+  summary: 'Curator run ok: 16 nodes, 21 edges, 23 links applied, 2 orphans flagged.',
+  last_telegram_status: { sent: true, ts: iso(86400e3 * 0.6) },
+}
+
+const APPROVALS = {
+  pending_actions: [
+    { action_id: 'act_7f2e', tool_name: 'exec_command', risk_level: 'HIGH_RISK', params: { command: 'npm run build', cwd: 'web' }, preview_diff: '', timeout_s: 120, created_at: now - 600e3, task_id: 'task_9f2c', description: 'Build PWA after UX fixes', status: 'pending' },
+  ],
+  count: 1,
+}
+
+const TRUTH_PROPOSALS = {
+  ok: true, count: 2,
+  proposals: [
+    { id: 'tp_01', target_id: 'mem_a1f3c2', truth_text: 'Edge bridge uses outbound WSS only; Cloud never dials inward.', sources: ['mem_a1f3c2', 'mem_b2d4e1'], cluster_hash: 'cl_9a', cluster_size: 3, prompt_version: 'v3', model: 'deepseek/deepseek-v3.2', confidence: 'high', legacy: false, status: 'pending', created_at: iso(86400e3), decided_at: '', decided_by: '', applied: false, scope: 'global' },
+    { id: 'tp_02', target_id: 'mem_e1f3c5', truth_text: 'CodeQL treats re.sub as TaintStep, not sanitizer.', sources: ['mem_e1f3c5'], cluster_hash: 'cl_2f', cluster_size: 2, prompt_version: 'v3', model: 'google/gemini-2.5-flash', confidence: 'medium', legacy: false, status: 'pending', created_at: iso(43200e3), decided_at: '', decided_by: '', applied: false, scope: 'local' },
+  ],
+}
+
+const TRUTH_STATS = {
+  ok: true,
+  versions: [{ prompt_version: 'v3', accepted: 12, rejected: 3, pending: 2, auto: 8, decided: 15, accept_rate: 0.8 }],
+  status_counts: { pending: 2, accepted: 12, rejected: 3, auto: 8 },
+  gate: { ok: true, mode: 'review', reason: 'accept_rate above threshold', prompt_version: 'v3', decided: 15, accept_rate: 0.8, min_reviews: 10 },
+}
+
+const TASKS = {
+  tasks: [
+    { task_id: 'task_9f2c', status: 'DONE', created_at: now - 7200e3, finished_at: now - 3600e3 },
+    { task_id: 'task_8e1b', status: 'RUNNING', created_at: now - 5400e3, finished_at: null },
+    { task_id: 'task_7d4a', status: 'FAILED', created_at: now - 14400e3, finished_at: now - 14300e3 },
+    { task_id: 'task_6c9f', status: 'DONE', created_at: now - 28800e3, finished_at: now - 28500e3 },
+  ],
+  count: 4,
+}
+
+// Derive graph + backlinks from MEMORY wikilinks
+const WIKILINK_RE = /\[\[(mem_[a-z0-9]+)\]\]/g
+const nodeById = new Map(MEMORY.map((m) => [m.memory_id, m]))
+const edges = []
+const backlinks = new Map()
+for (const m of MEMORY) {
+  const targets = [...m.content.matchAll(WIKILINK_RE)].map((x) => x[1]).filter((id) => nodeById.has(id))
+  for (const t of targets) {
+    edges.push({ source: m.memory_id, target: t, kind: 'wikilink' })
+    if (!backlinks.has(t)) backlinks.set(t, [])
+    backlinks.get(t).push(m.memory_id)
+  }
+}
+const outDeg = new Map(), inDeg = new Map()
+for (const e of edges) { outDeg.set(e.source, (outDeg.get(e.source) || 0) + 1); inDeg.set(e.target, (inDeg.get(e.target) || 0) + 1) }
+const GRAPH_NODES = MEMORY.map((m) => ({
+  id: m.memory_id, title: m.title, kind: m.kind, tags: m.tags, status: m.status,
+  compiled_truth: m.compiled_truth, timestamp: m.updated_at, scope: m.scope, project: m.project,
+  in_degree: inDeg.get(m.memory_id) || 0, out_degree: outDeg.get(m.memory_id) || 0,
+}))
+const GRAPH = {
+  ok: true, nodes: GRAPH_NODES, edges,
+  health: { total_nodes: GRAPH_NODES.length, total_edges: edges.length, broken_count: 0, orphan_count: 3, cycle_count: 0, is_healthy: true, broken_links: [], orphans: ['mem_c9d1a3', 'mem_b8c0f2', 'mem_a7b9e1'], cycles: [] },
+}
+
+const MEMORY_PROJECTS = (() => {
+  const counts = {}
+  for (const m of MEMORY) counts[m.project || 'default'] = (counts[m.project || 'default'] || 0) + 1
+  return { ok: true, projects: Object.entries(counts).map(([project, count]) => ({ project, count })), total: MEMORY.length }
+})()
+
+// ---------------------------------------------------------------------------
+// Router
+// ---------------------------------------------------------------------------
+
+const json = (res, code, body, headers = {}) => {
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', ...headers })
+  res.end(JSON.stringify(body))
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let data = ''
+    req.on('data', (c) => { data += c })
+    req.on('end', () => { try { resolve(data ? JSON.parse(data) : {}) } catch { resolve({}) } })
+  })
+}
+
+const catalogHeaders = {
+  'X-Catalog-Stale': 'false',
+  'X-Catalog-Fetched-At': String(now),
+  'X-Catalog-Age-Seconds': '3600',
+}
+
+function route(method, pathname, query, body, res) {
+  const p = query.get('provider') || 'openrouter'
+
+  if (method === 'GET' && pathname === '/api/health') return json(res, 200, { status: 'healthy', version: '2.2.5-mock', uptime_s: Math.floor((Date.now() - BOOT) / 1000), timestamp: new Date().toISOString() })
+  if (method === 'GET' && pathname === '/api/wallet') return json(res, 200, WALLET_FIXTURES[p] || { ...WALLET_FIXTURES.openrouter, provider: p, supported: false, error: `mock: unknown provider ${p}` })
+  if (method === 'GET' && pathname === '/api/key/status') return json(res, 200, KEY_STATUS_FIXTURES[p] || { ...KEY_STATUS_FIXTURES.openrouter, provider: p, supported: false, error: `mock: unknown provider ${p}` })
+  if (method === 'GET' && pathname === '/api/rate_limits') return json(res, 200, RATE_LIMITS)
+  if (method === 'GET' && pathname === '/api/models') return json(res, 200, MODELS, catalogHeaders)
+  if (method === 'GET' && pathname === '/api/models/recommended') {
+    const task = query.get('task_type') || 'coding'
+    const limit = Number(query.get('limit') || 5)
+    return json(res, 200, (RECOMMENDED_BY_TASK[task] || RECOMMENDED_BY_TASK.coding).slice(0, limit))
+  }
+  if (method === 'GET' && pathname === '/api/analytics') return json(res, 200, { ...ANALYTICS, period: query.get('period') || 'all' })
+  if (method === 'GET' && pathname === '/api/learning/status') return json(res, 200, LEARNING_STATUS)
+  if (method === 'GET' && pathname === '/api/memory/projects') return json(res, 200, MEMORY_PROJECTS)
+  if (method === 'GET' && pathname === '/api/memory/graph') return json(res, 200, GRAPH)
+  if (method === 'GET' && pathname === '/api/memory/backlinks') {
+    const id = query.get('memory_id') || ''
+    const srcs = backlinks.get(id) || []
+    return json(res, 200, { ok: true, target_id: id, count: srcs.length, backlinks: srcs.map((sid) => { const m = nodeById.get(sid); return m ? { id: m.memory_id, title: m.title, kind: m.kind, tags: m.tags, status: m.status, compiled_truth: m.compiled_truth, timestamp: m.updated_at, scope: m.scope } : null }).filter(Boolean) })
+  }
+  if (method === 'GET' && pathname === '/api/memory') {
+    const mid = query.get('memory_id')
+    if (mid) {
+      const m = nodeById.get(mid)
+      return m ? json(res, 200, { ok: true, entry: m }) : json(res, 404, { ok: false, error: `mock: unknown memory_id ${mid}` })
+    }
+    let results = MEMORY
+    const scope = query.get('scope')
+    if (scope && scope !== 'all') results = results.filter((m) => m.scope === scope)
+    const kind = query.get('kind'); if (kind) results = results.filter((m) => m.kind === kind)
+    const tag = query.get('tag'); if (tag) results = results.filter((m) => m.tags.includes(tag))
+    const project = query.get('project'); if (project) results = results.filter((m) => m.project === project)
+    const q = (query.get('query') || '').toLowerCase()
+    if (q) results = results.filter((m) => (m.title + ' ' + m.content).toLowerCase().includes(q))
+    return json(res, 200, { ok: true, results, total: results.length })
+  }
+  if (method === 'POST' && pathname === '/api/memory') {
+    const id = 'mem_' + randomUUID().slice(0, 6)
+    MEMORY.push({ memory_id: id, title: body.title || 'Nowa notatka', content: body.content || '', kind: body.kind || 'context', tags: body.tags || [], scope: body.scope || 'local', project: body.project || 'default', status: 'candidate', confidence: 0.4, compiled_truth: false, origin: 'pwa-mock', created_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+    return json(res, 200, { ok: true, memory_id: id, path: `.botex/memory/${id}.md` })
+  }
+  if (method === 'DELETE' && pathname.startsWith('/api/memory/')) {
+    const id = decodeURIComponent(pathname.slice('/api/memory/'.length))
+    const i = MEMORY.findIndex((m) => m.memory_id === id)
+    if (i >= 0) MEMORY.splice(i, 1)
+    return json(res, 200, { ok: true, memory_id: id, deleted: i >= 0 })
+  }
+  if (method === 'GET' && pathname === '/api/curator/status') return json(res, 200, CURATOR_STATUS)
+  if (method === 'POST' && pathname === '/api/curator/run') return json(res, 200, { ok: true, run_id: 'cur_mock_' + Date.now(), status: 'completed', summary: 'mock curator run — no LLM calls' })
+  if (method === 'GET' && pathname === '/api/approvals') return json(res, 200, APPROVALS)
+  if (method === 'POST' && pathname.startsWith('/api/approvals/') && pathname.endsWith('/decide')) return json(res, 200, { ok: true, action_id: pathname.split('/')[3], approved: !!body.approved, reason: body.reason || '' })
+  if (method === 'GET' && pathname === '/api/truth-proposals') {
+    const status = query.get('status')
+    return json(res, 200, { ok: true, proposals: status ? TRUTH_PROPOSALS.proposals.filter((t) => t.status === status) : TRUTH_PROPOSALS.proposals, count: TRUTH_PROPOSALS.proposals.length })
+  }
+  if (method === 'GET' && pathname === '/api/truth-proposals/stats') return json(res, 200, TRUTH_STATS)
+  if (method === 'POST' && pathname.startsWith('/api/truth-proposals/') && pathname.endsWith('/decide')) return json(res, 200, { ok: true, id: pathname.split('/')[3], status: body.decision === 'accept' ? 'accepted' : 'rejected', applied: false, target_id: '' })
+  if (method === 'POST' && pathname === '/api/truth-proposals/seed-legacy') return json(res, 200, { ok: true, seeded: 0, skipped: 0, errors: 0 })
+  if (method === 'GET' && pathname === '/api/chat/sessions') return json(res, 200, { sessions: CHAT_SESSIONS.map(({ messages, ...s }) => s), count: CHAT_SESSIONS.length })
+  if (method === 'GET' && pathname.startsWith('/api/chat/sessions/')) {
+    const id = decodeURIComponent(pathname.split('/').pop())
+    const s = CHAT_SESSIONS.find((x) => x.session_id === id)
+    return s ? json(res, 200, s) : json(res, 404, { detail: `mock: unknown session ${id}` })
+  }
+  if (method === 'DELETE' && pathname.startsWith('/api/chat/sessions/')) return json(res, 200, { ok: true, session_id: pathname.split('/').pop() })
+  if (method === 'POST' && pathname.endsWith('/save_to_memory')) return json(res, 200, { ok: true, memory_id: 'mem_' + randomUUID().slice(0, 6), path: '.botex/memory/export.md' })
+  if (method === 'GET' && pathname === '/api/tasks') return json(res, 200, TASKS)
+  if (method === 'GET' && pathname === '/api/skills') return json(res, 200, { ok: true, count: 0, skills: [], skills_dir: '.botex/skills' })
+  if (method === 'GET' && pathname === '/api/plugins') return json(res, 200, { ok: true, plugins: { local: [], global: [], staging: [] }, index_markdown: { local: '', global: '' } })
+  if (method === 'GET' && pathname === '/api/edge/devices') return json(res, 200, { ok: true, devices: [] })
+  if (method === 'POST' && pathname === '/api/chat/abort') return json(res, 200, { ok: true })
+  if (method === 'POST' && pathname === '/api/analytics/digest') return json(res, 200, { ok: true, text: 'mock digest', memory_id: 'mem_mock_digest' })
+  if (method === 'POST' && pathname === '/api/chat') return streamChat(res, body)
+  return json(res, 404, { detail: `mock-unimplemented: ${method} ${pathname}${query.size ? '?' + query : ''}` })
+}
+
+const BOOT = Date.now()
+
+function streamChat(res, body) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    'Connection': 'keep-alive',
+    'Access-Control-Allow-Origin': '*',
+  })
+  const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`)
+  const reply = [
+    'To jest **mock odpowiedź** — backend to `web/mock-server.mjs`.',
+    'Żaden provider LLM nie został wywołany; dane pochodzą z deterministycznych fixture-ów.',
+    'Stream kończy się `done` po kilku chunkach, więc UI renderuje pełny cykl: reasoning → content → tool → done.',
+  ].join(' ')
+  const steps = [
+    () => send({ type: 'reasoning_chunk', chunk: 'Tryb audytowy — pomijam realne wywołanie modelu.' }),
+    () => send({ type: 'content_chunk', delta: reply.slice(0, 40) }),
+    () => send({ type: 'content_chunk', delta: reply.slice(40, 120) }),
+    () => send({ type: 'tool_call_start', name: 'memory_search' }),
+    () => send({ type: 'tool_result', name: 'memory_search', result: '0 trafień (mock)' }),
+    ...reply.slice(120).match(/.{1,60}/g).map((d) => () => send({ type: 'content_chunk', delta: d })),
+    () => send({ type: 'done', finish_reason: 'stop', usage: { prompt_tokens: 320, completion_tokens: 96, total_tokens: 416 }, content: reply }),
+  ]
+  let i = 0
+  const tick = () => {
+    if (res.writableEnded || res.destroyed) return
+    if (i < steps.length) { steps[i++](); setTimeout(tick, 90) }
+    else res.end()
+  }
+  tick()
+}
+
+const server = http.createServer(async (req, res) => {
+  const u = new URL(req.url, `http://${req.headers.host || 'localhost'}`)
+  const pathname = u.pathname
+  if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS', 'Access-Control-Allow-Headers': '*' }); return res.end() }
+
+  const isApi = pathname.startsWith('/api/')
+  const auth = req.headers.authorization || ''
+  if (!OPEN && isApi && pathname !== '/api/health' && auth !== `Bearer ${TOKEN}`) {
+    return json(res, 401, { detail: 'Unauthorized: Invalid or missing bearer token' })
+  }
+
+  const body = req.method === 'GET' ? {} : await readBody(req)
+  try {
+    route(req.method, pathname, u.searchParams, body, res)
+  } catch (e) {
+    json(res, 500, { detail: `mock-error: ${e.message}` })
+  }
+})
+
+server.on('upgrade', (req, socket) => { socket.write('HTTP/1.1 404 Not Found\r\n\r\n'); socket.destroy() })
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`[mock] BoteX PWA audit backend on http://127.0.0.1:${PORT} (token: ${TOKEN}${OPEN ? ', OPEN auth' : ''})`)
+  console.log('[mock] PWA: localStorage botex_access_token =', JSON.stringify(TOKEN))
+})
