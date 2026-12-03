@@ -35,6 +35,12 @@ function inferProviderFromSlug(slug: string): string {
   return 'openrouter'
 }
 
+function shouldPreserveVertexProvider(slug: string, provider?: string): boolean {
+  if (provider !== 'vertex') return false
+  const s = slug.toLowerCase()
+  return s.startsWith('google/gemini-') || s.startsWith('gemini-') || s.startsWith('models/gemini-')
+}
+
 export const useChatStore = defineStore('chat', () => {
   const sessionId = ref<string>(localStorage.getItem('botex_chat_session') || generateId())
   const messages = ref<ChatMessage[]>([])
@@ -85,6 +91,9 @@ export const useChatStore = defineStore('chat', () => {
       (m) => m.id === modelId && (!provider || m.provider === provider)
     )
     let resolvedProvider = provider || found?.provider || inferProviderFromSlug(modelId)
+    if (shouldPreserveVertexProvider(modelId, provider)) {
+      resolvedProvider = 'vertex'
+    }
     if (modelId.toLowerCase().includes(':free') && resolvedProvider === 'openrouter') {
       resolvedProvider = 'openrouter-free'
     }
@@ -111,8 +120,9 @@ export const useChatStore = defineStore('chat', () => {
             (m) => m.id === selectedModel.value && m.provider === selectedProvider.value
           )
           if (!exactMatch) {
+            const preserveVertex = shouldPreserveVertexProvider(selectedModel.value, selectedProvider.value)
             const idMatch = catalogModels.value.find((m) => m.id === selectedModel.value)
-            if (idMatch) {
+            if (idMatch && !preserveVertex) {
               selectedProvider.value = idMatch.provider
               localStorage.setItem('botex_selected_provider', selectedProvider.value)
             }

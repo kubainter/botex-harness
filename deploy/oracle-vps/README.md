@@ -69,6 +69,52 @@ BOTEX_ACCESS_TOKEN=<long-random-token>   # enables Strict Cloud bearer auth
 Never commit `.env`; it is loaded automatically by BoteX and by
 `EnvironmentFile=-/opt/botex/.env` in the unit.
 
+## 2.5. Vertex AI (ADC) on Oracle VPS
+
+BoteX authenticates to Google Cloud Vertex AI via **Application Default Credentials (ADC)** using a least-privilege Service Account JSON key (no `gcloud` CLI login needed on the headless VPS, and no static API keys).
+
+1. **Create a least-privilege Service Account in Google Cloud Console** (IAM & Admin → Service Accounts):
+   - Grant **`Vertex AI User`** (`roles/aiplatform.user`) — required for inference.
+   - *(Optional, for live RPM/TPM quotas in the PWA Wallet tab)* Grant **`Service Usage Viewer`** (`roles/serviceusage.serviceUsageViewer`).
+   - Enable the **Vertex AI API** (`aiplatform.googleapis.com`) in your GCP project.
+   - Create and download a JSON key for that Service Account.
+
+2. **Install the key outside the Git repository** (`ProtectSystem=strict` and `ProtectHome=true` in `botex-cloud.service` allow read-only access under `/etc/botex/`):
+
+   ```bash
+   sudo mkdir -p /etc/botex
+   sudo install -o botex -g botex -m 600 /tmp/gcp-vertex-sa.json /etc/botex/gcp-vertex-sa.json
+   rm -f /tmp/gcp-vertex-sa.json
+   ```
+
+3. **Configure `/opt/botex/.env`** (keep mode `600`, owner `botex:botex`):
+
+   ```ini
+   GOOGLE_APPLICATION_CREDENTIALS=/etc/botex/gcp-vertex-sa.json
+   GOOGLE_CLOUD_PROJECT=<your-gcp-project-id>
+   GOOGLE_CLOUD_LOCATION=global
+   ```
+
+4. *(Optional)* **Track promotional / trial credit balance in Wallet** by setting a manual grant cap in `/opt/botex/botex.config.local.json`:
+
+   ```json
+   {
+     "providers": {
+       "vertex": {
+         "credit_grant_usd": 300.0,
+         "credit_grant_since": "2026-12-01",
+         "credit_grant_expires_at": "2027-03-01"
+       }
+     }
+   }
+   ```
+
+5. **Restart the gateway:**
+
+   ```bash
+   sudo systemctl restart botex-cloud.service
+   ```
+
 ## 3. Install llama.cpp + Bielik model
 
 ```bash

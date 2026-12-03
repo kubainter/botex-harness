@@ -705,6 +705,8 @@ function formatProviderLabel(provider: string): string {
       return 'Ollama (Lokalny Bielik)'
     case 'google':
       return 'Google AI Studio'
+    case 'vertex':
+      return 'Vertex AI'
     default:
       return provider
   }
@@ -720,6 +722,8 @@ function providerBadgeClass(provider: string): string {
       return 'bg-purple-950/60 text-purple-300 border-purple-600/40'
     case 'google':
       return 'bg-blue-950/60 text-blue-300 border-blue-600/40'
+    case 'vertex':
+      return 'bg-amber-950/60 text-amber-300 border-amber-600/40'
     default:
       return 'bg-sky-950/60 text-sky-300 border-sky-600/40'
   }

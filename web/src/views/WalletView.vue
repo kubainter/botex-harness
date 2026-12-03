@@ -459,6 +459,7 @@ const supportedProviders = [
   { id: 'openrouter', labelKey: 'wallet.provider.openrouter', defaultLabel: 'OpenRouter (USD)' },
   { id: 'nvidia', labelKey: 'wallet.provider.nvidia', defaultLabel: 'NVIDIA NIM' },
   { id: 'google', labelKey: 'wallet.provider.google', defaultLabel: 'Google AI Studio' },
+  { id: 'vertex', labelKey: 'wallet.provider.vertex', defaultLabel: 'Vertex AI (GCP)' },
   { id: 'ollama', labelKey: 'wallet.provider.ollama', defaultLabel: 'Ollama' }
 ]
 
