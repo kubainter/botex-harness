@@ -847,7 +847,10 @@ class CuratorService:
             return None
         try:
             from botex.providers import ProviderRegistry
+            from botex.providers.rate_limiter import get_rate_limiter
 
+            limiter = get_rate_limiter()
+            await limiter.acquire("nvidia")
             provider = ProviderRegistry.get("nvidia")
             client = provider.get_client(api_key=api_key)
             extra_body = (
@@ -866,6 +869,7 @@ class CuratorService:
                 timeout=30.0,
                 extra_body=extra_body,
             )
+            limiter.record_usage("nvidia", getattr(resp, "usage", None))
             content = resp.choices[0].message.content
             return content
         except Exception as exc:
@@ -1100,6 +1104,8 @@ class CuratorService:
             if extra_body is not None:
                 kwargs["extra_body"] = extra_body
             resp = await client.chat.completions.create(**kwargs)
+            if limiter is not None:
+                limiter.record_usage(lane, getattr(resp, "usage", None))
             return resp.choices[0].message.content
         except Exception as exc:
             err_str = str(exc)

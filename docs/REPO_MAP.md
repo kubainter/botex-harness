@@ -34,9 +34,9 @@ targeted + integration tests.
 | `botex.providers.denylist` | `botex/providers/denylist.py` | 8 | 6 |
 | `botex.skills.skills` | `botex/skills/skills.py` | 8 | 2 |
 | `botex.providers.providers` | `botex/providers/providers.py` | 7 | 13 |
+| `botex.providers.rate_limiter` | `botex/providers/rate_limiter.py` | 6 | 3 |
 | `botex.tools.file_tools` | `botex/tools/file_tools.py` | 6 | 2 |
 | `botex.core.context_guard` | `botex/core/context_guard.py` | 5 | 1 |
-| `botex.ops.curator` | `botex/ops/curator/__init__.py` | 5 | 13 |
 
 ## Domain Dependencies
 
@@ -59,7 +59,7 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/core/__init__.py` | — | `test_blackbox_penal.py`, `test_brief_curator.py`, `test_candidate_skip.py`, `test_catalog_drift_integration.py`, +12 more |
+| `botex/core/__init__.py` | — | `test_blackbox_penal.py`, `test_brief_curator.py`, `test_candidate_skip.py`, `test_catalog_drift_integration.py`, +13 more |
 | `botex/core/approval.py` | `ActionStatus`, `TaskAbortedError`, `ApprovalPolicy`, `PendingAction`, `ApprovalManager`, `format_action_preview` | `test_approval.py`, `test_edge_delegation_api.py`, `test_server_cloud.py` |
 | `botex/core/blackbox.py` | `normalize_actor_id`, `normalize_workspace_id`, `record_incident`, `get_rap_sheet`, `format_rap_sheet_warning`, `format_audit_hint` | `test_blackbox_penal.py`, `test_spiral_guard.py` |
 | `botex/core/capabilities.py` | `RiskLevel`, `ToolPolicy`, `resolve_mode_name`, `resolve_capabilities`, `tool_allowed`, `check_agency_policy`, `+1 more` | `test_approval.py`, `test_botex.py`, `test_security_hardening.py`, `test_worker_memory_tools.py` |
@@ -143,7 +143,7 @@ targeted + integration tests.
 | `botex/providers/pricing.py` | `load_catalog`, `model_price`, `model_supports_tools`, `check_model_tools`, `check_model_price` | `test_botex.py`, `test_groq_cloudflare_providers.py`, `test_providers.py`, `test_vertex_wiring.py` |
 | `botex/providers/prompt_cache.py` | `CachePolicy`, `resolve_policy`, `apply_prompt_cache`, `map_usage`, `should_disable_cache` | `test_prompt_cache.py`, `test_vertex_wiring.py` |
 | `botex/providers/providers.py` | `NormalizedToolCall`, `NormalizedUsage`, `NormalizedResponse`, `GenerationStats`, `CreditsInfo`, `BaseProvider`, `+20 more` | `test_catalog_sync.py`, `test_challenger_m8_empiric.py`, `test_challenger_m8_empirical.py`, `test_cloudflare_catalog_probe.py`, +9 more |
-| `botex/providers/rate_limiter.py` | `TokenBucket`, `ProviderLimit`, `ProviderRateLimiter`, `parse_rate_limits`, `default_state_path`, `get_rate_limiter`, `+1 more` | `test_idle_layers_l1.py`, `test_rate_limiter.py`, `test_rate_limiter_guards.py` |
+| `botex/providers/rate_limiter.py` | `TokenBucket`, `ProviderLimit`, `ProviderRateLimiter`, `parse_rate_limits`, `mark_admission_acquired`, `consume_admission_acquired`, `+3 more` | `test_idle_layers_l1.py`, `test_rate_limiter.py`, `test_rate_limiter_guards.py` |
 | `botex/providers/retry.py` | `CircuitBreakerOpenError`, `ProviderCircuitBreaker`, `resolve_retry_config`, `resolve_circuit_breaker_config`, `status_code_of`, `parse_retry_delay`, `+5 more` | `test_circuit_breaker.py`, `test_google_provider_wire.py`, `test_idle_layers_l1.py`, `test_integration.py`, +2 more |
 | `botex/providers/wallet.py` | `OpenRouterKeyData`, `OpenRouterCreditsData`, `WalletService`, `parse_openrouter_key_data`, `parse_openrouter_credits_data`, `parse_openrouter_payloads`, `+2 more` | `test_challenger_m5_empiric.py`, `test_challenger_m8_empiric.py`, `test_challenger_m8_empirical.py`, `test_credits_stress.py`, +4 more |
 
@@ -151,8 +151,8 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/server/__init__.py` | — | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_containment_recall_gate.py`, +14 more |
-| `botex/server/chat.py` | `ChatMessage`, `ChatSession`, `ChatManager`, `execute_chat_tool`, `stream_chat_turn`, `chat_turn` | `test_chat.py`, `test_chat_error_observability.py`, `test_server_f4_provenance.py`, `test_stage_4_8.py` |
+| `botex/server/__init__.py` | — | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_containment_recall_gate.py`, +15 more |
+| `botex/server/chat.py` | `ChatMessage`, `ChatSession`, `ChatManager`, `execute_chat_tool`, `stream_chat_turn`, `chat_turn` | `test_chat.py`, `test_chat_error_observability.py`, `test_rate_limiter.py`, `test_server_f4_provenance.py`, +1 more |
 | `botex/server/config.py` | `WorkspaceOutOfBounds`, `is_cross_host_windows_path`, `get_mcp_client_origin`, `load_config`, `set_local_config`, `normalize_provider_name`, `+29 more` | `test_botex.py`, `test_brief_curator.py`, `test_challenger_m4_3.py`, `test_challenger_m5_empiric.py`, +26 more |
 | `botex/server/i18n.py` | `detect_language`, `init_language`, `set_language`, `get_language`, `t` | — |
 | `botex/server/plugins.py` | `PluginError`, `PluginValidationError`, `PluginExecutionError`, `PluginExecutionTimeout`, `PluginPermissionError`, `BoteXPluginDefinition`, `+5 more` | `test_approval.py`, `test_plugins_creator.py` |

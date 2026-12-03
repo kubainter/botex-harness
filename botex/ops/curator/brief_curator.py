@@ -149,6 +149,10 @@ async def _run_free_brief_cascade(system_prompt: str, user_prompt: str) -> Optio
             )
             continue
         try:
+            from botex.providers.rate_limiter import get_rate_limiter
+
+            limiter = get_rate_limiter()
+            await limiter.acquire(prov_name)
             provider = ProviderRegistry.get(prov_name)
             client = provider.get_client(api_key=api_key)
             resp = await client.chat.completions.create(
@@ -158,6 +162,7 @@ async def _run_free_brief_cascade(system_prompt: str, user_prompt: str) -> Optio
                 max_tokens=400,
                 timeout=20.0,
             )
+            limiter.record_usage(prov_name, getattr(resp, "usage", None))
             txt = resp.choices[0].message.content
             if txt and str(txt).strip():
                 return str(txt).strip()

@@ -1346,6 +1346,8 @@ async def _run_analytics_digest(
             }
         else:
             extra_body = None
+        limiter = get_rate_limiter()
+        await limiter.acquire(prov_name)
         resp = await asyncio.wait_for(
             client.chat.completions.create(
                 model=effective_model,
@@ -1357,6 +1359,7 @@ async def _run_analytics_digest(
             ),
             timeout=float(analytics_setting("digest_timeout_s") or 180),
         )
+        limiter.record_usage(prov_name, getattr(resp, "usage", None))
         text = (resp.choices[0].message.content or "").strip()
     except Exception as exc:
         return {"ok": False, "error": sanitize_provider_error(exc)}
@@ -2522,7 +2525,10 @@ async def _run_task_worker(task_id: str, req: TaskCreateRequest) -> None:
                 reason="provider_rate_limit",
                 provider=provider_name,
             )
+        from botex.providers.rate_limiter import mark_admission_acquired
+
         waited_s = await limiter.acquire(provider_name)
+        mark_admission_acquired(provider_name)
         if waited_s > 0:
             logger.info(
                 "task %s waited %.2fs on provider '%s' rate budget",

@@ -73,6 +73,7 @@ def isolate_botex_test_env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("BOTEX_BENCHMARKS_CACHE_FILE", str(benchmarks_file))
     monkeypatch.setenv("BOTEX_CHAT_SESSIONS_DIR", str(chat_sessions_dir))
     monkeypatch.setenv("BOTEX_GLOBAL_MEMORY_DIR", str(global_memory_dir))
+    monkeypatch.setenv("BOTEX_RATE_LIMIT_STATE", str(t_path / ".test_env_rate_limits.json"))
     monkeypatch.delenv("BOTEX_ACCESS_TOKEN", raising=False)
 
     # Keep the swarm read-only root out of tests: committed config points it
@@ -115,7 +116,21 @@ def isolate_botex_test_env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch):
     except Exception:
         pass
 
+    try:
+        from botex.providers.rate_limiter import reset_rate_limiter
+
+        reset_rate_limiter()
+    except Exception:
+        pass
+
     yield
+
+    try:
+        from botex.providers.rate_limiter import reset_rate_limiter
+
+        reset_rate_limiter()
+    except Exception:
+        pass
 
 
 @pytest.fixture(autouse=True)

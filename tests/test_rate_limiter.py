@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 from typing import List, Optional
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -1064,3 +1065,146 @@ def test_engine_loopback_provider_applies_alias_resolution(tmp_path, monkeypatch
     assert result["status"] == "DONE", result
     assert resolve_calls == ["SpeakLeash/bielik-11b-v3.1-instruct:Q4_K_M"], resolve_calls
     assert wr_calls and wr_calls[0].get("model") == "live/resolved-id", wr_calls
+
+
+def test_admission_slot_is_one_shot_and_provider_scoped():
+    from botex.providers.rate_limiter import (
+        consume_admission_acquired,
+        mark_admission_acquired,
+    )
+
+    mark_admission_acquired("groq")
+    assert consume_admission_acquired("nvidia") is False
+    assert consume_admission_acquired("groq") is True
+    assert consume_admission_acquired("groq") is False
+
+
+def test_record_usage_extracts_total_and_fallback_sum():
+    limiter, _ = _limiter({"prov": {"rpm": 60.0, "tpm": 1000.0}})
+    assert limiter.record_usage("prov", None) == 0
+    assert limiter.record_usage("prov", {"total_tokens": True}) == 0
+    assert limiter.record_usage("prov", SimpleNamespace(total_tokens=250)) == 250
+    assert limiter.record_usage("prov", {"prompt_tokens": 100, "completion_tokens": 45}) == 145
+    st = limiter.stats()["prov"]
+    assert st["tokens_consumed"] == 395
+    assert st["tokens_available"] == pytest.approx(605.0)
+
+
+def test_engine_run_records_requests_and_tokens_in_rate_limiter(monkeypatch, tmp_path):
+    """Engine turns must acquire RPM and charge measured tokens to the rate limiter."""
+    from botex.core import engine
+
+    limiter, _ = _limiter({"groq": {"rpm": 30.0, "tpm": 8000.0, "burst_multiplier": 1.0}})
+    monkeypatch.setattr("botex.providers.rate_limiter.get_rate_limiter", lambda: limiter)
+
+    final_resp = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content="STATUS: DONE\nok", tool_calls=None),
+                finish_reason="stop",
+                index=0,
+            )
+        ],
+        usage=SimpleNamespace(prompt_tokens=110, completion_tokens=40, total_tokens=150),
+        model="openai/gpt-oss-120b",
+        id="chatcmpl-rl-1",
+    )
+
+    class _RawResp:
+        headers = {}
+
+        def parse(self):
+            return final_resp
+
+    async def _wr_create(**_kw):
+        return _RawResp()
+
+    fake = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=AsyncMock(return_value=final_resp),
+                with_raw_response=SimpleNamespace(create=_wr_create),
+            )
+        )
+    )
+    monkeypatch.setattr(engine, "AsyncOpenAI", lambda **_: fake)
+    monkeypatch.setattr(engine, "check_model_price", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(engine, "check_model_tools", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(engine, "check_budget_limit", lambda *a, **k: (False, 0.0))
+    monkeypatch.setattr(engine, "log_run", lambda **kw: {"cost_usd": 0.0})
+    monkeypatch.setattr(engine, "print_run_summary", lambda *a, **k: None)
+
+    result = asyncio.run(
+        engine.run_botex_task(
+            task="rate limiter telemetry check",
+            workspace_dir=str(tmp_path),
+            model="openai/gpt-oss-120b",
+            api_key="gsk_test",
+            provider="groq",
+            mode="readonly",
+        )
+    )
+    assert result["status"] == "DONE", result
+    st = limiter.stats()["groq"]
+    assert st["requests_consumed"] == 1
+    assert st["tokens_consumed"] == 150
+    assert st["tokens_available"] == pytest.approx(7850.0)
+
+
+def test_chat_stream_records_requests_and_tokens_in_rate_limiter(monkeypatch):
+    """PWA chat streaming must acquire RPM and charge usage from the final usage-only chunk."""
+    from botex.server import chat as chat_mod
+
+    limiter, _ = _limiter({"nvidia": {"rpm": 40.0, "tpm": 150000.0, "burst_multiplier": 1.0}})
+    monkeypatch.setattr("botex.providers.rate_limiter.get_rate_limiter", lambda: limiter)
+
+    async def _fake_stream():
+        yield SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(content="Hello", tool_calls=None))],
+            usage=None,
+        )
+        # OpenAI-compatible usage chunk carries empty choices
+        yield SimpleNamespace(
+            choices=[],
+            usage=SimpleNamespace(prompt_tokens=300, completion_tokens=120, total_tokens=420),
+        )
+
+    captured_kwargs: list[dict] = []
+
+    async def _fake_create(**kw):
+        captured_kwargs.append(kw)
+        return _fake_stream()
+
+    fake_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=_fake_create))
+    )
+    fake_adapter = SimpleNamespace(
+        get_client=lambda **_: fake_client,
+        get_api_key=lambda: "nvapi-test",
+        get_extra_body=lambda **_: {},
+        name="nvidia",
+    )
+    monkeypatch.setattr(chat_mod.ProviderRegistry, "get", lambda *a, **k: fake_adapter)
+    monkeypatch.setattr(
+        chat_mod,
+        "resolve_provider",
+        lambda *_a, **_k: ("nvidia", {"stream": True}),
+    )
+
+    session = chat_mod.ChatSession(provider="nvidia", model="meta/llama-3.1-8b-instruct")
+
+    async def _collect():
+        out = []
+        async for ev in chat_mod.stream_chat_turn(
+            session, "hi", client=fake_client, custom_tools=[]
+        ):
+            out.append(ev)
+        return out
+
+    events = asyncio.run(_collect())
+    assert any(e.get("type") == "content_chunk" and e.get("delta") == "Hello" for e in events)
+    assert captured_kwargs and captured_kwargs[0].get("stream_options") == {"include_usage": True}
+    st = limiter.stats()["nvidia"]
+    assert st["requests_consumed"] == 1
+    assert st["tokens_consumed"] == 420
+    assert st["tokens_available"] == pytest.approx(149580.0)
