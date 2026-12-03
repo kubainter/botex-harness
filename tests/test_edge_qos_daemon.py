@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -1125,6 +1126,173 @@ def test_dispatch_work_order_pipeline_persistence_and_env_scrub(
             os.environ.pop("BOTEX_EDGE_TOKEN", None)
 
     asyncio.run(_run())
+
+
+class _ControllableProc:
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+        self.returncode: Optional[int] = None
+        self._done = threading.Event()
+
+    def poll(self) -> Optional[int]:
+        return self.returncode
+
+    def wait(self) -> int:
+        self._done.wait(5.0)
+        return int(self.returncode if self.returncode is not None else 0)
+
+    def finish(self, returncode: int = 0) -> None:
+        self.returncode = returncode
+        self._done.set()
+
+
+def test_dispatch_work_order_idempotent_per_live_order_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retried dispatch for a live registered order acks as duplicate without respawning."""
+    ws_root = tmp_path / "ws_idem"
+    ws_root.mkdir()
+    (ws_root / ".git").mkdir()
+    ws_file = tmp_path / "host_workspaces.json"
+    _write_registry(ws_file, [_ws_entry(_WS_A, ws_root, state="enrolled")])
+
+    spawn_calls: List[Dict[str, Any]] = []
+    procs: List[_ControllableProc] = []
+
+    def fake_spawn(argv: List[str], cwd: Path, env: Dict[str, str]) -> Dict[str, Any]:
+        proc = _ControllableProc(20000 + len(procs))
+        procs.append(proc)
+        spawn_calls.append({"argv": list(argv), "cwd": str(cwd)})
+        return {"proc": proc, "pid": proc.pid, "job_guard": None}
+
+    agent = EdgeWorkspaceAgent(
+        "ws://127.0.0.1:9/api/edge/ws",
+        token="btxd_test.secret",
+        device_id="host_test01",
+        workspace=_ws_entry(_WS_A, ws_root),
+        workspaces_file=ws_file,
+        credentials_dir=tmp_path / "creds",
+        swarm_home=tmp_path / "swarm",
+        caps=EdgeCapabilities(harness_spawn=True),
+        resolve_token_fn=lambda *a, **k: ("tok-abc", "test"),
+        check_eligible_fn=lambda h: {"ok": True, "harness": h, "transport": "acp"},
+        translate_order_fn=lambda order, h: _spec_ok(h),
+        spawn_fn=fake_spawn,
+        host_driver=_FakeHostDriver(),
+    )
+    monkeypatch.setattr("shutil.which", lambda cli: f"/fake/bin/{cli}")
+
+    async def _run() -> None:
+        frame = {
+            "type": "dispatch_work_order",
+            "request_id": "r-idem-1",
+            "order_id": "ord-idem",
+            "fencing_token": "ft-1",
+            "fencing_epoch": 1,
+            "order": {"order_id": "ord-idem", "epoch": 0, "goal": "x"},
+            "target_harness": "zcode",
+        }
+        first = await agent.handle_control_frame(frame)
+        assert first["ok"] is True and not first.get("duplicate")
+        assert len(spawn_calls) == 1
+
+        second = await agent.handle_control_frame({**frame, "request_id": "r-idem-2"})
+        assert second["type"] == "control_ack"
+        assert second["ok"] is True
+        assert second["duplicate"] is True
+        assert second["pid"] == first["pid"]
+        assert len(spawn_calls) == 1
+
+        procs[0].finish(0)
+        for _ in range(100):
+            if "ord-idem" not in agent._active_order_controls:
+                break
+            await asyncio.sleep(0.02)
+        assert "ord-idem" not in agent._active_order_controls
+
+        third = await agent.handle_control_frame({**frame, "request_id": "r-idem-3"})
+        assert third["ok"] is True and not third.get("duplicate")
+        assert len(spawn_calls) == 2
+
+        entry = agent._active_order_controls.get("ord-idem")
+        assert entry is not None
+        agent._mark_order_stale("ord-idem", entry)
+        fourth = await agent.handle_control_frame({**frame, "request_id": "r-idem-4"})
+        assert fourth["ok"] is True and not fourth.get("duplicate")
+        assert len(spawn_calls) == 3
+        for proc in procs:
+            proc.finish(0)
+        await asyncio.sleep(0.05)
+
+    try:
+        asyncio.run(_run())
+    finally:
+        for proc in procs:
+            proc.finish(0)
+
+
+def test_register_active_order_warns_when_overwriting_live_pid(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    runner = EdgeRunner(
+        "ws://127.0.0.1:9/api/edge/ws",
+        token="btxd_test.secret",
+        device_id="dev-overwrite",
+        workspace_id="ws-overwrite",
+        workspace_root=tmp_path,
+    )
+    live = _ControllableProc(21001)
+    runner.register_active_order("ord-overwrite", pid=live.pid, fencing_token="ft")
+    runner._order_procs["ord-overwrite"] = live
+
+    with caplog.at_level("WARNING", logger=runner._log.name):
+        runner.register_active_order("ord-overwrite", pid=21002, fencing_token="ft")
+
+    assert "active order overwritten with live pid" in caplog.text
+    assert "ord-overwrite" not in caplog.text
+    live.finish(0)
+
+
+def test_register_work_order_with_cloud_forwards_optional_fields(tmp_path: Path) -> None:
+    runner = EdgeRunner(
+        "ws://127.0.0.1:9/api/edge/ws",
+        token="btxd_test.secret",
+        device_id="dev-reg",
+        workspace_id="ws-reg",
+        workspace_root=tmp_path,
+    )
+    sent: List[Dict[str, Any]] = []
+
+    class _AckingWS:
+        async def send(self, raw: str) -> None:
+            frame = json.loads(raw)
+            sent.append(frame)
+            fut = runner._pending_cloud_acks.get(frame["request_id"])
+            if fut is not None and not fut.done():
+                fut.set_result({"ok": True, "order_id": frame.get("order_id"), "status": "QUEUED"})
+
+    async def _run() -> None:
+        runner._ws = _AckingWS()
+        reply = await runner.register_work_order_with_cloud(
+            {
+                "order_id": "ord-reg",
+                "workspace_id": "ws-reg",
+                "goal": "Inspect",
+                "mode_request": "plan",
+                "verify": "pytest -q",
+                "scope": ["src", "tests"],
+                "bot_slug": "bot-alpha",
+                "base_ref": "main",
+            }
+        )
+        assert reply["ok"] is True
+
+    asyncio.run(_run())
+    assert sent
+    assert sent[0]["verify"] == "pytest -q"
+    assert sent[0]["scope"] == ["src", "tests"]
+    assert sent[0]["bot_slug"] == "bot-alpha"
+    assert sent[0]["base_ref"] == "main"
 
 
 def test_dispatch_work_order_nacks_for_single_workspace_runner(tmp_path: Path) -> None:

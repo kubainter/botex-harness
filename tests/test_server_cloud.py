@@ -2001,14 +2001,14 @@ def test_swarm_orders_rest_crud_pause_resume_cancel_and_lease_freeze(client, mon
     # Register bot so lease sweep can be tested
     swarm_store.register_bot("bot-alpha", "coding", "Alpha bot", db_path=db_file)
 
-    # Create order in RUNNING state
+    # REST creation enters at QUEUED; the RUNNING fixture is seeded through the store.
     r_create = client.post(
         "/api/swarm/orders",
         headers=hdrs,
         json={
             "order_id": "ord-rest-1",
             "bot_slug": "bot-alpha",
-            "status": "RUNNING",
+            "status": "QUEUED",
             "host_id": "host-1",
         },
     )
@@ -2019,9 +2019,11 @@ def test_swarm_orders_rest_crud_pause_resume_cancel_and_lease_freeze(client, mon
     r_dup = client.post(
         "/api/swarm/orders",
         headers=hdrs,
-        json={"order_id": "ord-rest-1", "bot_slug": "bot-alpha", "status": "RUNNING"},
+        json={"order_id": "ord-rest-1", "bot_slug": "bot-alpha", "status": "QUEUED"},
     )
     assert r_dup.status_code == 409
+    seeded = swarm_store.update_work_order_status("ord-rest-1", "RUNNING", db_path=db_file)
+    assert seeded["ok"] is True
 
     # List & Get
     r_list = client.get("/api/swarm/orders?status=RUNNING", headers=hdrs)
@@ -2059,7 +2061,18 @@ def test_swarm_orders_rest_crud_pause_resume_cancel_and_lease_freeze(client, mon
     )
     assert r_stale.status_code == 409
 
-    # Resume -> RUNNING
+    # Resume -> RUNNING only after the edge control ack; the wire epoch is pre-transition.
+    resume_frames = []
+
+    async def _ack_control(*args, **kwargs):
+        resume_frames.append((args, kwargs))
+        return {
+            "dispatched": True,
+            "request_id": "ctrl-test",
+            "reply": {"type": "control_ack", "ok": True},
+        }
+
+    monkeypatch.setattr(server_cloud, "dispatch_edge_control_frame", _ack_control)
     r_resume = client.post(
         "/api/swarm/orders/ord-rest-1/resume",
         headers=hdrs,
@@ -2067,6 +2080,7 @@ def test_swarm_orders_rest_crud_pause_resume_cancel_and_lease_freeze(client, mon
     )
     assert r_resume.status_code == 200
     assert r_resume.json()["status"] == "RUNNING"
+    assert resume_frames[-1][1]["fencing_epoch"] == paused_epoch
 
     # Cancel -> CANCELLED (terminal)
     r_cancel = client.post(
@@ -2080,6 +2094,226 @@ def test_swarm_orders_rest_crud_pause_resume_cancel_and_lease_freeze(client, mon
     # Further transitions from CANCELLED rejected with 409
     r_after = client.post("/api/swarm/orders/ord-rest-1/resume", headers=hdrs, json={})
     assert r_after.status_code == 409
+
+
+def test_swarm_order_create_whitelists_initial_status(client, monkeypatch, tmp_path):
+    from botex.core import swarm_store
+
+    db_file = tmp_path / "swarm_create_status.db"
+    monkeypatch.setattr(swarm_store, "_swarm_store_db_path", lambda: db_file)
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "swarm-secret-token")
+    hdrs = {"Authorization": "Bearer swarm-secret-token"}
+
+    for idx, bad_status in enumerate(("RUNNING", "PAUSED", "DONE", "CANCELLED", "bogus")):
+        resp = client.post(
+            "/api/swarm/orders",
+            headers=hdrs,
+            json={"order_id": f"ord-bad-{idx}", "status": bad_status},
+        )
+        assert resp.status_code == 400
+        assert "invalid_initial_status" in str(resp.json())
+
+    r_default = client.post(
+        "/api/swarm/orders",
+        headers=hdrs,
+        json={"order_id": "ord-create-default"},
+    )
+    assert r_default.status_code == 201
+    assert r_default.json()["status"] == "QUEUED"
+    r_queued = client.post(
+        "/api/swarm/orders",
+        headers=hdrs,
+        json={"order_id": "ord-create-queued", "status": "QUEUED"},
+    )
+    assert r_queued.status_code == 201
+    assert swarm_store.get_work_order("ord-create-queued", db_path=db_file)["status"] == "QUEUED"
+
+
+def test_swarm_order_resume_ack_gating_matrix(client, monkeypatch, tmp_path):
+    from botex.core import swarm_store
+
+    db_file = tmp_path / "swarm_resume_ack.db"
+    monkeypatch.setattr(swarm_store, "_swarm_store_db_path", lambda: db_file)
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "swarm-secret-token")
+    hdrs = {"Authorization": "Bearer swarm-secret-token"}
+
+    for oid in ("ord-offline", "ord-nack", "ord-timeout", "ord-happy"):
+        swarm_store.create_work_order(
+            {
+                "order_id": oid,
+                "status": "PAUSED",
+                "host_id": "host-1",
+                "workspace_id": "ws-1",
+                "fence_id": "tok-1",
+            },
+            db_path=db_file,
+        )
+
+    mode = {"value": "offline"}
+    seen_frames = []
+
+    async def _control_dispatch(*args, **kwargs):
+        seen_frames.append((args, kwargs))
+        if mode["value"] == "offline":
+            return {"dispatched": False, "reason": "host_offline"}
+        if mode["value"] == "nack":
+            return {
+                "dispatched": True,
+                "reply": {"type": "control_nack", "ok": False, "reason": "stale_pid"},
+            }
+        if mode["value"] == "timeout":
+            return {"dispatched": True, "reason": "ack_timeout"}
+        return {
+            "dispatched": True,
+            "reply": {"type": "control_ack", "ok": True},
+        }
+
+    monkeypatch.setattr(server_cloud, "dispatch_edge_control_frame", _control_dispatch)
+
+    r_offline = client.post("/api/swarm/orders/ord-offline/resume", headers=hdrs, json={})
+    assert r_offline.status_code == 502
+    assert swarm_store.get_work_order("ord-offline", db_path=db_file)["status"] == "PAUSED"
+
+    mode["value"] = "nack"
+    r_nack = client.post("/api/swarm/orders/ord-nack/resume", headers=hdrs, json={})
+    assert r_nack.status_code == 409
+    assert swarm_store.get_work_order("ord-nack", db_path=db_file)["status"] == "PAUSED"
+
+    mode["value"] = "timeout"
+    r_timeout = client.post("/api/swarm/orders/ord-timeout/resume", headers=hdrs, json={})
+    assert r_timeout.status_code == 200
+    assert r_timeout.json()["dispatch"] == "unconfirmed"
+    assert swarm_store.get_work_order("ord-timeout", db_path=db_file)["status"] == "PAUSED"
+
+    mode["value"] = "ack"
+    seen_frames.clear()
+    r_happy = client.post("/api/swarm/orders/ord-happy/resume", headers=hdrs, json={})
+    assert r_happy.status_code == 200
+    assert r_happy.json()["status"] == "RUNNING"
+    assert swarm_store.get_work_order("ord-happy", db_path=db_file)["status"] == "RUNNING"
+    assert seen_frames[-1][1]["fencing_epoch"] == 0
+
+
+def test_register_edge_work_order_origin_and_optional_fields(client, monkeypatch, tmp_path):
+    from botex.core import swarm_store
+
+    db_file = tmp_path / "swarm_edge_register.db"
+    monkeypatch.setattr(swarm_store, "_swarm_store_db_path", lambda: db_file)
+    rec = server_cloud.DeviceTokenRecord(
+        jti="jti-register",
+        device_id="dev-register",
+        workspace_id="ws-register",
+        scopes=["work_order_create:ws-register"],
+        digest_sha256="a" * 64,
+    )
+    sess = server_cloud._EdgeSession(
+        websocket=SimpleNamespace(),
+        token_record=rec,
+        device_id="dev-register",
+        workspace_id="ws-register",
+        capabilities={},
+    )
+
+    frame = {
+        "type": "register_work_order",
+        "request_id": "reg-1",
+        "order_id": "ord-register",
+        "workspace_id": "ws-register",
+        "goal": "Inspect the repository",
+        "mode_request": "plan",
+        "verify": "pytest -q",
+        "scope": ["src", "tests"],
+        "bot_slug": "bot-alpha",
+        "base_ref": "feature/work-orders",
+    }
+    reply = asyncio.run(server_cloud._register_edge_work_order(sess, frame))
+    assert reply["type"] == "control_ack" and reply["ok"] is True
+    stored = swarm_store.get_work_order("ord-register", db_path=db_file)
+    assert stored["origin"] == "edge_loopback"
+    assert stored["verify"] == "pytest -q"
+    assert stored["scope"] == ["src", "tests"]
+    assert stored["bot_slug"] == "bot-alpha"
+    assert stored["base_ref"] == "feature/work-orders"
+    assert stored["status"] == "QUEUED"
+
+    invalid_cases = (
+        ("verify", 42, "invalid_verify"),
+        ("scope", ["src/"], "invalid_scope"),
+        ("bot_slug", "bad slug", "invalid_bot_slug"),
+        ("base_ref", "bad..ref", "invalid_base_ref"),
+    )
+    for field, value, error in invalid_cases:
+        bad_frame = dict(frame)
+        bad_frame["order_id"] = f"ord-invalid-{field}"
+        bad_frame[field] = value
+        bad_reply = asyncio.run(server_cloud._register_edge_work_order(sess, bad_frame))
+        assert bad_reply["type"] == "control_nack"
+        assert bad_reply["error"] == error
+        assert swarm_store.get_work_order(bad_frame["order_id"], db_path=db_file) is None
+
+
+def test_swarm_orders_reconcile_dry_run_apply_and_filters(client, monkeypatch, tmp_path):
+    from botex.core import swarm_store
+
+    db_file = tmp_path / "swarm_reconcile.db"
+    monkeypatch.setattr(swarm_store, "_swarm_store_db_path", lambda: db_file)
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "swarm-secret-token")
+    hdrs = {"Authorization": "Bearer swarm-secret-token"}
+
+    rows = (
+        ("ord-recon-edge", "QUEUED", "edge_loopback"),
+        ("ord-recon-rest", "QUEUED", "rest"),
+        ("ord-recon-fresh", "QUEUED", "edge_loopback"),
+        ("ord-recon-running", "RUNNING", "edge_loopback"),
+        ("ord-recon-paused", "PAUSED", "edge_loopback"),
+    )
+    for oid, st, origin in rows:
+        swarm_store.create_work_order(
+            {"order_id": oid, "status": st, "origin": origin}, db_path=db_file
+        )
+    conn = swarm_store.get_swarm_store_conn(db_file)
+    old_iso = "2000-01-01T00:00:00+00:00"
+    for oid in ("ord-recon-edge", "ord-recon-rest", "ord-recon-running", "ord-recon-paused"):
+        conn.execute(
+            "UPDATE work_orders SET created_at = ?, updated_at = ? WHERE order_id = ?;",
+            (old_iso, old_iso, oid),
+        )
+    conn.commit()
+
+    r_dry = client.post(
+        "/api/swarm/orders/reconcile",
+        headers=hdrs,
+        json={"older_than_minutes": 60},
+    )
+    assert r_dry.status_code == 200
+    dry_body = r_dry.json()
+    assert dry_body["dry_run"] is True
+    assert dry_body["scanned"] == 1
+    assert dry_body["candidates"] == ["ord-recon-edge"]
+    assert dry_body["cancelled"] == []
+    assert swarm_store.get_work_order("ord-recon-edge", db_path=db_file)["status"] == "QUEUED"
+
+    r_apply = client.post(
+        "/api/swarm/orders/reconcile",
+        headers=hdrs,
+        json={"older_than_minutes": 60, "dry_run": False},
+    )
+    assert r_apply.status_code == 200
+    assert r_apply.json()["cancelled"] == ["ord-recon-edge"]
+    assert swarm_store.get_work_order("ord-recon-edge", db_path=db_file)["status"] == "CANCELLED"
+    assert swarm_store.get_work_order("ord-recon-rest", db_path=db_file)["status"] == "QUEUED"
+
+    r_all = client.post(
+        "/api/swarm/orders/reconcile",
+        headers=hdrs,
+        json={"older_than_minutes": 60, "dry_run": False, "include_all": True},
+    )
+    assert r_all.status_code == 200
+    assert r_all.json()["cancelled"] == ["ord-recon-rest"]
+    assert swarm_store.get_work_order("ord-recon-rest", db_path=db_file)["status"] == "CANCELLED"
+    assert swarm_store.get_work_order("ord-recon-running", db_path=db_file)["status"] == "RUNNING"
+    assert swarm_store.get_work_order("ord-recon-paused", db_path=db_file)["status"] == "PAUSED"
+    assert swarm_store.get_work_order("ord-recon-fresh", db_path=db_file)["status"] == "QUEUED"
 
 
 def test_bots_pause_resume_and_host_harnesses_rest(client, monkeypatch, tmp_path):
@@ -2368,12 +2602,24 @@ def test_swarm_rest_mutations_emit_ws_events(client, monkeypatch, tmp_path):
     r_order = client.post(
         "/api/swarm/orders",
         headers=hdrs,
-        json={"order_id": "ord-ws1", "bot_slug": "bot-ws1", "status": "RUNNING"},
+        json={"order_id": "ord-ws1", "bot_slug": "bot-ws1", "status": "QUEUED"},
     )
     assert r_order.status_code == 201
     assert events[-1][0] == "work_order_update"
     assert events[-1][1]["order_id"] == "ord-ws1"
-    assert events[-1][1]["status"] == "RUNNING"
+    assert events[-1][1]["status"] == "QUEUED"
+
+    async def _ack_control(*args, **kwargs):
+        return {
+            "dispatched": True,
+            "request_id": "ctrl-test",
+            "reply": {"type": "control_ack", "ok": True},
+        }
+
+    monkeypatch.setattr(server_cloud, "dispatch_edge_control_frame", _ack_control)
+    r_start = client.post("/api/swarm/orders/ord-ws1/resume", headers=hdrs, json={})
+    assert r_start.status_code == 200
+    assert events[-1][0] == "work_order_update" and events[-1][1]["status"] == "RUNNING"
 
     r_op = client.post("/api/swarm/orders/ord-ws1/pause", headers=hdrs, json={})
     assert r_op.status_code == 200

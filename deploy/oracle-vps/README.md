@@ -11,8 +11,10 @@ To automatically install, configure and launch BoteX with all services on a clea
 # From repository root directory on the VPS:
 sudo bash deploy/oracle-vps/install.sh
 
-# Or to also compile llama.cpp and download Bielik-11B-v3.2 Q4_K_M (~6.26 GiB)
-# plus the Bielik-4.5B-v3.0 Q8_0 chat model (~4.71 GiB):
+# Or to also compile llama.cpp and download all three models-preset.ini GGUFs:
+#   - Bielik-11B-v3.2-Instruct.Q4_K_M.gguf (~6.26 GB, on-demand heavy batch)
+#   - Bielik-4.5B-v3.0-Instruct-Q4_K_M.gguf (~2.9 GB, warm chat slot)
+#   - Qwen3.5-9B-OBLITERATED.i1-Q4_K_M.gguf (~5.6 GB, warm curator slot)
 sudo bash deploy/oracle-vps/install.sh --with-bielik
 ```
 
@@ -128,9 +130,13 @@ sudo chown -R botex:botex /opt/llama.cpp
 sudo -u botex curl -fL -o /opt/bielik/models/Bielik-11B-v3.2-Instruct.Q4_K_M.gguf \
   https://huggingface.co/speakleash/Bielik-11B-v3.2-Instruct-GGUF/resolve/main/Bielik-11B-v3.2-Instruct.Q4_K_M.gguf
 
-# Bielik-4.5B-v3.0-Instruct Q8_0 (~4.71 GiB, on-demand chat model):
-sudo -u botex curl -fL -o /opt/bielik/models/Bielik-4.5B-v3.0-Instruct.Q8_0.gguf \
-  https://huggingface.co/speakleash/Bielik-4.5B-v3.0-Instruct-GGUF/resolve/main/Bielik-4.5B-v3.0-Instruct.Q8_0.gguf
+# Bielik-4.5B-v3.0-Instruct-Q4_K_M (~2.9 GB, warm chat slot — second-state build):
+sudo -u botex curl -fL -o /opt/bielik/models/Bielik-4.5B-v3.0-Instruct-Q4_K_M.gguf \
+  https://huggingface.co/second-state/Bielik-4.5B-v3.0-Instruct-GGUF/resolve/main/Bielik-4.5B-v3.0-Instruct-Q4_K_M.gguf
+
+# Qwen3.5-9B-OBLITERATED.i1-Q4_K_M (~5.6 GB, warm curator slot):
+sudo -u botex curl -fL -o /opt/bielik/models/Qwen3.5-9B-OBLITERATED.i1-Q4_K_M.gguf \
+  https://huggingface.co/mradermacher/Qwen3.5-9B-OBLITERATED-i1-GGUF/resolve/main/Qwen3.5-9B-OBLITERATED.i1-Q4_K_M.gguf
 ```
 
 The router loads models through `--models-preset`; if GGUF filenames differ,

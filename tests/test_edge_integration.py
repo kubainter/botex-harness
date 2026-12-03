@@ -598,3 +598,85 @@ def test_edge_readonly_stub_cli_captures_masked_summary_without_worktree(tmp_pat
     summary = exited[0]["data"]["summary"]
     assert "HELLO" in summary
     assert "sk_live_secretvalue1234567890" not in summary
+
+
+def test_edge_output_capture_flood_keeps_bounded_summary(tmp_path: Path):
+    """Plan 065: 4 MiB flood on stdout+stderr stays bounded in memory and keeps END-MARK."""
+    import sys
+
+    from botex.edge.credentials import save_edge_token
+    from botex.edge.runner import _OUTPUT_TAIL_MAX_BYTES, EdgeCapabilities, EdgeRunner
+    from botex.edge.workspaces import save_workspaces_registry
+
+    ws_root = tmp_path / "repo_flood"
+    ws_root.mkdir()
+    (ws_root / ".git").mkdir()
+    ws_file = tmp_path / "workspaces_flood.json"
+    save_workspaces_registry(
+        {
+            "device_id": "dev-flood",
+            "workspaces": [{"workspace_id": "ws-flood", "root": str(ws_root), "state": "enrolled"}],
+        },
+        path=ws_file,
+    )
+    cred_dir = tmp_path / "creds_flood"
+    save_edge_token("dev-flood", "ws-flood", "btxd_cccc1111dddd2222.secret", base_dir=cred_dir)
+
+    class _FakeDriver:
+        def preflight_runtime(self, _h):
+            return {"ok": True}
+
+        def prepare_epoch_worktree(self, *args, **kwargs):
+            raise AssertionError("readonly order must never create a worktree")
+
+    runner = EdgeRunner(
+        "wss://cloud.example.invalid/api/edge/ws",
+        token="btxd_cccc1111dddd2222.secret",
+        device_id="dev-flood",
+        workspace_id="ws-flood",
+        workspace_root=ws_root,
+        caps=EdgeCapabilities(harness_spawn=True),
+        workspaces_file=ws_file,
+        credentials_dir=cred_dir,
+        outbox_path=tmp_path / "edge_outbox_flood.jsonl",
+        active_orders_path=tmp_path / "active_orders_flood.json",
+        host_driver=_FakeDriver(),
+    )
+    stub_code = (
+        "import sys; chunk = ('F' * 1023 + '\\n') * 64; "
+        "[sys.stdout.write(chunk) or sys.stderr.write(chunk) for _ in range(64)]; "
+        "sys.stdout.write('END-MARK-OUT\\n'); sys.stderr.write('END-MARK-ERR\\n'); "
+        "sys.stdout.flush(); sys.stderr.flush()"
+    )
+
+    async def _run():
+        reply = await runner.handle_control_frame(
+            {
+                "type": "dispatch_work_order",
+                "request_id": "req-flood",
+                "order_id": "ord-flood-1",
+                "workspace_id": "ws-flood",
+                "fencing_token": "tok-flood",
+                "fencing_epoch": 1,
+                "order": {
+                    "order_id": "ord-flood-1",
+                    "goal": "Flood capture test",
+                    "mode_request": "readonly",
+                    "argv": [sys.executable, "-c", stub_code],
+                },
+                "target_harness": "botex",
+            }
+        )
+        assert reply["ok"] is True
+        pending = list(runner._pending)
+        if pending:
+            await asyncio.gather(*pending)
+
+    asyncio.run(_run())
+    assert runner._active_order_controls == {}
+    assert runner._outbox_buffer is not None
+    exited = [e for e in runner._outbox_buffer.pending() if e.get("kind") == "exited"]
+    assert len(exited) == 1
+    summary = exited[0]["data"]["summary"]
+    assert "END-MARK" in summary
+    assert len(summary.encode("utf-8")) <= _OUTPUT_TAIL_MAX_BYTES * 2
