@@ -171,19 +171,24 @@
     </div>
 
     <!-- Rate Limits & Token Buckets Strip -->
-    <div v-if="rateLimits && Object.keys(rateLimits).length" class="space-y-3">
+    <div class="space-y-3">
       <div class="flex items-center justify-between text-xs text-slate-300 px-1 border-b border-botex-800 pb-2">
         <span class="font-semibold uppercase tracking-wider font-mono">
-          {{ locale === 'pl' ? 'Budżety Token Bucket & Cooldown Providerów' : 'Provider Rate Limits & Token Buckets' }}
+          {{ t('wallet.rateLimits.title') }}
         </span>
         <span class="text-slate-400">
-          {{ locale === 'pl' ? 'Zabezpieczenie przed limitami TPM/RPM' : 'Proactive TPM/RPM throttle telemetry' }}
+          <span class="font-mono">{{ activeProviderLabel }}</span>
+          <span class="hidden sm:inline"> · {{ t('wallet.rateLimits.subtitle') }}</span>
         </span>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div v-if="Object.keys(visibleRateLimits).length === 0" class="rounded-xl border border-botex-800 bg-botex-900/50 p-4 text-xs text-slate-400">
+        {{ t('wallet.rateLimits.noTelemetry') }}
+      </div>
+
+      <div v-else class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div
-          v-for="(info, prov) in rateLimits"
+          v-for="(info, prov) in visibleRateLimits"
           :key="prov"
           class="rounded-xl border border-botex-800 bg-botex-900 p-4 shadow-sm space-y-2"
         >
@@ -458,6 +463,16 @@ const supportedProviders = [
   { id: 'vertex', labelKey: 'wallet.provider.vertex', defaultLabel: 'Vertex AI (GCP)' },
   { id: 'ollama', labelKey: 'wallet.provider.ollama', defaultLabel: 'Ollama' }
 ]
+
+const activeProviderLabel = computed(() => {
+  const provider = supportedProviders.find((p) => p.id === walletStore.activeProvider)
+  return provider ? t(provider.labelKey) || provider.defaultLabel : walletStore.activeProvider
+})
+
+const visibleRateLimits = computed(() => {
+  const info = rateLimits.value?.[walletStore.activeProvider]
+  return info ? { [walletStore.activeProvider]: info } : {}
+})
 
 const showFinancialCards = computed(() => {
   if (!walletInfo.value) return true
