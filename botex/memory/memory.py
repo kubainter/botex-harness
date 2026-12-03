@@ -1822,6 +1822,33 @@ def get_backlinks(
         return {"ok": False, "error": f"Failed to retrieve backlinks: {exc}"}
 
 
+def _demote_compiled_truth_headings(text: str) -> str:
+    """Demote ``#``/``##`` headings inside Compiled Truth payloads to ``###``.
+
+    ``patch_memory_section`` bounds a section at the next heading of equal or
+    higher level; an inner ``## `` line truncates the section on the next
+    patch and orphans the tail as residue (observed on oracle-vps note).
+    """
+    out_lines = []
+    in_fence = False
+    fence_marker = ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            marker = stripped[:3]
+            if not in_fence:
+                in_fence = True
+                fence_marker = marker
+            elif marker == fence_marker:
+                in_fence = False
+        elif not in_fence:
+            hm = re.match(r"^(#{1,2})(\s+.*)$", line)
+            if hm:
+                line = "###" + hm.group(2)
+        out_lines.append(line)
+    return "\n".join(out_lines)
+
+
 def patch_memory_section(
     workspace_dir: str = ".",
     memory_id: str = "",
@@ -1876,6 +1903,8 @@ def patch_memory_section(
         )
         match = header_pattern.search(body)
         clean_new_content = sanitize_for_storage(new_content.strip())
+        if "compiled" in norm_sec.lower():
+            clean_new_content = _demote_compiled_truth_headings(clean_new_content)
 
         if match:
             header_level = len(match.group(1))

@@ -2886,6 +2886,16 @@ class CuratorService:
                 except Exception as exc:
                     logger.warning("Recall briefing compilation notice: %s", exc)
             analysis["recall_briefings"] = briefing_stats
+
+            # 6g. Compiled Truth Hygiene (deterministic garbage + residue cleanup)
+            try:
+                from botex.ops.curator import ct_hygiene
+
+                analysis["ct_hygiene"] = ct_hygiene.run_ct_hygiene(
+                    workspace_dir=str(self.ws_path), scope=scope
+                )
+            except Exception as exc:
+                logger.warning("CT hygiene cycle notice: %s", exc)
             analysis["taxonomy_stats"] = taxonomy_stats
             analysis["staleness_stats"] = staleness_stats
 
