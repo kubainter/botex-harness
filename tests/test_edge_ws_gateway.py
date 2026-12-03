@@ -1378,3 +1378,68 @@ def test_edge_ws_work_order_event_rejects_ownerless_and_partial_owner(monkeypatc
 
     assert swarm_store.list_work_order_events("ord_ownerless", db_path=db_file) == []
     assert swarm_store.list_work_order_events("ord_partial_host", db_path=db_file) == []
+
+
+def test_host_lease_sweeper_loop_periodic_and_clean_cancel(monkeypatch):
+    calls = 0
+
+    async def _fake_sweep():
+        nonlocal calls
+        calls += 1
+        return [{"stale_host": "host_x"}] if calls == 1 else []
+
+    monkeypatch.setattr(server_cloud, "sweep_expired_host_leases", _fake_sweep)
+
+    async def _run():
+        task = asyncio.create_task(server_cloud._host_lease_sweeper_loop(interval_s=0.01))
+        for _ in range(50):
+            if calls >= 2:
+                break
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(_run())
+    assert calls >= 2
+
+
+def test_host_lease_sweeper_loop_survives_transient_error(monkeypatch):
+    calls = 0
+
+    async def _flaky_sweep():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("transient sqlite lock")
+        return []
+
+    monkeypatch.setattr(server_cloud, "sweep_expired_host_leases", _flaky_sweep)
+
+    async def _run():
+        task = asyncio.create_task(server_cloud._host_lease_sweeper_loop(interval_s=0.01))
+        for _ in range(50):
+            if calls >= 2:
+                break
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(_run())
+    assert calls >= 2
+
+
+def test_host_lease_sweeper_loop_disabled_via_env(monkeypatch):
+    called = False
+
+    async def _unexpected_sweep():
+        nonlocal called
+        called = True
+        return []
+
+    monkeypatch.setenv("BOTEX_HOST_LEASE_SWEEP_INTERVAL_S", "0")
+    monkeypatch.setattr(server_cloud, "sweep_expired_host_leases", _unexpected_sweep)
+
+    asyncio.run(server_cloud._host_lease_sweeper_loop())
+    assert called is False

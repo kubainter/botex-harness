@@ -22,6 +22,7 @@ from botex.context_inclusion import (
     DeterministicSignalGate,
     OutputNormalizer,
 )
+from botex.engine import _compress_tool_result_for_prompt
 from botex.state import CanonicalAgentTurn, InFlightTaskState
 
 
@@ -200,6 +201,91 @@ class TestDeduplicateObservations:
 
     def test_empty(self):
         assert DeterministicSignalGate.deduplicate_observations([]) == []
+
+
+# ==============================================================================
+# Engine prompt compression
+# ==============================================================================
+
+
+class TestCompressToolResultForPrompt:
+    def test_collapses_passed_lines_and_preserves_failure_without_mutating_input(self):
+        stdout = "\n".join(
+            [f"tests/test_x.py::test_ok_{i} PASSED" for i in range(40)]
+            + ["tests/test_x.py::test_bad FAILED - AssertionError"]
+        )
+        tool_result = {"ok": False, "exit_code": 1, "stdout": stdout}
+
+        result = _compress_tool_result_for_prompt("run_command", tool_result)
+
+        assert result is not tool_result
+        assert tool_result["stdout"] == stdout
+        assert "[collapsed: 40 passed test(s)]" in result["stdout"]
+        assert "test_ok_0 PASSED" not in result["stdout"]
+        assert "test_bad FAILED" in result["stdout"]
+
+    def test_failed_command_attaches_failure_pinpoint_and_keeps_collapsed_streams(self):
+        passed = "\n".join(f"tests/test_x.py::test_ok_{i} PASSED" for i in range(30))
+        frames = []
+        for i in range(40):
+            frames.extend(
+                [
+                    f'  File "pkg/mod{i}.py", line {i}, in func{i}',
+                    "    invoke()",
+                ]
+            )
+        traceback_text = "\n".join(
+            ["Traceback (most recent call last):", *frames, "ValueError: boom"]
+        )
+        stdout = f"{passed}\n{traceback_text}"
+        stderr = "\n".join(f"stderr_probe_{i} PASSED" for i in range(30))
+        tool_result = {"ok": False, "exit_code": 1, "stdout": stdout, "stderr": stderr}
+
+        result = _compress_tool_result_for_prompt("run_command", tool_result)
+
+        pinpoint = result.get("failure_pinpoint")
+        assert pinpoint
+        assert 'File "pkg/mod38.py"' in pinpoint
+        assert 'File "pkg/mod39.py"' in pinpoint
+        assert 'File "pkg/mod0.py"' not in pinpoint
+        assert "ValueError: boom" in pinpoint
+        assert "[collapsed: 30 passed test(s)]" in result["stdout"]
+        assert "[collapsed: 30 passed test(s)]" in result["stderr"]
+        assert len(result["stdout"]) > 2000
+
+    def test_short_output_and_non_run_command_tools_pass_through_untouched(self):
+        short_result = {"ok": True, "exit_code": 0, "stdout": "test_ok PASSED"}
+        assert _compress_tool_result_for_prompt("run_command", short_result) == short_result
+
+        noisy_read_result = {"ok": True, "stdout": "test_ok PASSED\n" * 100}
+        assert _compress_tool_result_for_prompt("read_file", noisy_read_result) == noisy_read_result
+
+        patch_result = {"ok": True, "stdout": "diff --git a/x.py b/x.py\n" * 100}
+        assert _compress_tool_result_for_prompt("patch_file", patch_result) == patch_result
+
+    def test_large_unified_diff_attaches_ast_manifest(self):
+        padding = [f"+# padding line {i} " + "x" * 24 for i in range(55)]
+        diff_text = "\n".join(
+            [
+                "diff --git a/botex/foo.py b/botex/foo.py",
+                "index 1111111..2222222 100644",
+                "--- a/botex/foo.py",
+                "+++ b/botex/foo.py",
+                "@@ -0,0 +1,60 @@",
+                "+def compressor_test_symbol():",
+                "+    return 42",
+                *padding,
+            ]
+        )
+        assert len(diff_text) > 2000
+        tool_result = {"ok": True, "exit_code": 0, "stdout": diff_text}
+
+        result = _compress_tool_result_for_prompt("run_command", tool_result)
+
+        assert "diff_ast_manifest" not in tool_result
+        manifest = result["diff_ast_manifest"]
+        assert "compressor_test_symbol" in manifest["symbols"]
+        assert manifest["added"] > 0
 
 
 # ==============================================================================

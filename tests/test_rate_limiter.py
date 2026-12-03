@@ -1148,6 +1148,7 @@ def test_engine_run_records_requests_and_tokens_in_rate_limiter(monkeypatch, tmp
     st = limiter.stats()["groq"]
     assert st["requests_consumed"] == 1
     assert st["tokens_consumed"] == 150
+    assert st["tokens_reserved"] > 0
     assert st["tokens_available"] == pytest.approx(7850.0)
 
 
@@ -1208,3 +1209,29 @@ def test_chat_stream_records_requests_and_tokens_in_rate_limiter(monkeypatch):
     assert st["requests_consumed"] == 1
     assert st["tokens_consumed"] == 420
     assert st["tokens_available"] == pytest.approx(149580.0)
+
+
+def test_record_usage_reconciles_over_and_under_reservation():
+    limiter, _ = _limiter({"prov": {"rpm": 60.0, "tpm": 1000.0, "burst_multiplier": 1.0}})
+    asyncio.run(limiter.acquire("prov", est_tokens=200))
+    limiter.record_usage("prov", {"total_tokens": 150}, reserved_tokens=200)
+    st = limiter.stats()["prov"]
+    assert st["tokens_consumed"] == 150
+    assert st["tokens_reserved"] == 200
+    assert st["tokens_available"] == pytest.approx(850.0)
+
+    asyncio.run(limiter.acquire("prov", est_tokens=100))
+    limiter.record_usage("prov", {"total_tokens": 250}, reserved_tokens=100)
+    st = limiter.stats()["prov"]
+    assert st["tokens_consumed"] == 400
+    assert st["tokens_reserved"] == 300
+    assert st["tokens_available"] == pytest.approx(600.0)
+
+
+def test_acquire_caps_est_tokens_at_bucket_capacity():
+    limiter, _ = _limiter({"groq": {"rpm": 30.0, "tpm": 8000.0, "burst_multiplier": 1.0}})
+    waited = asyncio.run(limiter.acquire("groq", est_tokens=50000))
+    assert waited == 0.0
+    st = limiter.stats()["groq"]
+    assert st["tokens_reserved"] == 8000
+    assert st["tokens_available"] == pytest.approx(0.0)
