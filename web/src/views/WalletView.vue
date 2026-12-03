@@ -65,6 +65,8 @@
     <StatsPanel v-if="activeTab === 'stats'" />
 
     <template v-else>
+    <WalletHero v-if="walletInfo" :wallet="walletInfo" />
+
     <!-- Quota Windows Grid (rendered when provider reports quota windows) -->
     <div v-if="walletInfo?.quota_windows && walletInfo.quota_windows.length > 0" class="space-y-3">
       <div class="flex items-center justify-between text-xs text-slate-300 px-1 border-b border-botex-800 pb-2">
@@ -158,20 +160,6 @@
       </div>
     </div>
 
-    <!-- Unsupported / Direct API Notice -->
-    <div
-      v-else-if="walletInfo && !walletInfo.supported && (!walletInfo.quota_windows || walletInfo.quota_windows.length === 0)"
-      class="rounded-xl border border-botex-800 bg-botex-900/60 p-4 shadow-sm text-xs text-slate-300 space-y-1.5"
-    >
-      <div class="font-semibold text-slate-200 text-sm font-mono flex items-center justify-between">
-        <span>{{ walletInfo.label || walletStore.activeProvider }}</span>
-        <Badge variant="info">{{ walletInfo.is_free_tier ? 'Free Tier' : 'Direct API' }}</Badge>
-      </div>
-      <p class="text-slate-400">
-        {{ walletInfo.error || (locale === 'pl' ? 'Dostawca nie udostępnia zewnętrznego API salda kredytowego.' : 'Provider does not expose an external credits/balance API.') }}
-      </p>
-    </div>
-
     <!-- API error notice -->
     <div
       v-if="walletStore.errorMessage"
@@ -182,32 +170,32 @@
       <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="walletStore.fetchWallet()">{{ t('refresh') }}</button>
     </div>
 
-    <!-- Error Notice if any -->
-    <div v-if="walletInfo?.error" role="alert" class="p-3 rounded-xl bg-amber-950/50 border border-amber-700/60 text-xs text-amber-200">
-      <strong>Provider Notice:</strong> {{ walletInfo.error }}
-    </div>
-
     <!-- Rate Limits & Token Buckets Strip -->
-    <div v-if="rateLimits && Object.keys(rateLimits).length" class="space-y-3">
+    <div class="space-y-3">
       <div class="flex items-center justify-between text-xs text-slate-300 px-1 border-b border-botex-800 pb-2">
         <span class="font-semibold uppercase tracking-wider font-mono">
-          {{ locale === 'pl' ? 'Budżety Token Bucket & Cooldown Providerów' : 'Provider Rate Limits & Token Buckets' }}
+          {{ t('wallet.rateLimits.title') }}
         </span>
         <span class="text-slate-400">
-          {{ locale === 'pl' ? 'Zabezpieczenie przed limitami TPM/RPM' : 'Proactive TPM/RPM throttle telemetry' }}
+          <span class="font-mono">{{ activeProviderLabel }}</span>
+          <span class="hidden sm:inline"> · {{ t('wallet.rateLimits.subtitle') }}</span>
         </span>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div v-if="Object.keys(visibleRateLimits).length === 0" class="rounded-xl border border-botex-800 bg-botex-900/50 p-4 text-xs text-slate-400">
+        {{ t('wallet.rateLimits.noTelemetry') }}
+      </div>
+
+      <div v-else class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div
-          v-for="(info, prov) in rateLimits"
+          v-for="(info, prov) in visibleRateLimits"
           :key="prov"
           class="rounded-xl border border-botex-800 bg-botex-900 p-4 shadow-sm space-y-2"
         >
           <div class="flex items-center justify-between text-xs">
             <span class="font-mono font-bold text-slate-100 uppercase">{{ prov }}</span>
             <Badge :variant="info.cooldown_s > 0 ? 'warning' : 'info'">
-              {{ info.cooldown_s > 0 ? `Cooldown ${info.cooldown_s.toFixed(0)}s` : 'Active' }}
+              {{ info.cooldown_s > 0 ? `${t('wallet.rateLimits.cooldown')} ${info.cooldown_s.toFixed(0)}s` : t('wallet.rateLimits.active') }}
             </Badge>
           </div>
 
@@ -243,7 +231,7 @@
               </div>
             </div>
             <div v-if="info.wait_s > 0" class="text-amber-400 text-xs">
-              Wait: {{ info.wait_s.toFixed(1) }}s
+              {{ t('wallet.rateLimits.wait') }}: {{ info.wait_s.toFixed(1) }}s
             </div>
           </div>
         </div>
@@ -251,45 +239,51 @@
     </div>
 
     <!-- Lifetime Per-Provider Usage -->
-    <div v-if="providerLedgerRows.length > 0" class="space-y-3">
-      <div class="flex items-center justify-between text-xs text-slate-300 px-1 border-b border-botex-800 pb-2">
+    <details v-if="providerLedgerRows.length > 0" class="group overflow-hidden rounded-xl border border-botex-800 bg-botex-950/40">
+      <summary class="flex min-h-[44px] cursor-pointer select-none items-center justify-between gap-3 px-4 py-3 text-xs text-slate-300 transition hover:bg-botex-800/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/60">
         <span class="font-semibold uppercase tracking-wider font-mono">{{ t('providerUsageTitle') }}</span>
-      </div>
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div
-          v-for="p in providerLedgerRows"
-          :key="p.provider"
-          class="rounded-xl border border-botex-800 bg-botex-900 p-4 shadow-sm space-y-2 font-mono text-xs"
-        >
-          <div class="flex items-center justify-between">
-            <span class="font-bold text-cyan-200 uppercase">{{ p.provider }}</span>
-            <span class="text-emerald-300 font-semibold">${{ p.cost_usd.toFixed(4) }}</span>
-          </div>
-          <div class="space-y-1 text-slate-300">
-            <div class="flex justify-between">
-              <span>{{ t('colRuns') }}:</span>
-              <span class="text-slate-100">{{ p.runs }} ({{ p.done_pct }}%)</span>
+        <ChevronDownIcon class="w-4 h-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180" aria-hidden="true" />
+      </summary>
+      <div class="border-t border-botex-800 p-4">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div
+            v-for="p in providerLedgerRows"
+            :key="p.provider"
+            class="rounded-xl border border-botex-800 bg-botex-900 p-4 shadow-sm space-y-2 font-mono text-xs"
+          >
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-cyan-200 uppercase">{{ p.provider }}</span>
+              <span class="text-emerald-300 font-semibold">${{ p.cost_usd.toFixed(4) }}</span>
             </div>
-            <div class="flex justify-between">
-              <span>{{ t('colTokens') }}:</span>
-              <span class="text-slate-100">{{ p.tokens.toLocaleString() }}</span>
-            </div>
-            <div v-if="p.cached_tokens > 0" class="flex justify-between text-emerald-400/90">
-              <span>Cache:</span>
-              <span>{{ p.cache_hit_pct ?? 0 }}%</span>
+            <div class="space-y-1 text-slate-300">
+              <div class="flex justify-between">
+                <span>{{ t('colRuns') }}:</span>
+                <span class="text-slate-100">{{ p.runs }} ({{ p.done_pct }}%)</span>
+              </div>
+              <div class="flex justify-between">
+                <span>{{ t('colTokens') }}:</span>
+                <span class="text-slate-100">{{ p.tokens.toLocaleString() }}</span>
+              </div>
+              <div v-if="p.cached_tokens > 0" class="flex justify-between text-emerald-400/90">
+                <span>{{ t('wallet.cache') }}:</span>
+                <span>{{ p.cache_hit_pct ?? 0 }}%</span>
+              </div>
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </details>
 
     <!-- Token & Cost Analytics Ledger Table -->
-    <div class="space-y-3">
-      <div class="flex items-center justify-between text-xs text-slate-300 px-1 border-b border-botex-800 pb-2">
-        <span class="font-semibold uppercase tracking-wider font-mono">{{ t('ledgerTitle') }}</span>
-        <span class="text-slate-400">{{ t('ledgerSubtitle') }}</span>
-      </div>
-
+    <details class="group overflow-hidden rounded-xl border border-botex-800 bg-botex-950/40">
+      <summary class="flex min-h-[44px] cursor-pointer select-none items-center justify-between gap-3 px-4 py-3 text-xs text-slate-300 transition hover:bg-botex-800/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/60">
+        <span class="min-w-0">
+          <span class="block font-semibold uppercase tracking-wider font-mono">{{ t('ledgerTitle') }}</span>
+          <span class="mt-0.5 block text-slate-400">{{ t('ledgerSubtitle') }}</span>
+        </span>
+        <ChevronDownIcon class="w-4 h-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180" aria-hidden="true" />
+      </summary>
+      <div class="border-t border-botex-800 p-4">
       <div class="rounded-xl border border-botex-800 bg-botex-900 overflow-hidden shadow-sm">
         <div v-if="ledgerRows.length === 0" class="p-6 text-center text-xs text-slate-400">
           {{ t('noTelemetry') }}
@@ -302,7 +296,7 @@
                 <div class="font-medium text-xs text-slate-100 break-all">{{ item.name }}</div>
                 <div v-if="item.name !== item.id" class="text-xs text-slate-400 font-mono break-all">{{ item.id }}</div>
               </div>
-              <Badge v-if="item.role" :variant="roleBadgeVariant(item.role)" class="shrink-0">{{ item.role }}</Badge>
+              <Badge v-if="item.role" :variant="roleBadgeVariant(item.role)" class="shrink-0">{{ roleLabel(item.role) }}</Badge>
             </div>
             <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs font-mono text-slate-300">
               <span>{{ t('colRuns') }}: <span class="text-slate-100">{{ item.runs }}</span></span>
@@ -313,7 +307,7 @@
               <span>{{ t('colCost') }}: <span class="text-emerald-300 font-semibold">${{ item.cost.toFixed(4) }}</span></span>
             </div>
             <div v-if="item.inputCost !== null" class="text-xs font-mono text-slate-400">
-              ${{ item.inputCost.toFixed(2) }} / ${{ item.outputCost!.toFixed(2) }} per 1M
+              ${{ item.inputCost.toFixed(2) }} / ${{ item.outputCost!.toFixed(2) }} {{ t('wallet.per1M') }}
             </div>
           </div>
         </div>
@@ -321,13 +315,13 @@
           <table class="w-full text-left border-collapse text-xs min-w-[640px]">
             <thead>
               <tr class="border-b border-botex-800 bg-botex-950/60 text-slate-300 font-mono text-xs">
-                <th class="py-2.5 px-4 font-semibold">Model</th>
-                <th class="py-2.5 px-4 font-semibold">Role</th>
+                <th class="py-2.5 px-4 font-semibold">{{ t('wallet.model') }}</th>
+                <th class="py-2.5 px-4 font-semibold">{{ t('wallet.role') }}</th>
                 <th class="py-2.5 px-4 font-semibold">{{ t('colRuns') }}</th>
                 <th class="py-2.5 px-4 font-semibold">{{ t('colTokens') }}</th>
                 <th class="py-2.5 px-4 font-semibold">{{ t('colCacheSave') }}</th>
                 <th class="py-2.5 px-4 font-semibold">{{ t('colCost') }}</th>
-                <th class="py-2.5 px-4 font-semibold text-right">Rates (In/Out 1M)</th>
+                <th class="py-2.5 px-4 font-semibold text-right">{{ t('wallet.ratesInOut') }}</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-botex-800 font-mono text-slate-200">
@@ -341,7 +335,7 @@
                   <div v-if="item.name !== item.id" class="text-xs text-slate-300 break-all">{{ item.id }}</div>
                 </td>
                 <td class="py-2.5 px-4">
-                  <Badge v-if="item.role" :variant="roleBadgeVariant(item.role)">{{ item.role }}</Badge>
+                  <Badge v-if="item.role" :variant="roleBadgeVariant(item.role)">{{ roleLabel(item.role) }}</Badge>
                   <span v-else class="text-slate-400">—</span>
                 </td>
                 <td class="py-2.5 px-4 text-slate-100">{{ item.runs }}</td>
@@ -360,13 +354,17 @@
           </table>
         </div>
       </div>
-    </div>
+      </div>
+    </details>
 
     <!-- Recommended Models by Role -->
-    <div class="space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300 px-1 border-b border-botex-800 pb-2">
+    <details class="group overflow-hidden rounded-xl border border-botex-800 bg-botex-950/40">
+      <summary class="flex min-h-[44px] cursor-pointer select-none items-center justify-between gap-3 px-4 py-3 text-xs text-slate-300 transition hover:bg-botex-800/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/60">
         <span class="font-semibold uppercase tracking-wider font-mono">{{ t('recommendedRoster') }}</span>
-        
+        <ChevronDownIcon class="w-4 h-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180" aria-hidden="true" />
+      </summary>
+      <div class="border-t border-botex-800 p-4 space-y-4">
+      <div class="flex justify-end">
         <!-- Role Filter Tabs -->
         <div class="flex items-center bg-botex-950 p-0.5 rounded-lg border border-botex-800 space-x-1">
           <button
@@ -382,7 +380,7 @@
             ]"
             @click="selectedRole = roleName"
           >
-            {{ roleName }}
+            {{ roleLabel(roleName) }}
           </button>
         </div>
       </div>
@@ -401,7 +399,7 @@
             <div>
               <div class="flex items-center space-x-2">
                 <h4 class="text-sm font-semibold text-slate-100">{{ model.name }}</h4>
-                <Badge :variant="roleBadgeVariant(model.role)">{{ model.role }}</Badge>
+                <Badge :variant="roleBadgeVariant(model.role)">{{ roleLabel(model.role) }}</Badge>
               </div>
               <p class="text-xs font-mono text-cyan-300 mt-0.5">{{ model.id }}</p>
             </div>
@@ -412,21 +410,22 @@
 
           <div class="pt-2 border-t border-botex-800 grid grid-cols-3 gap-2 text-center text-xs font-mono">
             <div class="bg-botex-950 p-2 rounded-lg border border-botex-800 min-w-0">
-              <span class="block text-[10px] sm:text-xs text-slate-300 uppercase truncate">Context</span>
+              <span class="block text-xs text-slate-300 uppercase truncate">{{ t('wallet.context') }}</span>
               <span class="text-slate-100 font-semibold">{{ formatContext(model.context_length) }}</span>
             </div>
             <div class="bg-botex-950 p-2 rounded-lg border border-botex-800 min-w-0">
-              <span class="block text-[10px] sm:text-xs text-slate-300 uppercase truncate">Input / 1M</span>
+              <span class="block text-xs text-slate-300 uppercase truncate">{{ t('wallet.inputPer1M') }}</span>
               <span class="text-slate-100 font-semibold">${{ model.input_cost_per_m.toFixed(2) }}</span>
             </div>
             <div class="bg-botex-950 p-2 rounded-lg border border-botex-800 min-w-0">
-              <span class="block text-[10px] sm:text-xs text-slate-300 uppercase truncate">Output / 1M</span>
+              <span class="block text-xs text-slate-300 uppercase truncate">{{ t('wallet.outputPer1M') }}</span>
               <span class="text-slate-100 font-semibold">${{ model.output_cost_per_m.toFixed(2) }}</span>
             </div>
           </div>
         </div>
       </div>
-    </div>
+      </div>
+    </details>
     </template>
   </div>
 </template>
@@ -441,13 +440,15 @@ import type { AnalyticsResponse } from '../api/types'
 import Badge from '../components/common/Badge.vue'
 import StatsPanel from '../components/stats/StatsPanel.vue'
 import QuotaWindowCard from '../components/wallet/QuotaWindowCard.vue'
+import WalletHero from '../components/wallet/WalletHero.vue'
 import {
   Wallet as WalletIcon,
   RefreshCw as RefreshCwIcon,
   CreditCard as CreditCardIcon,
   TrendingUp as TrendingUpIcon,
   Shield as ShieldIcon,
-  Clock as ClockIcon
+  Clock as ClockIcon,
+  ChevronDown as ChevronDownIcon
 } from 'lucide-vue-next'
 
 const walletStore = useWalletStore()
@@ -462,6 +463,16 @@ const supportedProviders = [
   { id: 'vertex', labelKey: 'wallet.provider.vertex', defaultLabel: 'Vertex AI (GCP)' },
   { id: 'ollama', labelKey: 'wallet.provider.ollama', defaultLabel: 'Ollama' }
 ]
+
+const activeProviderLabel = computed(() => {
+  const provider = supportedProviders.find((p) => p.id === walletStore.activeProvider)
+  return provider ? t(provider.labelKey) || provider.defaultLabel : walletStore.activeProvider
+})
+
+const visibleRateLimits = computed(() => {
+  const info = rateLimits.value?.[walletStore.activeProvider]
+  return info ? { [walletStore.activeProvider]: info } : {}
+})
 
 const showFinancialCards = computed(() => {
   if (!walletInfo.value) return true
@@ -523,6 +534,12 @@ watch(selectedRole, (r) => {
   walletStore.fetchRecommended(r)
 })
 
+function roleLabel(role: string) {
+  const key = `wallet.role.${role}`
+  const label = t(key)
+  return label === key ? role : label
+}
+
 function roleBadgeVariant(role: string) {
   switch (role) {
     case 'coder':
@@ -548,3 +565,13 @@ function formatCompactTokens(tokens: number) {
   return String(n)
 }
 </script>
+
+<style scoped>
+summary {
+  list-style: none;
+}
+
+summary::-webkit-details-marker {
+  display: none;
+}
+</style>
