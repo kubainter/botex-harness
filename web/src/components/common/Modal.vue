@@ -123,6 +123,45 @@ function onEsc(e: KeyboardEvent) {
   }
 }
 
+// Focus containment: Tab/Shift+Tab cycle inside the dialog and the application
+// behind it is made inert, so keyboard users can never act on the dimmed page.
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+function trapFocus(e: KeyboardEvent) {
+  if (!props.isOpen || e.key !== 'Tab') return
+  const panel = panelRef.value
+  if (!panel) return
+  const focusable = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => el.offsetParent !== null || el === document.activeElement
+  )
+  if (!focusable.length) {
+    e.preventDefault()
+    panel.focus()
+    return
+  }
+  const first = focusable[0]
+  const last = focusable[focusable.length - 1]
+  const active = document.activeElement as HTMLElement | null
+  if (e.shiftKey) {
+    if (!active || !panel.contains(active) || active === first) {
+      e.preventDefault()
+      last.focus()
+    }
+  } else if (!active || !panel.contains(active) || active === last) {
+    e.preventDefault()
+    first.focus()
+  }
+}
+
+const appRoot = typeof document !== 'undefined' ? document.getElementById('app') : null
+
+function setBackgroundInert(inert: boolean) {
+  if (!appRoot) return
+  if (inert) appRoot.setAttribute('inert', '')
+  else appRoot.removeAttribute('inert')
+}
+
 const titleId = useId()
 const panelRef = ref<HTMLElement | null>(null)
 let restoreFocusEl: HTMLElement | null = null
@@ -135,19 +174,26 @@ watch(
     if (open) {
       restoreFocusEl = (document.activeElement as HTMLElement | null) ?? null
       await nextTick()
+      setBackgroundInert(true)
       panelRef.value?.focus()
-    } else if (restoreFocusEl) {
-      restoreFocusEl.focus()
-      restoreFocusEl = null
+    } else {
+      setBackgroundInert(false)
+      if (restoreFocusEl) {
+        restoreFocusEl.focus()
+        restoreFocusEl = null
+      }
     }
   }
 )
 
 onMounted(() => {
   window.addEventListener('keydown', onEsc)
+  window.addEventListener('keydown', trapFocus)
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onEsc)
+  window.removeEventListener('keydown', trapFocus)
+  setBackgroundInert(false)
 })
 </script>

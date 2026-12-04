@@ -153,10 +153,13 @@
         :key="proposal.id"
         :ref="(el) => setCardRef(el, idx)"
         :proposal="proposal"
-        :focused="idx === focusedIndex"
+        :focused="keyboardMode && idx === focusedIndex"
+        :tabindex="idx === focusedIndex ? 0 : -1"
         :is-submitting="store.submittingIds.has(proposal.id)"
+        :memory-loader="loadMemory"
         @decide="onDecide"
         @inspect="inspectMemory"
+        @focusin="onCardFocusIn(idx)"
       />
     </div>
 
@@ -263,10 +266,18 @@ interface CardHandle {
 }
 
 const focusedIndex = ref(0)
+// Ring and roving focus activate only after explicit keyboard intent: the first
+// card must not look "selected" to a pointer user who never asked for triage mode.
+const keyboardMode = ref(false)
 const cardRefs: (CardHandle | null)[] = []
 
 function setCardRef(el: unknown, idx: number) {
   cardRefs[idx] = (el as CardHandle | null) ?? null
+}
+
+// Tabbing into a card syncs the roving index so j/k continues from where focus is.
+function onCardFocusIn(idx: number) {
+  if (idx !== focusedIndex.value) focusedIndex.value = idx
 }
 
 watch(proposals, (list) => {
@@ -276,8 +287,11 @@ watch(proposals, (list) => {
 function moveFocus(delta: number) {
   const len = proposals.value.length
   if (!len) return
+  keyboardMode.value = true
   focusedIndex.value = (focusedIndex.value + delta + len) % len
-  cardRefs[focusedIndex.value]?.$el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  const el = cardRefs[focusedIndex.value]?.$el
+  el?.focus()
+  el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -305,10 +319,12 @@ function onTriageKeydown(e: KeyboardEvent) {
       e.preventDefault()
       break
     case 'a':
+      keyboardMode.value = true
       card?.triggerAccept()
       e.preventDefault()
       break
     case 'r':
+      keyboardMode.value = true
       card?.triggerReject()
       e.preventDefault()
       break
@@ -351,6 +367,23 @@ const inspectLoading = ref(false)
 const inspectError = ref(false)
 const memoryCache = new Map<string, MemoryEntry>()
 
+// Shared loader behind the per-view cache: used by the inspection modal and by
+// proposal cards rendering inline current-vs-proposed comparisons.
+async function loadMemory(memoryId: string): Promise<MemoryEntry | null> {
+  const cached = memoryCache.get(memoryId)
+  if (cached) return cached
+  try {
+    const res = await api.getMemory({ memory_id: memoryId, scope: 'all' })
+    if (res.ok && res.entry) {
+      memoryCache.set(memoryId, res.entry)
+      return res.entry
+    }
+  } catch {
+    // fall through to null
+  }
+  return null
+}
+
 async function inspectMemory(memoryId: string) {
   inspectId.value = memoryId
   inspectError.value = false
@@ -362,18 +395,12 @@ async function inspectMemory(memoryId: string) {
   }
   inspectEntry.value = null
   inspectLoading.value = true
-  try {
-    const res = await api.getMemory({ memory_id: memoryId, scope: 'all' })
-    if (res.ok && res.entry) {
-      memoryCache.set(memoryId, res.entry)
-      if (inspectId.value === memoryId) inspectEntry.value = res.entry
-    } else {
-      inspectError.value = true
-    }
-  } catch {
+  const entry = await loadMemory(memoryId)
+  if (entry) {
+    if (inspectId.value === memoryId) inspectEntry.value = entry
+  } else {
     inspectError.value = true
-  } finally {
-    inspectLoading.value = false
   }
+  inspectLoading.value = false
 }
 </script>
