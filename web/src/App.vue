@@ -399,7 +399,10 @@
               @click="currentView = item.id; showMobileMore = false"
             >
               <component :is="item.icon" class="w-4 h-4 shrink-0 text-sky-400" aria-hidden="true" />
-              <span class="truncate">{{ t(item.labelKey) }}</span>
+              <span class="truncate">
+                {{ t(item.labelKey) }}
+                <span v-if="item.id === 'truth' && navBadgeCount(item) > 0" class="block text-[10px] font-normal text-amber-300/80">{{ t('nav.truth.pending') }}</span>
+              </span>
               <span
                 v-if="navBadgeCount(item) > 0"
                 class="ml-auto min-w-5 h-5 px-1 bg-amber-500 text-botex-950 text-xs font-mono font-bold rounded-full flex items-center justify-center shrink-0"
@@ -570,6 +573,7 @@ async function checkForAppUpdate() {
 function navAriaLabel(item: (typeof navItems)[number]): string {
   let label = t(item.labelKey)
   if (item.id === 'approvals' && approvalsCount.value > 0) label += ` (${approvalsCount.value})`
+  else if (item.id === 'truth' && truthCount.value > 0) label += ` — ${truthCount.value} ${t('nav.truth.pending')}`
   else if (item.id === 'wallet' && isBudgetLow.value) label += ` — ${t('app.budget.low')}`
   return label
 }
