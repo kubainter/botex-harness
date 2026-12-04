@@ -4,6 +4,10 @@ python-dotenv>=1.0
 mcp>=2.0
 typing_extensions>=4.0
 fastapi>=0.100
+# fastapi>=0.164 hard-depends on opentelemetry-api; its telemetry middleware
+# calls get_logger() with a signature removed in otel 1.46.0 (released 2026-12-04).
+# Cap until fastapi ships a compatible release, then remove.
+opentelemetry-api>=1.44,<1.46
 uvicorn>=0.20
 websockets>=12.0
 sse-starlette>=2.0
