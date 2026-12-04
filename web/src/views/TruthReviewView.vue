@@ -12,7 +12,7 @@
             {{ proposals.length }}
           </Badge>
         </div>
-        <p class="text-xs text-slate-300 mt-1">
+        <p class="text-xs text-slate-300 mt-1 text-pretty">
           {{ t('truth.subtitle') }}
         </p>
       </div>
@@ -113,7 +113,7 @@
       role="alert"
       class="p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-3"
     >
-      <span class="font-mono truncate">{{ apiErrorMessage(store.errorMessage, t) }}</span>
+      <span class="font-mono break-words">{{ apiErrorMessage(store.errorMessage, t) }}</span>
       <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="store.refresh()">{{ t('refresh') }}</button>
     </div>
 

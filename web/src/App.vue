@@ -474,11 +474,6 @@ const { count: truthCount } = storeToRefs(truthStore)
 const { wsStatus } = storeToRefs(authStore)
 const { isBudgetLow } = storeToRefs(walletStore)
 
-const currentView = ref<string>('chat')
-const sidebarCollapsed = ref<boolean>(false)
-const showMobileMore = ref<boolean>(false)
-let stopSwarmRealtime: (() => void) | null = null
-
 const navItems = [
   { id: 'chat', labelKey: 'nav.chat', shortKey: 'nav.chat.short', icon: MessageSquareIcon },
   { id: 'tasks', labelKey: 'nav.tasks', shortKey: 'nav.tasks.short', icon: CpuIcon },
@@ -491,6 +486,20 @@ const navItems = [
   { id: 'wallet', labelKey: 'nav.wallet', shortKey: 'nav.wallet.short', icon: WalletIcon },
   { id: 'settings', labelKey: 'nav.settings', shortKey: 'nav.settings.short', icon: SettingsIcon }
 ]
+
+const viewIds = new Set(navItems.map((item) => item.id))
+
+function viewFromHash(): string {
+  const hash = window.location.hash.replace(/^#/, '')
+  return viewIds.has(hash) ? hash : 'chat'
+}
+
+// Initialized straight from the URL hash so deep links render the target view
+// on first paint instead of flashing the chat fallback and correcting after mount.
+const currentView = ref<string>(viewFromHash())
+const sidebarCollapsed = ref<boolean>(false)
+const showMobileMore = ref<boolean>(false)
+let stopSwarmRealtime: (() => void) | null = null
 
 const primaryNavIds = new Set(['chat', 'tasks', 'approvals', 'memory', 'wallet'])
 const primaryNavItems = navItems.filter((item) => primaryNavIds.has(item.id))
@@ -505,13 +514,6 @@ function navBadgeCount(item: { id: string }): number {
 const secondaryBadgeTotal = computed(() =>
   secondaryNavItems.reduce((sum, item) => sum + navBadgeCount(item), 0)
 )
-
-const viewIds = new Set(navItems.map((item) => item.id))
-
-function viewFromHash(): string {
-  const hash = window.location.hash.replace(/^#/, '')
-  return viewIds.has(hash) ? hash : 'chat'
-}
 
 function onHashChange() {
   const view = viewFromHash()

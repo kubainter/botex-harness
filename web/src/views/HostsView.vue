@@ -37,7 +37,7 @@
       role="alert"
       class="mb-4 p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-3"
     >
-      <span class="font-mono truncate">{{ apiErrorMessage(swarm.error, t) }}</span>
+      <span class="font-mono break-words">{{ apiErrorMessage(swarm.error, t) }}</span>
       <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="refreshAll()">
         {{ t('hosts.retry') }}
       </button>
@@ -276,7 +276,7 @@
               <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-slate-400">
                 <span>
                   {{ t('hosts.last.seen') }}
-                  <span :class="harness.status === 'stale' || harness.status === 'offline' ? 'text-amber-300' : 'text-slate-200'">
+                  <span :class="harnessAgeDegraded(harness) || harness.status === 'stale' || harness.status === 'offline' ? 'text-amber-300' : 'text-slate-200'">
                     {{ harnessAge(harness) }}
                   </span>
                 </span>
@@ -868,6 +868,12 @@ function formatSafeLeaseScope(rawScope: string): string {
   }
   if (isOpaqueWorkspaceId(clean)) return clean
   return t('hosts.lease.scopedWorkspace')
+}
+
+// True when the age could not be computed and the raw backend string is shown -
+// degraded data must not look identical to good data.
+function harnessAgeDegraded(harness: HostHarnessInfo): boolean {
+  return typeof harness.age_s !== 'number' && Number.isNaN(Date.parse(harness.last_seen))
 }
 
 function harnessAge(harness: HostHarnessInfo): string {
