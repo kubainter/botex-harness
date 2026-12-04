@@ -151,7 +151,14 @@
               v-if="!swarm.loadingWorkspacesHost.has(host.device_id) && !hostWorkspaces(host.device_id).length"
               class="py-3 text-center text-xs text-slate-400"
             >
-              {{ t('hosts.workspaces.empty') }}
+              <!-- Offline hosts cannot report inventory at all; that is different
+                   operationally from a host that reported zero items. -->
+              <template v-if="!host.healthy">
+                {{ t('hosts.inventory.offline').replace('{time}', formatRelativeMs(host.last_seen_at)) }}
+              </template>
+              <template v-else>
+                {{ t('hosts.workspaces.empty') }}
+              </template>
             </div>
             <div
               v-for="ws in hostWorkspaces(host.device_id)"
@@ -235,7 +242,12 @@
               v-if="!swarm.loadingHarnessHost.has(host.device_id) && !(swarm.harnessesByHost[host.device_id] || []).length"
               class="py-3 text-center text-xs text-slate-400"
             >
-              {{ t('hosts.harnesses.empty') }}
+              <template v-if="!host.healthy">
+                {{ t('hosts.inventory.offline').replace('{time}', formatRelativeMs(host.last_seen_at)) }}
+              </template>
+              <template v-else>
+                {{ t('hosts.harnesses.empty') }}
+              </template>
             </div>
             <div
               v-for="harness in swarm.harnessesByHost[host.device_id] || []"
@@ -354,7 +366,7 @@
         {{ apiErrorMessage(swarm.tokenError, t) }}
       </div>
 
-      <div v-if="swarm.edgeTokens.length" class="rounded-xl border border-botex-800 bg-botex-900 overflow-x-auto">
+      <div v-if="swarm.edgeTokens.length" class="hidden md:block rounded-xl border border-botex-800 bg-botex-900 overflow-x-auto">
         <table class="w-full text-xs font-mono">
           <thead>
             <tr class="text-left text-xs uppercase tracking-wider text-slate-300 border-b border-botex-800">
@@ -406,6 +418,66 @@
           </tbody>
         </table>
       </div>
+
+      <!-- Mobile token cards: the 8-column table hides scopes and actions behind
+           horizontal scroll, and scopes are the security boundary being reviewed. -->
+      <div v-if="swarm.edgeTokens.length" class="md:hidden space-y-3">
+        <article
+          v-for="tok in swarm.edgeTokens"
+          :key="tok.jti"
+          class="rounded-xl border border-botex-800 bg-botex-900 p-3.5 space-y-2.5"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm font-semibold text-slate-100 truncate">{{ tok.label || '—' }}</span>
+            <Badge :variant="tokenStatusVariant(tok)">{{ tokenStatusLabel(tok) }}</Badge>
+          </div>
+          <dl class="space-y-1 text-xs">
+            <div class="flex items-center gap-2">
+              <dt class="uppercase tracking-wide text-slate-400 shrink-0">{{ t('hosts.device') }}</dt>
+              <dd class="font-mono text-slate-200 break-all">{{ tok.device_id }}</dd>
+            </div>
+            <div class="flex items-center gap-2">
+              <dt class="uppercase tracking-wide text-slate-400 shrink-0">{{ t('hosts.workspace.2') }}</dt>
+              <dd class="font-mono text-slate-200 break-all">{{ tok.workspace_id }}</dd>
+            </div>
+            <div class="flex items-center gap-2">
+              <dt class="uppercase tracking-wide text-slate-400 shrink-0">{{ t('hosts.issued') }}</dt>
+              <dd class="text-slate-300">{{ formatEpoch(tok.issued_at) }}</dd>
+            </div>
+            <div class="flex items-center gap-2">
+              <dt class="uppercase tracking-wide text-slate-400 shrink-0">{{ t('hosts.expires') }}</dt>
+              <dd :class="tok.revoked ? 'text-slate-600' : leaseCountdownClass(tok.expires_at)">
+                {{ tok.revoked ? '—' : formatCountdown(tok.expires_at) }}
+              </dd>
+            </div>
+          </dl>
+          <div class="flex flex-wrap gap-1.5">
+            <span
+              v-for="scope in tok.scopes"
+              :key="scope"
+              class="font-mono text-xs text-cyan-300 bg-botex-950 border border-botex-800 rounded px-1.5 py-0.5 break-all"
+            >
+              {{ scope }}
+            </span>
+          </div>
+          <div v-if="!tok.revoked" class="flex items-center gap-2 pt-1 border-t border-botex-800/60">
+            <button
+              type="button"
+              class="min-h-[44px] px-3 rounded-lg bg-botex-950 border border-botex-700 text-xs font-medium text-slate-200 hover:border-sky-500/60 transition"
+              @click="confirmAction = { kind: 'upgrade', token: tok }"
+            >
+              {{ t('hosts.upgrade') }}
+            </button>
+            <button
+              type="button"
+              class="min-h-[44px] px-3 rounded-lg bg-rose-950/60 border border-rose-700/60 text-xs font-medium text-rose-200 hover:bg-rose-900/70 transition"
+              @click="confirmAction = { kind: 'revoke', token: tok }"
+            >
+              {{ t('hosts.revoke') }}
+            </button>
+          </div>
+        </article>
+      </div>
       <div v-else-if="!swarm.loadingTokens" class="rounded-xl border border-botex-800 bg-botex-900/40 px-4 py-3 text-xs text-slate-400">
         {{ t('hosts.tokens.empty') }}
       </div>
@@ -420,19 +492,44 @@
         <div class="space-y-3 text-xs">
           <label class="block space-y-1">
             <span class="text-slate-300">{{ t('hosts.device.id') }}</span>
+            <!-- Inventory suggestions via datalist: free text stays possible because
+                 tokens can target devices that have not connected yet, but typing
+                 opaque ids from memory is the error-prone default path. -->
             <input
+              ref="deviceInput"
               v-model="tokenForm.device_id"
               type="text"
-              class="w-full rounded-lg bg-botex-950 border border-botex-800 px-3 py-2 text-slate-100 font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+              list="token-device-options"
+              :aria-invalid="!!tokenFieldErrors.device_id || undefined"
+              aria-describedby="token-device-error"
+              class="w-full rounded-lg bg-botex-950 border px-3 py-2 text-slate-100 font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+              :class="tokenFieldErrors.device_id ? 'border-rose-600' : 'border-botex-800'"
             />
+            <datalist id="token-device-options">
+              <option v-for="h in groupedHosts" :key="h.device_id" :value="h.device_id" />
+            </datalist>
+            <p v-if="tokenFieldErrors.device_id" id="token-device-error" role="alert" class="text-rose-300">
+              {{ tokenFieldErrors.device_id }}
+            </p>
           </label>
           <label class="block space-y-1">
             <span class="text-slate-300">{{ t('hosts.workspace.id') }}</span>
             <input
+              ref="workspaceInput"
               v-model="tokenForm.workspace_id"
               type="text"
-              class="w-full rounded-lg bg-botex-950 border border-botex-800 px-3 py-2 text-slate-100 font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+              list="token-workspace-options"
+              :aria-invalid="!!tokenFieldErrors.workspace_id || undefined"
+              aria-describedby="token-workspace-error"
+              class="w-full rounded-lg bg-botex-950 border px-3 py-2 text-slate-100 font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+              :class="tokenFieldErrors.workspace_id ? 'border-rose-600' : 'border-botex-800'"
             />
+            <datalist id="token-workspace-options">
+              <option v-for="ws in workspaceOptionsForDevice" :key="ws" :value="ws" />
+            </datalist>
+            <p v-if="tokenFieldErrors.workspace_id" id="token-workspace-error" role="alert" class="text-rose-300">
+              {{ tokenFieldErrors.workspace_id }}
+            </p>
           </label>
           <label class="block space-y-1">
             <span class="text-slate-300">{{ t('hosts.label.optional') }}</span>
@@ -598,7 +695,9 @@ const groupedHosts = computed<GroupedHost[]>(() => {
       existing.sessions.push(dev)
     }
   }
-  return Array.from(byHost.values())
+  // Unhealthy first: an operations console surfaces risk before healthy inventory,
+  // stable within each group so the list doesn't jump around on refresh.
+  return Array.from(byHost.values()).sort((a, b) => Number(a.healthy) - Number(b.healthy))
 })
 
 const healthyHostCount = computed(() => groupedHosts.value.filter((h) => h.healthy).length)
@@ -987,8 +1086,21 @@ const confirmLabel = computed(() =>
 
 function openTokenCreate(): void {
   tokenFormError.value = null
+  tokenFieldErrors.value = {}
   showTokenCreate.value = true
 }
+
+// Field-attached validation: errors render next to their input with
+// aria-describedby, and focus moves to the first invalid control.
+const deviceInput = ref<HTMLInputElement | null>(null)
+const workspaceInput = ref<HTMLInputElement | null>(null)
+const tokenFieldErrors = ref<{ device_id?: string; workspace_id?: string }>({})
+
+const workspaceOptionsForDevice = computed(() => {
+  const device = tokenForm.value.device_id.trim()
+  const host = groupedHosts.value.find((h) => h.device_id === device)
+  return host ? host.workspace_ids : []
+})
 
 function buildTokenBody(): {
   device_id: string
@@ -1000,12 +1112,19 @@ function buildTokenBody(): {
   const device = tokenForm.value.device_id.trim()
   const ws = tokenForm.value.workspace_id.trim()
   const idHint = t('hosts.token.idHint')
+  tokenFieldErrors.value = {}
+  tokenFormError.value = null
+  let firstInvalid: HTMLInputElement | null = null
   if (!device || !isOpaqueWorkspaceId(device)) {
-    tokenFormError.value = `${t('hosts.token.invalidDevice')} ${idHint}`
-    return null
+    tokenFieldErrors.value.device_id = `${t('hosts.token.invalidDevice')} ${idHint}`
+    firstInvalid = deviceInput.value
   }
   if (!ws || !isOpaqueWorkspaceId(ws)) {
-    tokenFormError.value = `${t('hosts.token.invalidWorkspace')} ${idHint}`
+    tokenFieldErrors.value.workspace_id = `${t('hosts.token.invalidWorkspace')} ${idHint}`
+    if (!firstInvalid) firstInvalid = workspaceInput.value
+  }
+  if (firstInvalid) {
+    firstInvalid.focus()
     return null
   }
   const scopes = TOKEN_SCOPE_KEYS.filter((k) => tokenForm.value.scopes[k]).map((k) => `${k}:${ws}`)
