@@ -155,6 +155,7 @@
         :proposal="proposal"
         :focused="idx === focusedIndex"
         :is-submitting="store.submittingIds.has(proposal.id)"
+        :memory-loader="loadMemory"
         @decide="onDecide"
         @inspect="inspectMemory"
       />
@@ -343,6 +344,23 @@ const inspectLoading = ref(false)
 const inspectError = ref(false)
 const memoryCache = new Map<string, MemoryEntry>()
 
+// Shared loader behind the per-view cache: used by the inspection modal and by
+// proposal cards rendering inline current-vs-proposed comparisons.
+async function loadMemory(memoryId: string): Promise<MemoryEntry | null> {
+  const cached = memoryCache.get(memoryId)
+  if (cached) return cached
+  try {
+    const res = await api.getMemory({ memory_id: memoryId, scope: 'all' })
+    if (res.ok && res.entry) {
+      memoryCache.set(memoryId, res.entry)
+      return res.entry
+    }
+  } catch {
+    // fall through to null
+  }
+  return null
+}
+
 async function inspectMemory(memoryId: string) {
   inspectId.value = memoryId
   inspectError.value = false
@@ -354,18 +372,12 @@ async function inspectMemory(memoryId: string) {
   }
   inspectEntry.value = null
   inspectLoading.value = true
-  try {
-    const res = await api.getMemory({ memory_id: memoryId, scope: 'all' })
-    if (res.ok && res.entry) {
-      memoryCache.set(memoryId, res.entry)
-      if (inspectId.value === memoryId) inspectEntry.value = res.entry
-    } else {
-      inspectError.value = true
-    }
-  } catch {
+  const entry = await loadMemory(memoryId)
+  if (entry) {
+    if (inspectId.value === memoryId) inspectEntry.value = entry
+  } else {
     inspectError.value = true
-  } finally {
-    inspectLoading.value = false
   }
+  inspectLoading.value = false
 }
 </script>

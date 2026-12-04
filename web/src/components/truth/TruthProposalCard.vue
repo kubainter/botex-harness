@@ -53,6 +53,30 @@
         </p>
         <div class="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap max-w-[90ch]">{{ proposal.truth_text }}</div>
       </div>
+
+      <!-- Inline current-vs-proposed comparison: the operator must not have to
+           remember the proposal while evidence sits in a modal covering it. -->
+      <div v-if="!proposal.section_diff" class="border-t border-botex-800 pt-2.5 mt-2.5">
+        <button
+          type="button"
+          class="flex items-center gap-1.5 text-xs uppercase tracking-wide text-slate-400 hover:text-slate-200 transition min-h-[32px] focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60 rounded"
+          :aria-expanded="showCurrentContent"
+          @click="toggleCurrentContent"
+        >
+          <ChevronDownIcon
+            class="w-3.5 h-3.5 transition-transform"
+            :class="{ '-rotate-90': !showCurrentContent }"
+            aria-hidden="true"
+          />
+          <span>{{ t('truth.currentContent') }}</span>
+        </button>
+        <div v-if="showCurrentContent" class="mt-1.5 rounded-lg bg-botex-950 border border-botex-800 p-2.5 max-h-48 overflow-y-auto">
+          <p v-if="currentContentLoading" class="text-xs text-slate-400">{{ t('truth.memory.loading') }}</p>
+          <p v-else-if="currentContentError" class="text-xs text-amber-300">{{ t('truth.currentContent.error') }}</p>
+          <p v-else-if="currentContentText === ''" class="text-xs text-slate-400 italic">{{ t('truth.currentContent.empty') }}</p>
+          <div v-else class="text-xs text-slate-300 leading-relaxed whitespace-pre-wrap max-w-[90ch]">{{ currentContentText }}</div>
+        </div>
+      </div>
     </div>
 
     <!-- Sources -->
@@ -94,22 +118,25 @@
           <span>{{ proposal.applied ? t('truth.reject.remove') : t('truth.reject.label') }}</span>
         </button>
         <template v-else>
+          <!-- Armed confirm sits at the LEFT end of the row (mr-auto), physically
+               separated from the slot the original button occupied: an accidental
+               double-click on the same pixels cannot arm+commit in one gesture. -->
           <button
             type="button"
-            :disabled="isSubmitting"
-            class="min-h-[44px] lg:min-h-[36px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-200 transition active:scale-95 disabled:opacity-50"
-            @click="showRejectConfirm = false"
-          >
-            {{ t('truth.cancel') }}
-          </button>
-          <button
-            type="button"
-            :disabled="isSubmitting"
-            class="min-h-[44px] lg:min-h-[36px] px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition active:scale-95 flex items-center space-x-1 disabled:opacity-50"
+            :disabled="isSubmitting || confirmCooldown"
+            class="mr-auto min-h-[44px] lg:min-h-[36px] px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition active:scale-95 flex items-center space-x-1 disabled:opacity-50"
             @click="onReject"
           >
             <XCircleIcon class="w-3.5 h-3.5" aria-hidden="true" />
             <span>{{ t('truth.reject.confirm') }}</span>
+          </button>
+          <button
+            type="button"
+            :disabled="isSubmitting"
+            class="min-h-[44px] lg:min-h-[36px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-200 transition active:scale-95 disabled:opacity-50"
+            @click="disarmReject"
+          >
+            {{ t('truth.cancel') }}
           </button>
         </template>
 
@@ -128,22 +155,23 @@
           </button>
         </template>
         <template v-else>
+          <!-- Same spatial separation as the reject confirm: left end of the row. -->
           <button
             type="button"
-            :disabled="isSubmitting"
-            class="min-h-[44px] lg:min-h-[36px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-200 transition active:scale-95 disabled:opacity-50"
-            @click="showAcceptConfirm = false"
-          >
-            {{ t('truth.cancel') }}
-          </button>
-          <button
-            type="button"
-            :disabled="isSubmitting"
-            class="min-h-[44px] lg:min-h-[36px] px-4 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold transition active:scale-95 flex items-center space-x-1.5 disabled:opacity-50"
+            :disabled="isSubmitting || confirmCooldown"
+            class="mr-auto min-h-[44px] lg:min-h-[36px] px-4 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold transition active:scale-95 flex items-center space-x-1.5 disabled:opacity-50"
             @click="onAcceptConfirm"
           >
             <CheckCircleIcon class="w-3.5 h-3.5" aria-hidden="true" />
             <span>{{ t('truth.accept.confirm') }}</span>
+          </button>
+          <button
+            type="button"
+            :disabled="isSubmitting"
+            class="min-h-[44px] lg:min-h-[36px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-200 transition active:scale-95 disabled:opacity-50"
+            @click="disarmAccept"
+          >
+            {{ t('truth.cancel') }}
           </button>
         </template>
       </div>
@@ -152,21 +180,23 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import type { TruthProposal } from '../../api/types'
+import { computed, onUnmounted, ref } from 'vue'
+import type { MemoryEntry, TruthProposal } from '../../api/types'
 import { useI18n } from '../../i18n'
 import Badge from '../common/Badge.vue'
 import DiffViewer from '../common/DiffViewer.vue'
 import {
   Sparkles as SparklesIcon,
   CheckCircle as CheckCircleIcon,
-  XCircle as XCircleIcon
+  XCircle as XCircleIcon,
+  ChevronDown as ChevronDownIcon
 } from 'lucide-vue-next'
 
 const props = defineProps<{
   proposal: TruthProposal
   isSubmitting?: boolean
   focused?: boolean
+  memoryLoader?: (memoryId: string) => Promise<MemoryEntry | null>
 }>()
 
 const emit = defineEmits<{
@@ -215,6 +245,80 @@ const createdLabel = computed(() => {
   })
 })
 
+// --- Inline current-content comparison --------------------------------------
+const showCurrentContent = ref(false)
+const currentContentLoading = ref(false)
+const currentContentError = ref(false)
+const currentContentText = ref<string | null>(null)
+
+async function toggleCurrentContent() {
+  showCurrentContent.value = !showCurrentContent.value
+  if (!showCurrentContent.value || currentContentText.value !== null || currentContentLoading.value) return
+  if (!props.memoryLoader) {
+    currentContentError.value = true
+    return
+  }
+  currentContentLoading.value = true
+  currentContentError.value = false
+  const entry = await props.memoryLoader(props.proposal.target_id)
+  currentContentLoading.value = false
+  if (!entry) {
+    // No note at the target yet is a legitimate state for brand-new syntheses;
+    // an unreachable/unreadable note is indistinguishable here, so the copy
+    // covers both rather than pretending the target is empty.
+    currentContentText.value = ''
+    return
+  }
+  currentContentText.value = entry.content || ''
+}
+
+// --- Irreversible-decision hardening -----------------------------------------
+// Transient disable after arming (so the second half of an accidental
+// double-click lands on a disabled or relocated button) plus auto-disarm:
+// an armed irreversible action must not linger indefinitely.
+const confirmCooldown = ref(false)
+let cooldownTimer: ReturnType<typeof setTimeout> | null = null
+let disarmTimer: ReturnType<typeof setTimeout> | null = null
+
+function armGuards() {
+  confirmCooldown.value = true
+  if (cooldownTimer) clearTimeout(cooldownTimer)
+  cooldownTimer = setTimeout(() => {
+    confirmCooldown.value = false
+    cooldownTimer = null
+  }, 600)
+  if (disarmTimer) clearTimeout(disarmTimer)
+  disarmTimer = setTimeout(() => {
+    showAcceptConfirm.value = false
+    showRejectConfirm.value = false
+    disarmTimer = null
+  }, 8000)
+}
+
+function clearGuards() {
+  if (cooldownTimer) {
+    clearTimeout(cooldownTimer)
+    cooldownTimer = null
+  }
+  if (disarmTimer) {
+    clearTimeout(disarmTimer)
+    disarmTimer = null
+  }
+  confirmCooldown.value = false
+}
+
+function disarmAccept() {
+  showAcceptConfirm.value = false
+  clearGuards()
+}
+
+function disarmReject() {
+  showRejectConfirm.value = false
+  clearGuards()
+}
+
+onUnmounted(clearGuards)
+
 function onAccept() {
   if (props.proposal.applied) {
     emit('decide', props.proposal.id, 'accept')
@@ -222,20 +326,24 @@ function onAccept() {
   }
   showRejectConfirm.value = false
   showAcceptConfirm.value = true
+  armGuards()
 }
 
 function onAcceptConfirm() {
   showAcceptConfirm.value = false
+  clearGuards()
   emit('decide', props.proposal.id, 'accept')
 }
 
 function onRejectStart() {
   showAcceptConfirm.value = false
   showRejectConfirm.value = true
+  armGuards()
 }
 
 function onReject() {
   showRejectConfirm.value = false
+  clearGuards()
   emit('decide', props.proposal.id, 'reject')
 }
 
