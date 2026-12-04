@@ -172,6 +172,7 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'hosts.limits.confidence.estimated': 'estimated',
     'hosts.limits.confidence.unknown': 'unknown',
     'hosts.lease.scopedWorkspace': 'scoped workspace',
+    'hosts.pill.online': 'online',
 
     // WorkOrder Queue
     'orders.title': 'WorkOrder Queue',
@@ -810,6 +811,7 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'hosts.limits.confidence.estimated': 'szacowana',
     'hosts.limits.confidence.unknown': 'nieznana',
     'hosts.lease.scopedWorkspace': 'przypisana przestrzeń',
+    'hosts.pill.online': 'online',
 
     // Kolejka zleceń
     'orders.title': 'Kolejka zleceń',

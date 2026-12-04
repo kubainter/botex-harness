@@ -257,7 +257,15 @@ export const useSwarmStore = defineStore('swarm', () => {
     error.value = null
     try {
       const res = await api.listConnectedDevices()
-      devices.value = res.devices ?? []
+      // Backend emits epoch seconds; normalize to milliseconds once at the
+      // store boundary so every consumer shares the Date.now() unit.
+      devices.value = (res.devices ?? []).map((d) => ({
+        ...d,
+        connected_at:
+          typeof d.connected_at === 'number' && Number.isFinite(d.connected_at) ? d.connected_at * 1000 : 0,
+        last_seen_at:
+          typeof d.last_seen_at === 'number' && Number.isFinite(d.last_seen_at) ? d.last_seen_at * 1000 : 0
+      }))
     } catch (e) {
       error.value = errorMessage(e)
     } finally {
