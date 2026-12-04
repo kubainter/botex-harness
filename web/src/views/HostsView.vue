@@ -13,8 +13,8 @@
       </div>
       <div class="flex items-center gap-2 flex-wrap">
         <span class="text-xs font-mono text-slate-300 bg-botex-900 border border-botex-800 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
-          <RadioIcon class="w-3.5 h-3.5" :class="groupedHosts.length ? 'text-emerald-400' : 'text-slate-500'" aria-hidden="true" />
-          {{ groupedHosts.length }} {{ tr('online', 'online') }}
+          <RadioIcon class="w-3.5 h-3.5" :class="healthyHostCount ? 'text-emerald-400' : 'text-slate-500'" aria-hidden="true" />
+          {{ fleetCountLabel }}
         </span>
         <span class="text-xs font-mono text-slate-300 bg-botex-900 border border-botex-800 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
           <KeyIcon class="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
@@ -121,9 +121,9 @@
         <div class="border-t border-botex-800">
           <button
             type="button"
-            :aria-expanded="expandedHosts.has(host.device_id)"
+            :aria-expanded="expandedHosts.has(host.device_id + ':workspaces')"
             class="w-full min-h-[44px] px-4 py-2 flex items-center justify-between gap-2 text-left hover:bg-botex-800/40 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/60"
-            @click="toggleHostDetails(host.device_id)"
+            @click="toggleHostDetails(host.device_id, 'workspaces')"
           >
             <span class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider font-mono text-slate-300">
               <LayersIcon class="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
@@ -139,12 +139,12 @@
             </span>
             <ChevronDownIcon
               class="w-4 h-4 text-slate-400 transition-transform"
-              :class="expandedHosts.has(host.device_id) ? '' : '-rotate-90'"
+              :class="expandedHosts.has(host.device_id + ':workspaces') ? '' : '-rotate-90'"
               aria-hidden="true"
             />
           </button>
 
-          <div v-if="expandedHosts.has(host.device_id)" class="px-4 pb-4 space-y-2">
+          <div v-if="expandedHosts.has(host.device_id + ':workspaces')" class="px-4 pb-4 space-y-2">
             <div
               v-if="swarm.workspaceErrors[host.device_id]"
               role="alert"
@@ -205,9 +205,9 @@
         <div class="border-t border-botex-800">
           <button
             type="button"
-            :aria-expanded="expandedHosts.has(host.device_id)"
+            :aria-expanded="expandedHosts.has(host.device_id + ':harnesses')"
             class="w-full min-h-[44px] px-4 py-2 flex items-center justify-between gap-2 text-left hover:bg-botex-800/40 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/60"
-            @click="toggleHostDetails(host.device_id)"
+            @click="toggleHostDetails(host.device_id, 'harnesses')"
           >
             <span class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider font-mono text-slate-300">
               <CpuIcon class="w-3.5 h-3.5" aria-hidden="true" />
@@ -223,12 +223,12 @@
             </span>
             <ChevronDownIcon
               class="w-4 h-4 text-slate-400 transition-transform"
-              :class="expandedHosts.has(host.device_id) ? '' : '-rotate-90'"
+              :class="expandedHosts.has(host.device_id + ':harnesses') ? '' : '-rotate-90'"
               aria-hidden="true"
             />
           </button>
 
-          <div v-if="expandedHosts.has(host.device_id)" class="px-4 pb-4 space-y-2">
+          <div v-if="expandedHosts.has(host.device_id + ':harnesses')" class="px-4 pb-4 space-y-2">
             <div
               v-if="swarm.harnessErrors[host.device_id]"
               role="alert"
@@ -385,8 +385,8 @@
                 {{ tok.scopes.join(', ') }}
               </td>
               <td class="px-4 py-2.5 text-slate-400 whitespace-nowrap">{{ formatEpoch(tok.issued_at) }}</td>
-              <td class="px-4 py-2.5 whitespace-nowrap" :class="leaseCountdownClass(tok.expires_at)">
-                {{ formatCountdown(tok.expires_at) }}
+              <td class="px-4 py-2.5 whitespace-nowrap" :class="tok.revoked ? 'text-slate-600' : leaseCountdownClass(tok.expires_at)">
+                {{ tok.revoked ? '—' : formatCountdown(tok.expires_at) }}
               </td>
               <td class="px-4 py-2.5">
                 <Badge :variant="tokenStatusVariant(tok)">{{ tokenStatusLabel(tok) }}</Badge>
@@ -613,28 +613,41 @@ const groupedHosts = computed<GroupedHost[]>(() => {
   return Array.from(byHost.values())
 })
 
+const healthyHostCount = computed(() => groupedHosts.value.filter((h) => h.healthy).length)
+
+const fleetCountLabel = computed(() => {
+  const total = groupedHosts.value.length
+  const healthy = healthyHostCount.value
+  const count = healthy === total ? `${healthy}` : `${healthy}/${total}`
+  return `${count} ${t('hosts.pill.online')}`
+})
+
 const expandedHosts = ref<Set<string>>(new Set())
 
-function toggleHostDetails(hostId: string): void {
+function toggleHostDetails(hostId: string, section: 'workspaces' | 'harnesses'): void {
+  const key = `${hostId}:${section}`
   const next = new Set(expandedHosts.value)
-  if (next.has(hostId)) {
-    next.delete(hostId)
+  if (next.has(key)) {
+    next.delete(key)
     expandedHosts.value = next
     return
   }
-  next.add(hostId)
+  next.add(key)
   expandedHosts.value = next
-  if (!swarm.loadingWorkspacesHost.has(hostId)) void swarm.fetchHostWorkspaces(hostId)
-  if (!swarm.loadingHarnessHost.has(hostId)) void swarm.fetchHostHarnesses(hostId)
+  if (section === 'workspaces' && !swarm.loadingWorkspacesHost.has(hostId)) void swarm.fetchHostWorkspaces(hostId)
+  if (section === 'harnesses' && !swarm.loadingHarnessHost.has(hostId)) void swarm.fetchHostHarnesses(hostId)
 }
 
 function refreshAll(): void {
   void swarm.fetchHosts()
   void swarm.fetchLeases()
   void swarm.fetchEdgeTokens()
-  for (const hostId of expandedHosts.value) {
-    void swarm.fetchHostWorkspaces(hostId)
-    void swarm.fetchHostHarnesses(hostId)
+  for (const key of expandedHosts.value) {
+    const idx = key.lastIndexOf(':')
+    if (idx <= 0) continue
+    const hostId = key.slice(0, idx)
+    if (key.endsWith(':workspaces')) void swarm.fetchHostWorkspaces(hostId)
+    else if (key.endsWith(':harnesses')) void swarm.fetchHostHarnesses(hostId)
   }
 }
 
@@ -881,6 +894,7 @@ const tickTimer = setInterval(() => {
 onUnmounted(() => clearInterval(tickTimer))
 
 function formatRelativeMs(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) return '—'
   const diffS = Math.max(0, (now.value - ts) / 1000)
   if (diffS < 60) return tr('just now', 'właśnie teraz')
   if (diffS < 3600) return tr(`${Math.floor(diffS / 60)}m ago`, `${Math.floor(diffS / 60)} min temu`)
@@ -1025,7 +1039,14 @@ async function copyCreatedToken(): Promise<void> {
 
 function formatEpoch(epochS: number): string {
   const ms = epochS * 1000
-  return Number.isFinite(ms) && ms > 0 ? new Date(ms).toLocaleString() : '—'
+  if (!Number.isFinite(ms) || ms <= 0) return '—'
+  return new Date(ms).toLocaleString(locale.value === 'pl' ? 'pl-PL' : 'en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  })
 }
 
 function tokenStatusVariant(tok: EdgeTokenInfo): 'success' | 'warning' | 'danger' | 'default' {

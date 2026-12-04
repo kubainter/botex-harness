@@ -250,6 +250,63 @@ const TASKS = {
   count: 4,
 }
 
+// --- Edge hosts / swarm fixtures -------------------------------------------
+// Shapes mirror the real backend exactly: devices/tokens/leases carry epoch
+// SECONDS (floats, time.time()), harnesses/workspaces carry ISO strings.
+const epochS = (msAgo) => (now - msAgo) / 1000
+
+const EDGE_DEVICES = [
+  { device_id: 'desktop-kubai-win', workspace_id: 'ws_harness', jti: 'jti_a1', healthy: true, can_delegate: true, connected_at: epochS(3 * 3600e3), last_seen_at: epochS(15e3), pending_calls: 2, protocol_version: '1.4', client_version: 'botex-edge/2.2.5 win64', capabilities: { allow_exec: true, allow_destructive: false, harness_spawn: true, max_output_bytes: 65536, allowed_tools: ['exec_command', 'read_file', 'patch_file'], delegation: { enabled: true, skills: [{ name: 'build-resolver', sha256: 'ab12cd', read_only: false }] } } },
+  { device_id: 'oracle-vps-1', workspace_id: 'ws_swarm', jti: 'jti_b2', healthy: true, can_delegate: false, connected_at: epochS(26 * 3600e3), last_seen_at: epochS(45e3), pending_calls: 0, protocol_version: '1.4', client_version: 'botex-edge/2.2.5 linux', capabilities: { allow_exec: true, allow_destructive: false, harness_spawn: true, max_output_bytes: 65536, allowed_tools: ['exec_command'], delegation: { enabled: false, skills: [] } } },
+  { device_id: 'laptop-kubai-roam', workspace_id: 'ws_harness', jti: 'jti_c3', healthy: false, can_delegate: false, connected_at: epochS(4 * 86400e3), last_seen_at: epochS(4 * 86400e3 + 3600e3), pending_calls: 0, protocol_version: '1.3', client_version: 'botex-edge/2.2.3 win64', capabilities: { allow_exec: false, allow_destructive: false, harness_spawn: false, max_output_bytes: 16384, allowed_tools: [], delegation: { enabled: false, skills: [] } } },
+]
+
+const HOST_WORKSPACES = {
+  'desktop-kubai-win': [
+    { workspace_id: 'ws_harness', label: 'harness', state: 'enrolled', connected: true, last_seen: iso(20e3) },
+    { workspace_id: 'ws_web_pwa', label: 'web-pwa', state: 'enrolled', connected: true, last_seen: iso(95e3) },
+    { workspace_id: 'ws_experimental', label: '', state: 'candidate', connected: false, last_seen: iso(2 * 86400e3) },
+  ],
+  'oracle-vps-1': [
+    { workspace_id: 'ws_swarm', label: 'swarm', state: 'enrolled', connected: true, last_seen: iso(50e3) },
+  ],
+  'laptop-kubai-roam': [],
+}
+
+const HOST_HARNESSES = {
+  'desktop-kubai-win': [
+    { host_id: 'desktop-kubai-win', harness_id: 'devin', transport: 'wss', status: 'online', last_seen: iso(30e3), age_s: 30, capabilities: { exec: true, patch: true, destructive: false }, limits: { unit: 'requests', used: 312, remaining: 688, limit: 1000, reset_at: iso(-6 * 3600e3), window_s: 86400, source: 'nvidia', confidence: 'exact', collected_at: iso(30e3) } },
+    { host_id: 'desktop-kubai-win', harness_id: 'zcode', transport: 'wss', status: 'stale', last_seen: iso(38 * 60e3), age_s: 2280, capabilities: { exec: true, patch: true }, limits: { unit: 'tokens', used: 412000, remaining: null, limit: null, reset_at: null, window_s: null, source: 'openrouter', confidence: 'estimated', collected_at: iso(38 * 60e3) } },
+  ],
+  'oracle-vps-1': [
+    { host_id: 'oracle-vps-1', harness_id: 'botex', transport: 'wss', status: 'online', last_seen: iso(12e3), age_s: 12, capabilities: { exec: true, patch: true, destructive: false }, limits: { unit: 'unknown', used: null, remaining: null, limit: null, reset_at: null, window_s: null, source: '', confidence: 'unknown', collected_at: iso(12e3) } },
+  ],
+  'laptop-kubai-roam': [],
+}
+
+const EDGE_TOKENS = [
+  { jti: 'jti_a1', device_id: 'desktop-kubai-win', workspace_id: 'ws_harness', scopes: ['task_pull', 'result_push', 'delegate_local:ws_harness'], issued_at: epochS(20 * 86400e3), expires_at: epochS(-10 * 86400e3), revoked: false, label: 'desktop primary' },
+  { jti: 'jti_b2', device_id: 'oracle-vps-1', workspace_id: 'ws_swarm', scopes: ['task_pull', 'result_push'], issued_at: epochS(5 * 86400e3), expires_at: epochS(-25 * 86400e3), revoked: false, label: 'oracle vps' },
+  { jti: 'jti_c3', device_id: 'laptop-kubai-roam', workspace_id: 'ws_harness', scopes: ['task_pull'], issued_at: epochS(60 * 86400e3), expires_at: epochS(2 * 86400e3), revoked: true, label: 'old laptop token' },
+]
+
+const BOTS = [
+  { slug: 'sentinel', namespace: 'swarm', role_desc: 'Watchdog: lease fencing, stale epoch rejection, supervisor ledger sweeps', instructions_path: null, status: 'active', brief_budget_tokens: 2048, created_at: iso(40 * 86400e3), updated_at: iso(2 * 3600e3) },
+  { slug: 'curator-nightly', namespace: 'swarm', role_desc: 'Nightly memory synthesis, lesson promotion, skill crystallization drafts', instructions_path: null, status: 'active', brief_budget_tokens: 4096, created_at: iso(35 * 86400e3), updated_at: iso(9 * 3600e3) },
+  { slug: 'web-pwa-polisher', namespace: 'web', role_desc: 'PWA UX iteration worker (impeccable plans 082-087)', instructions_path: null, status: 'paused', brief_budget_tokens: 2048, created_at: iso(10 * 86400e3), updated_at: iso(1 * 86400e3) },
+]
+
+const BOT_LEASES = {
+  sentinel: [
+    { lease_key: 'lk_sentinel_desktop', bot_slug: 'sentinel', host_id: 'desktop-kubai-win', scope_path: 'edge://ws_harness/ws_harness', fencing_token: 14, expires_at: epochS(-540e3), summary: 'Fencing lease for watchdog sweeps' },
+    { lease_key: 'lk_sentinel_oracle', bot_slug: 'sentinel', host_id: 'oracle-vps-1', scope_path: 'edge://ws_swarm/ws_swarm', fencing_token: 7, expires_at: epochS(-480e3), summary: 'Oracle VPS lease' },
+  ],
+  'curator-nightly': [
+    { lease_key: 'lk_curator_desktop', bot_slug: 'curator-nightly', host_id: 'desktop-kubai-win', scope_path: 'edge://ws_harness/ws_harness', fencing_token: 3, expires_at: epochS(1800e3), summary: 'EXPIRED lease left after aborted night-pulse' },
+  ],
+  'web-pwa-polisher': [],
+}
+
 // Derive graph + backlinks from MEMORY wikilinks
 const WIKILINK_RE = /\[\[(mem_[a-z0-9]+)\]\]/g
 const nodeById = new Map(MEMORY.map((m) => [m.memory_id, m]))
@@ -375,7 +432,31 @@ function route(method, pathname, query, body, res) {
   if (method === 'GET' && pathname === '/api/tasks') return json(res, 200, TASKS)
   if (method === 'GET' && pathname === '/api/skills') return json(res, 200, { ok: true, count: 0, skills: [], skills_dir: '.botex/skills' })
   if (method === 'GET' && pathname === '/api/plugins') return json(res, 200, { ok: true, plugins: { local: [], global: [], staging: [] }, index_markdown: { local: '', global: '' } })
-  if (method === 'GET' && pathname === '/api/edge/devices') return json(res, 200, { ok: true, devices: [] })
+  if (method === 'GET' && pathname === '/api/edge/devices') return json(res, 200, { ok: true, devices: EDGE_DEVICES })
+  if (method === 'GET' && pathname.startsWith('/api/edge/hosts/') && pathname.endsWith('/workspaces')) {
+    const hostId = decodeURIComponent(pathname.split('/')[4])
+    const ws = HOST_WORKSPACES[hostId] || []
+    return json(res, 200, { ok: true, host_id: hostId, workspaces: ws, count: ws.length })
+  }
+  if (method === 'GET' && pathname.startsWith('/api/edge/hosts/') && pathname.endsWith('/harnesses')) {
+    const hostId = decodeURIComponent(pathname.split('/')[4])
+    const hs = HOST_HARNESSES[hostId] || []
+    return json(res, 200, { ok: true, host_id: hostId, harnesses: hs, count: hs.length })
+  }
+  if (method === 'GET' && pathname === '/api/edge/tokens') return json(res, 200, { ok: true, tokens: EDGE_TOKENS })
+  if (method === 'POST' && pathname === '/api/edge/tokens') return json(res, 200, { ok: true, token: 'mock-edge-token-' + randomUUID(), record: { jti: 'jti_new', device_id: body.device_id || '', workspace_id: body.workspace_id || '', scopes: body.scopes || [], issued_at: Date.now() / 1000, expires_at: Date.now() / 1000 + (body.ttl_s || 2592000), revoked: false, label: body.label || '' } })
+  if (method === 'POST' && pathname === '/api/edge/tokens/upgrade') return json(res, 200, { ok: true, token: 'mock-edge-token-' + randomUUID(), record: { jti: 'jti_upg', device_id: body.device_id || '', workspace_id: body.workspace_id || '', scopes: body.scopes || [], issued_at: Date.now() / 1000, expires_at: Date.now() / 1000 + (body.ttl_s || 2592000), revoked: false, label: body.label || '' }, revoked_jtis: [body.jti || ''], disconnected_sessions: 1 })
+  if (method === 'DELETE' && pathname.startsWith('/api/edge/tokens/')) return json(res, 200, { ok: true, jti: pathname.split('/').pop(), revoked: true, existed: true, disconnected_sessions: 1 })
+  if (method === 'GET' && pathname === '/api/bots') {
+    const total = Object.values(BOT_LEASES).flat().filter((l) => l.expires_at > Date.now() / 1000).length
+    return json(res, 200, { ok: true, schema_version: 5, bots: BOTS, active_leases_count: total })
+  }
+  if (method === 'GET' && pathname.startsWith('/api/bots/') && !pathname.endsWith('/brief')) {
+    const slug = decodeURIComponent(pathname.split('/')[3])
+    const bot = BOTS.find((b) => b.slug === slug)
+    if (!bot) return json(res, 404, { detail: `mock: unknown bot ${slug}` })
+    return json(res, 200, { ok: true, bot, leases: (BOT_LEASES[slug] || []).filter((l) => l.expires_at > Date.now() / 1000) })
+  }
   if (method === 'POST' && pathname === '/api/chat/abort') return json(res, 200, { ok: true })
   if (method === 'POST' && pathname === '/api/analytics/digest') return json(res, 200, { ok: true, text: 'mock digest', memory_id: 'mem_mock_digest' })
   if (method === 'POST' && pathname === '/api/chat') return streamChat(res, body)
