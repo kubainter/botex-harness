@@ -384,7 +384,7 @@
       </div>
 
       <div v-if="swarm.edgeTokens.length" class="hidden md:block rounded-xl border border-botex-800 bg-botex-900 overflow-x-auto">
-        <table class="w-full text-xs">
+        <table class="w-full text-xs font-mono">
           <thead>
             <tr class="text-left text-xs uppercase tracking-wider text-slate-300 border-b border-botex-800">
               <th class="px-4 py-2.5">{{ t('hosts.label') }}</th>
@@ -402,7 +402,9 @@
               <td class="px-4 py-2.5 text-slate-100">{{ tok.label || '—' }}</td>
               <td class="px-4 py-2.5 font-mono text-slate-300 break-all max-w-[160px]">{{ tok.device_id }}</td>
               <td class="px-4 py-2.5 font-mono text-slate-300 break-all max-w-[160px]">{{ tok.workspace_id }}</td>
-              <td class="px-4 py-2.5 font-mono text-xs text-slate-400 max-w-[220px] break-all">{{ tok.scopes.join(', ') }}</td>
+              <td class="px-4 py-2.5 font-mono text-slate-400 max-w-[220px] truncate" :title="tok.scopes.join(', ')">
+                {{ tok.scopes.join(', ') }}
+              </td>
               <td class="px-4 py-2.5 text-slate-400 whitespace-nowrap">{{ formatEpoch(tok.issued_at) }}</td>
               <td class="px-4 py-2.5 whitespace-nowrap" :class="tok.revoked ? 'text-slate-600' : leaseCountdownClass(tok.expires_at)">
                 {{ tok.revoked ? '—' : formatCountdown(tok.expires_at) }}
@@ -464,7 +466,6 @@
               <dt class="uppercase tracking-wide text-slate-400 shrink-0">{{ t('hosts.expires') }}</dt>
               <dd :class="tok.revoked ? 'text-slate-600' : leaseCountdownClass(tok.expires_at)">
                 {{ tok.revoked ? '—' : formatCountdown(tok.expires_at) }}
-                <span v-if="!tok.revoked" class="block text-[10px] font-normal text-slate-500">{{ formatEpoch(tok.expires_at) }}</span>
               </dd>
             </div>
           </dl>
