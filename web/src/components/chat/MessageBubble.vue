@@ -1,5 +1,19 @@
 <template>
-  <div :class="['flex w-full mb-3', isUser ? 'justify-end' : 'justify-start']">
+  <div v-if="message.kind === 'tool'" class="flex w-full mb-2 justify-start">
+    <div
+      class="max-w-[92%] sm:max-w-[82%] rounded-lg border px-3 py-2 text-xs font-mono flex items-center gap-2 select-text"
+      :class="message.tool_status === 'error'
+        ? 'border-rose-700/60 bg-rose-950/30 text-rose-200'
+        : 'border-cyan-800/60 bg-cyan-950/20 text-cyan-100'"
+      role="status"
+    >
+      <WrenchIcon class="w-3.5 h-3.5 shrink-0 text-cyan-300" aria-hidden="true" />
+      <span class="font-semibold">{{ message.tool_name }}</span>
+      <span class="text-slate-300">{{ toolStatusLabel }}</span>
+      <span v-if="message.tool_output" class="truncate text-slate-400 max-w-[24rem]">{{ message.tool_output }}</span>
+    </div>
+  </div>
+  <div v-else :class="['flex w-full mb-3', isUser ? 'justify-end' : 'justify-start']">
     <div
       :class="[
         'max-w-[92%] sm:max-w-[82%] min-w-0 rounded-xl px-4 py-3 border transition-colors select-text',
@@ -51,7 +65,7 @@
           <summary class="cursor-pointer text-amber-400/90 hover:text-amber-300 font-mono flex items-center justify-between select-none">
             <span class="flex items-center space-x-1.5">
               <BrainIcon class="w-3.5 h-3.5" :class="{'animate-pulse text-amber-400': message.is_thinking}" aria-hidden="true" />
-              <span class="font-medium">{{ message.is_thinking ? 'Generowanie toku myślenia (Reasoning)...' : 'Tok rozumowania (Reasoning)' }}</span>
+              <span class="font-medium">{{ message.is_thinking ? t('chat.reasoning.generating') : t('chat.reasoning.title') }}</span>
             </span>
             <span v-if="message.is_thinking" class="w-2 h-2 rounded-full bg-amber-400 animate-ping" aria-hidden="true"></span>
           </summary>
@@ -83,7 +97,7 @@ import { ref, computed } from 'vue'
 import type { ChatMessage } from '../../api/types'
 import { useI18n } from '../../i18n'
 import MarkdownViewer from '../common/MarkdownViewer.vue'
-import { Copy as CopyIcon, Check as CheckIcon, Brain as BrainIcon } from 'lucide-vue-next'
+import { Copy as CopyIcon, Check as CheckIcon, Brain as BrainIcon, Wrench as WrenchIcon } from 'lucide-vue-next'
 
 const props = defineProps<{
   message: ChatMessage
@@ -93,6 +107,11 @@ const { t } = useI18n()
 const copied = ref(false)
 
 const isUser = computed(() => props.message.role === 'user')
+const toolStatusLabel = computed(() => {
+  if (props.message.tool_status === 'error') return t('chat.tool.error')
+  if (props.message.tool_status === 'completed') return t('chat.tool.completed')
+  return t('chat.tool.running')
+})
 
 const formattedTime = computed(() => {
   const d = new Date(props.message.timestamp)

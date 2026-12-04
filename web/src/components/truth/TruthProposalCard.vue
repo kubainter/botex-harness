@@ -38,7 +38,7 @@
         :title="t('truth.diff.title')"
       />
       <div v-else class="rounded-lg bg-botex-950 border border-botex-800 p-3 max-h-72 overflow-y-auto">
-        <p class="text-[10px] uppercase tracking-wide text-slate-400 mb-1.5">
+        <p class="text-xs uppercase tracking-wide text-slate-400 mb-1.5">
           {{ proposal.applied ? t('truth.prose.live') : t('truth.prose.new') }}
         </p>
         <div class="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap">{{ proposal.truth_text }}</div>
@@ -47,11 +47,11 @@
 
     <!-- Sources -->
     <div v-if="proposal.sources.length" class="mb-4 flex flex-wrap items-center gap-1.5">
-      <span class="text-[10px] uppercase tracking-wide text-slate-400 mr-1">{{ t('truth.sources') }}</span>
+      <span class="text-xs uppercase tracking-wide text-slate-400 mr-1">{{ t('truth.sources') }}</span>
       <span
         v-for="src in proposal.sources"
         :key="src"
-        class="px-1.5 py-0.5 rounded bg-botex-950 border border-botex-800 text-[11px] font-mono text-cyan-300"
+        class="px-1.5 py-0.5 rounded bg-botex-950 border border-botex-800 text-xs font-mono text-cyan-300"
       >{{ src }}</span>
     </div>
 

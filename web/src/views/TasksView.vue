@@ -67,7 +67,7 @@
       role="alert"
       class="p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-3"
     >
-      <span class="font-mono truncate">{{ tasksStore.errorMessage }}</span>
+      <span class="font-mono truncate">{{ apiErrorMessage(tasksStore.errorMessage, t) }}</span>
       <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="tasksStore.fetchTasks()">{{ t('refresh') }}</button>
     </div>
 
@@ -261,7 +261,7 @@
         role="alert"
         class="p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-3"
       >
-        <span class="font-mono truncate">{{ swarmError }}</span>
+        <span class="font-mono truncate">{{ apiErrorMessage(swarmError, t) }}</span>
         <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="refreshOrders">{{ t('refresh') }}</button>
       </div>
 
@@ -379,7 +379,7 @@
           v-if="order.status === 'QUEUED'"
           class="pt-3 border-t border-botex-800 space-y-2"
         >
-          <div class="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-300">
+          <div class="flex items-center justify-between gap-2 text-xs font-mono text-slate-300">
             <span class="uppercase tracking-wider font-semibold text-cyan-300">{{ t('orders.dispatch.title') }}</span>
             <span
               v-if="dispatchDraft(order).host_id && isHostInventoryLoading(dispatchDraft(order).host_id)"
@@ -392,7 +392,7 @@
 
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end text-xs">
             <div>
-              <label :for="`dispatch-host-${order.order_id}`" class="block text-[11px] font-mono text-slate-400 mb-1">
+              <label :for="`dispatch-host-${order.order_id}`" class="block text-xs font-mono text-slate-400 mb-1">
                 {{ t('orders.host') }}
               </label>
               <select
@@ -411,7 +411,7 @@
             </div>
 
             <div>
-              <label :for="`dispatch-ws-${order.order_id}`" class="block text-[11px] font-mono text-slate-400 mb-1">
+              <label :for="`dispatch-ws-${order.order_id}`" class="block text-xs font-mono text-slate-400 mb-1">
                 {{ t('orders.workspace') }}
               </label>
               <select
@@ -439,7 +439,7 @@
             </div>
 
             <div>
-              <label :for="`dispatch-harness-${order.order_id}`" class="block text-[11px] font-mono text-slate-400 mb-1">
+              <label :for="`dispatch-harness-${order.order_id}`" class="block text-xs font-mono text-slate-400 mb-1">
                 {{ t('orders.harness') }}
               </label>
               <select
@@ -495,7 +495,7 @@
             role="alert"
             class="text-xs font-mono text-rose-300 bg-rose-950/40 border border-rose-700/50 rounded-lg px-2.5 py-1.5"
           >
-            {{ dispatchErrorByOrder[order.order_id] }}
+            {{ apiErrorMessage(dispatchErrorByOrder[order.order_id], t) }}
           </p>
         </div>
       </div>
@@ -646,7 +646,7 @@
               <span>{{ t('deviceRequireApproval') }}</span>
             </label>
           </template>
-          <p v-if="deviceDelegateError" role="alert" class="text-xs font-mono text-rose-400">{{ deviceDelegateError }}</p>
+          <p v-if="deviceDelegateError" role="alert" class="text-xs font-mono text-rose-400">{{ apiErrorMessage(deviceDelegateError, t) }}</p>
         </div>
 
         <!-- Mode (botex executor only) -->
@@ -658,10 +658,10 @@
               v-model="newTask.mode"
               class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg p-2 text-base sm:text-xs text-slate-100"
             >
-              <option value="edit">Edit (Modify workspace files)</option>
-              <option value="readonly">Read-Only (No disk mutations)</option>
-              <option value="full">Full (Edits & shell execution)</option>
-              <option value="destructive">Destructive (Allow file deletion)</option>
+              <option value="edit">{{ t('tasks.capability.edit') }}</option>
+              <option value="readonly">{{ t('tasks.capability.readonly') }}</option>
+              <option value="full">{{ t('tasks.capability.full') }}</option>
+              <option value="destructive">{{ t('tasks.capability.destructive') }}</option>
             </select>
           </div>
         </div>
@@ -674,15 +674,15 @@
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <label class="inline-flex items-center space-x-2 text-slate-200 cursor-pointer min-h-[44px] lg:min-h-[36px]">
               <input v-model="newTask.allow_exec" type="checkbox" class="w-5 h-5 shrink-0 rounded bg-botex-900 border-botex-700 text-cyan-500" />
-              <span>Allow Exec</span>
+              <span>{{ t('tasks.allow_exec') }}</span>
             </label>
             <label class="inline-flex items-center space-x-2 text-slate-200 cursor-pointer min-h-[44px] lg:min-h-[36px]">
               <input v-model="newTask.allow_net" type="checkbox" class="w-5 h-5 shrink-0 rounded bg-botex-900 border-botex-700 text-cyan-500" />
-              <span>Allow Net (SSRF safe)</span>
+              <span>{{ t('tasks.allow_net') }}</span>
             </label>
             <label class="inline-flex items-center space-x-2 text-slate-200 cursor-pointer min-h-[44px] lg:min-h-[36px]">
               <input v-model="newTask.allow_destructive" type="checkbox" class="w-5 h-5 shrink-0 rounded bg-botex-900 border-botex-700 text-rose-500" />
-              <span class="text-rose-300">Allow Destructive</span>
+              <span class="text-rose-300">{{ t('tasks.allow_destructive') }}</span>
             </label>
           </div>
         </div>
@@ -735,6 +735,7 @@
 </template>
 
 <script setup lang="ts">
+import { apiErrorMessage } from '../api/errors'
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useTasksStore } from '../stores/tasks'

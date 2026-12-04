@@ -14,7 +14,7 @@
 
       <div class="flex items-center gap-2 flex-wrap">
         <!-- Provider Segmented Control -->
-        <div class="flex items-center bg-botex-950 p-0.5 rounded-lg border border-botex-800 space-x-1">
+        <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1 bg-botex-950 p-0.5 rounded-lg border border-botex-800">
           <button
             v-for="prov in supportedProviders"
             :key="prov.id"
@@ -33,7 +33,7 @@
         </div>
 
         <!-- View Tabs -->
-        <div class="flex items-center bg-botex-950 p-0.5 rounded-lg border border-botex-800 space-x-1">
+        <div class="flex flex-wrap items-center gap-1 bg-botex-950 p-0.5 rounded-lg border border-botex-800">
           <button
             v-for="tab in tabs"
             :key="tab.value"
@@ -102,7 +102,7 @@
         </div>
         <div class="mt-2 flex items-center space-x-1.5">
           <Badge :variant="walletInfo?.is_free_tier ? 'warning' : 'success'">
-            {{ walletInfo?.is_free_tier ? 'Free Tier' : 'Paid Quota' }}
+            {{ walletInfo?.is_free_tier ? t('wallet.free_tier') : t('wallet.paid_quota') }}
           </Badge>
           <span class="text-xs text-slate-300 font-mono">{{ walletInfo?.label || walletStore.activeProvider }}</span>
         </div>
@@ -166,7 +166,7 @@
       role="alert"
       class="p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-3"
     >
-      <span class="font-mono truncate">{{ walletStore.errorMessage }}</span>
+      <span class="font-mono truncate">{{ apiErrorMessage(walletStore.errorMessage, t) }}</span>
       <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="walletStore.fetchWallet()">{{ t('refresh') }}</button>
     </div>
 
@@ -212,7 +212,7 @@
                 {{ info.tokens_available !== null ? formatCompactTokens(info.tokens_available) : formatCompactTokens(info.tpm) }} / {{ formatCompactTokens(info.tokens_capacity ?? info.tpm) }}
               </span>
             </div>
-            <div v-if="info.requests_consumed !== undefined || info.tokens_consumed !== undefined" class="pt-1.5 mt-1.5 border-t border-botex-800/80 space-y-1 text-[11px] text-slate-400">
+            <div v-if="info.requests_consumed !== undefined || info.tokens_consumed !== undefined" class="pt-1.5 mt-1.5 border-t border-botex-800/80 space-y-1 text-xs text-slate-400">
               <div v-if="info.requests_consumed !== undefined" class="flex justify-between">
                 <span>{{ t('bucketUsedReq') }}:</span>
                 <span class="text-slate-200">{{ info.requests_consumed.toLocaleString() }}</span>
@@ -366,7 +366,7 @@
       <div class="border-t border-botex-800 p-4 space-y-4">
       <div class="flex justify-end">
         <!-- Role Filter Tabs -->
-        <div class="flex items-center bg-botex-950 p-0.5 rounded-lg border border-botex-800 space-x-1">
+        <div class="flex flex-wrap items-center gap-1 bg-botex-950 p-0.5 rounded-lg border border-botex-800">
           <button
             v-for="roleName in ['all', 'planner', 'coder', 'chat', 'reviewer'] as const"
             :key="roleName"
@@ -431,6 +431,7 @@
 </template>
 
 <script setup lang="ts">
+import { apiErrorMessage } from '../api/errors'
 import { ref, computed, onMounted, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useWalletStore } from '../stores/wallet'

@@ -15,7 +15,7 @@
           </div>
           <p class="text-xs text-slate-300 mt-0.5">
             ID: <span class="font-mono text-slate-200">{{ action.action_id }}</span>
-            <span v-if="action.task_id" class="ml-2">Task: <span class="font-mono text-slate-200">{{ action.task_id }}</span></span>
+            <span v-if="action.task_id" class="ml-2">{{ t('approval.task') }} <span class="font-mono text-slate-200">{{ action.task_id }}</span></span>
           </p>
         </div>
       </div>

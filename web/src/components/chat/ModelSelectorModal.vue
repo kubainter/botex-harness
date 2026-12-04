@@ -13,7 +13,7 @@
         class="fixed inset-0 z-[10010] bg-botex-950/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
         role="dialog"
         aria-modal="true"
-        aria-label="Model Selector"
+        :aria-label="t('models.title')"
         @click.self="close"
       >
         <div
@@ -34,8 +34,8 @@
               <div class="flex items-center space-x-1.5">
                 <button
                   type="button"
-                  title="Refresh catalog"
-                  aria-label="Refresh catalog"
+                  :title="t('models.refresh')"
+                  :aria-label="t('models.refresh')"
                   class="min-w-[44px] min-h-[44px] lg:min-w-[36px] lg:min-h-[36px] px-2.5 rounded-lg bg-botex-950 hover:bg-botex-800 border border-botex-700 text-slate-300 hover:text-white transition flex items-center justify-center"
                   @click="onRefresh"
                 >
@@ -43,7 +43,7 @@
                 </button>
                 <button
                   type="button"
-                  aria-label="Close model selector"
+                  :aria-label="t('models.close')"
                   class="min-w-[44px] min-h-[44px] lg:min-w-[36px] lg:min-h-[36px] px-2.5 rounded-lg bg-botex-950 hover:bg-botex-800 border border-botex-700 text-slate-300 hover:text-white transition flex items-center justify-center"
                   @click="close"
                 >
@@ -272,7 +272,7 @@
                 <!-- Context Window Pill -->
                 <span
                   class="px-2 py-0.5 rounded text-xs font-mono tabular-nums text-slate-300 bg-botex-900 border border-botex-800"
-                  title="Maximum context window"
+                  :title="t('models.max_context')"
                 >
                   {{ formatContextWindow(item.context_length) }}
                 </span>
@@ -306,51 +306,51 @@
               >
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-xs font-semibold text-slate-100 truncate">{{ item.name }}</span>
-                  <span class="text-[11px] font-mono text-slate-400 shrink-0">{{ formatProviderLabel(item.provider) }}</span>
+                  <span class="text-xs font-mono text-slate-400 shrink-0">{{ formatProviderLabel(item.provider) }}</span>
                 </div>
                 <div class="flex flex-wrap gap-1">
                   <span
                     v-for="mod in inferModality(item)"
                     :key="mod"
                     :title="t('models.info_inferred')"
-                    class="px-1.5 py-0.5 rounded text-[11px] font-mono bg-violet-500/15 text-violet-300 border border-violet-500/30 uppercase"
+                    class="px-1.5 py-0.5 rounded text-xs font-mono bg-violet-500/15 text-violet-300 border border-violet-500/30 uppercase"
                   >~{{ mod }}</span>
                   <span
                     v-if="item.supports_tools"
-                    class="px-1.5 py-0.5 rounded text-[11px] font-mono bg-sky-500/15 text-sky-300 border border-sky-500/30"
+                    class="px-1.5 py-0.5 rounded text-xs font-mono bg-sky-500/15 text-sky-300 border border-sky-500/30"
                   >TOOLS</span>
                   <span
                     v-if="isReasoningModel(item)"
-                    class="px-1.5 py-0.5 rounded text-[11px] font-mono bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                    class="px-1.5 py-0.5 rounded text-xs font-mono bg-amber-500/15 text-amber-300 border border-amber-500/30"
                   >REASONING</span>
                   <span
                     v-if="item.is_zdr_compliant"
-                    class="px-1.5 py-0.5 rounded text-[11px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                    class="px-1.5 py-0.5 rounded text-xs font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
                   >ZDR</span>
                   <span
                     v-if="item.is_free"
-                    class="px-1.5 py-0.5 rounded text-[11px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                    class="px-1.5 py-0.5 rounded text-xs font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
                   >FREE</span>
                 </div>
-                <div v-if="recommendedFor(item).length" class="text-[11px] text-slate-300">
+                <div v-if="recommendedFor(item).length" class="text-xs text-slate-300">
                   <span class="text-slate-400">{{ t('models.info_recommended') }}:</span>
                   {{ recommendedFor(item).join(', ') }}
                 </div>
-                <div class="grid grid-cols-3 gap-1.5 text-center text-[11px] font-mono tabular-nums">
+                <div class="grid grid-cols-3 gap-1.5 text-center text-xs font-mono tabular-nums">
                   <div class="bg-botex-900 rounded p-1.5 border border-botex-800">
-                    <div class="text-slate-400 uppercase">Ctx</div>
+                    <div class="text-slate-400 uppercase">{{ t('models.ctx') }}</div>
                     <div class="text-slate-200 font-semibold">{{ formatContextWindow(item.context_length) }}</div>
                   </div>
                   <div class="bg-botex-900 rounded p-1.5 border border-botex-800">
-                    <div class="text-slate-400 uppercase">In/1M</div>
+                    <div class="text-slate-400 uppercase">{{ t('models.input_cost') }}</div>
                     <div class="text-slate-200 font-semibold">{{ item.is_free ? '$0' : '$' + (item.pricing?.prompt_per_m ?? 0).toFixed(2) }}</div>
                   </div>
                   <div class="bg-botex-900 rounded p-1.5 border border-botex-800">
-                    <div class="text-slate-400 uppercase">Out/1M</div>
+                    <div class="text-slate-400 uppercase">{{ t('models.output_cost') }}</div>
                     <div class="text-slate-200 font-semibold">{{ item.is_free ? '$0' : '$' + (item.pricing?.completion_per_m ?? 0).toFixed(2) }}</div>
                   </div>
                 </div>
-                <div class="text-[11px] font-mono text-slate-400 break-all">{{ item.id }}</div>
+                <div class="text-xs font-mono text-slate-400 break-all">{{ item.id }}</div>
               </div>
             </div>
           </div>
@@ -358,7 +358,7 @@
           <!-- Footer Keyboard Hint -->
           <div class="px-4 py-2.5 bg-botex-900 border-t border-botex-800 flex items-center justify-between text-xs text-slate-300 font-mono">
             <span class="hidden sm:inline">{{ t('models.select_hint') }}</span>
-            <span class="sm:hidden">Tap a model to select</span>
+            <span class="sm:hidden">{{ t('models.tap_to_select') }}</span>
             <span>{{ availableModels.length }} catalog models</span>
           </div>
         </div>
@@ -540,7 +540,7 @@ const providerTabs = computed(() => {
   const base = categoryFilteredModels.value
   const providers = Array.from(new Set(base.map((m) => m.provider))).filter(Boolean)
   const tabs = [
-    { id: 'all', label: 'Wszyscy Dostawcy', count: base.length }
+    { id: 'all', label: t('models.all_providers'), count: base.length }
   ]
   for (const p of providers) {
     tabs.push({
@@ -555,25 +555,25 @@ const providerTabs = computed(() => {
 const categoryTabs = computed(() => {
   const base = providerFilteredModels.value
   return [
-    { id: 'all' as ModelCategory, label: 'Wszystkie (All)', count: base.length },
+    { id: 'all' as ModelCategory, label: t('models.filter.all'), count: base.length },
     {
       id: 'free' as ModelCategory,
-      label: '100% Free Tier',
+      label: t('models.filter.free'),
       count: base.filter((m) => matchesCategory(m, 'free')).length
     },
     {
       id: 'cheap' as ModelCategory,
-      label: 'Ultra-Cheap / Fast',
+      label: t('models.filter.cheap'),
       count: base.filter((m) => matchesCategory(m, 'cheap')).length
     },
     {
       id: 'reasoning' as ModelCategory,
-      label: 'Reasoning / Planners',
+      label: t('models.filter.reasoning'),
       count: base.filter((m) => matchesCategory(m, 'reasoning')).length
     },
     {
       id: 'coding' as ModelCategory,
-      label: 'Coding / Agents',
+      label: t('models.filter.coding'),
       count: base.filter((m) => matchesCategory(m, 'coding')).length
     }
   ]

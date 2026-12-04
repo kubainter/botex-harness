@@ -21,13 +21,13 @@
           </span>
         </div>
 
-        <p v-if="usageLine" class="text-xs sm:text-sm text-slate-300 font-mono tabular-nums">
-          {{ usageLine }}
-        </p>
+        <div v-if="usageParts.length" class="flex flex-wrap gap-x-3 gap-y-1 text-xs sm:text-sm text-slate-300 font-mono tabular-nums">
+          <span v-for="part in usageParts" :key="part" class="whitespace-nowrap">{{ part }}</span>
+        </div>
       </div>
 
       <div class="grid grid-cols-2 gap-3 sm:min-w-[300px]">
-        <div class="rounded-xl border border-botex-800 bg-botex-950/70 p-3">
+        <div class="min-w-0">
           <div class="flex items-center gap-1.5 text-xs text-slate-400">
             <ClockIcon class="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
             <span>{{ t('wallet.hero.reset') }}</span>
@@ -36,7 +36,7 @@
             {{ countdownDisplay || t('wallet.hero.noReset') }}
           </div>
         </div>
-        <div class="rounded-xl border border-botex-800 bg-botex-950/70 p-3">
+        <div class="min-w-0">
           <div class="flex items-center gap-1.5 text-xs text-slate-400">
             <TrendingUpIcon class="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
             <span>{{ t('wallet.hero.spend') }}</span>
@@ -53,7 +53,7 @@
       role="alert"
       class="rounded-xl border border-amber-700/60 bg-amber-950/50 px-3 py-2 text-xs text-amber-200"
     >
-      <span class="font-semibold">{{ t('wallet.providerNotice') }}:</span> {{ wallet.error }}
+      <span class="font-semibold">{{ t('wallet.providerNotice') }}:</span> {{ apiErrorMessage(wallet.error, t) }}
     </div>
     <div
       v-else-if="!wallet.supported"
@@ -69,6 +69,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Clock as ClockIcon, TrendingUp as TrendingUpIcon } from 'lucide-vue-next'
 import Badge from '../common/Badge.vue'
+import { apiErrorMessage } from '../../api/errors'
 import { useI18n } from '../../i18n'
 import type { QuotaWindow, WalletInfo } from '../../api/types'
 
@@ -112,11 +113,14 @@ const quotaRemainingPct = computed(() => {
   return Math.max(0, 100 - usagePct(dominantWindow.value))
 })
 
-const usageLine = computed(() => {
+const usageParts = computed(() => {
   if (!isUsd.value) {
     const win = dominantWindow.value
-    if (!win) return null
-    return `${t('wallet.hero.quotaUsage')}: ${usagePct(win).toFixed(1)}% · ${formatNumber(win.current_usage)} / ${formatNumber(win.limit)}`
+    if (!win) return []
+    return [
+      `${t('wallet.hero.quotaUsage')}: ${usagePct(win).toFixed(1)}%`,
+      `${formatNumber(win.current_usage)} / ${formatNumber(win.limit)}`
+    ]
   }
   const parts: string[] = []
   if (props.wallet.balance_usd !== null && props.wallet.balance_usd !== undefined) {
@@ -125,7 +129,7 @@ const usageLine = computed(() => {
   if (props.wallet.limit_usd !== null && props.wallet.limit_usd !== undefined) {
     parts.push(`${t('limitCap')}: ${formatUsd(props.wallet.limit_usd)}`)
   }
-  return parts.join(' · ') || null
+  return parts
 })
 
 const spendDisplay = computed(() => {

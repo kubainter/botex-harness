@@ -18,7 +18,7 @@
         class="p-3 rounded-lg bg-rose-950/60 border border-rose-500/40 text-rose-200 flex items-center space-x-2"
       >
         <AlertCircleIcon class="w-4 h-4 text-rose-400 shrink-0" aria-hidden="true" />
-        <span class="break-words">{{ errorMsg }}</span>
+        <span class="break-words">{{ apiErrorMessage(errorMsg, t) }}</span>
       </div>
 
       <!-- Dropzone / Image Picker -->
@@ -186,6 +186,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../../api/client'
 import type { VisionInspectResponse } from '../../api/types'
+import { apiErrorMessage } from '../../api/errors'
 import { useI18n } from '../../i18n'
 import Modal from '../common/Modal.vue'
 import Button from '../common/Button.vue'
@@ -200,7 +201,7 @@ const emit = defineEmits<{
   (e: 'insert-diagnosis', text: string): void
 }>()
 
-const { locale } = useI18n()
+const { locale, t } = useI18n()
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const isDragging = ref(false)

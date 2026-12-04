@@ -70,28 +70,28 @@
 
       <!-- Second Row Mobile / Right Group Desktop: Model Trigger & Actions -->
       <div
-        class="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto overflow-x-auto no-scrollbar py-0.5"
+        class="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto overflow-x-auto py-1 [scrollbar-width:thin]"
         @wheel="onWheelScrollX"
       >
         <button
           type="button"
           data-testid="model-selector-trigger"
           class="min-h-[44px] lg:min-h-[36px] px-2.5 py-1.5 bg-botex-950 hover:bg-botex-800 border border-botex-700 hover:border-slate-500 rounded-lg text-xs text-slate-100 transition flex items-center justify-between gap-1.5 flex-1 sm:max-w-xs min-w-[10rem] truncate"
-          title="Select execution model (Ctrl+K)"
+          :title="t('chat.select_model_title')"
           @click="showModelModal = true"
         >
           <div class="flex items-center gap-1.5 truncate min-w-0">
             <span class="font-medium text-slate-100 truncate text-xs sm:text-xs">{{ currentModelDisplayName }}</span>
             <span
               v-if="isCurrentModelFree"
-              class="px-1.5 py-px rounded text-xs font-mono font-semibold bg-emerald-950 text-emerald-300 border border-emerald-500/40 shrink-0"
+              class="px-2 py-px rounded text-xs font-mono font-semibold bg-emerald-950 text-emerald-300 border border-emerald-500/40 shrink-0"
             >
               FREE
             </span>
             <span
               v-else-if="selectedModel && selectedProviderLabel"
               :class="[
-                'hidden md:inline-block px-1.5 py-px rounded text-xs font-mono border shrink-0',
+                'hidden md:inline-block px-2 py-px rounded text-xs font-mono border shrink-0',
                 selectedProviderBadgeClass
               ]"
             >
@@ -175,6 +175,34 @@
       </div>
     </div>
 
+    <div
+      v-if="chatStore.errorMessage"
+      role="alert"
+      class="mx-3 mt-3 rounded-xl border border-rose-700/60 bg-rose-950/60 px-3 py-2.5 text-xs text-rose-100 flex flex-wrap items-center justify-between gap-2"
+    >
+      <div class="min-w-0">
+        <div class="font-semibold">{{ t('chat.error.title') }}</div>
+        <div class="text-rose-200/90 break-words">{{ chatErrorText }}</div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          class="min-h-[36px] px-2.5 rounded-lg bg-rose-700/70 hover:bg-rose-600 text-white font-medium transition"
+          @click="chatStore.retryLastMessage"
+        >
+          {{ t('chat.error.retry') }}
+        </button>
+        <button
+          type="button"
+          class="min-h-[36px] px-2.5 rounded-lg border border-rose-700/70 text-rose-100 hover:bg-rose-900/70 transition"
+          :aria-label="t('chat.error.dismiss')"
+          @click="chatStore.dismissError"
+        >
+          ×
+        </button>
+      </div>
+    </div>
+
     <!-- Messages List / Structured Empty State -->
     <div ref="scrollContainer" role="log" :aria-label="t('chat.history')" class="flex-1 overflow-y-auto overscroll-contain p-3 sm:p-5 space-y-3">
       <div
@@ -205,7 +233,7 @@
                behind auth; prompts must never name internal files/routes) -->
           <div v-if="accessToken" class="space-y-2">
             <span class="block text-xs font-medium text-slate-300">
-              Quick Workspace Actions
+              {{ t('chat.quick_actions') }}
             </span>
             <div class="grid grid-cols-1 xl:grid-cols-2 gap-2 text-left">
               <button
@@ -228,9 +256,9 @@
 
           <!-- Keyboard Shortcuts Bar (hidden on touch devices) -->
           <div v-if="!isCoarsePointer" class="pt-3 border-t border-botex-800 flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-300">
-            <span><kbd class="px-1.5 py-0.5 rounded bg-botex-950 border border-botex-700">Enter</kbd> send</span>
-            <span><kbd class="px-1.5 py-0.5 rounded bg-botex-950 border border-botex-700">Shift+Enter</kbd> newline</span>
-            <span><kbd class="px-1.5 py-0.5 rounded bg-botex-950 border border-botex-700">Ctrl+K</kbd> switch model</span>
+            <span><kbd class="px-1.5 py-0.5 rounded bg-botex-950 border border-botex-700">Enter</kbd> {{ t('chat.shortcut.send') }}</span>
+            <span><kbd class="px-1.5 py-0.5 rounded bg-botex-950 border border-botex-700">Shift+Enter</kbd> {{ t('chat.shortcut.newline') }}</span>
+            <span><kbd class="px-1.5 py-0.5 rounded bg-botex-950 border border-botex-700">Ctrl+K</kbd> {{ t('chat.shortcut.switch_model') }}</span>
           </div>
         </div>
       </div>
@@ -339,6 +367,7 @@ import { useChatStore } from '../../stores/chat'
 import { useAuthStore } from '../../stores/auth'
 import { useI18n } from '../../i18n'
 import type { CatalogModel, ChatSessionSummary } from '../../api/types'
+import { apiErrorMessage } from '../../api/errors'
 import MessageBubble from './MessageBubble.vue'
 import ModelSelectorModal from './ModelSelectorModal.vue'
 import ChatHistoryDrawer from './ChatHistoryDrawer.vue'
@@ -378,7 +407,8 @@ const {
   catalogStale,
   activeModelMeta,
   sessions,
-  isLoadingSessions
+  isLoadingSessions,
+  errorMessage
 } = storeToRefs(chatStore)
 
 const inputText = ref('')
@@ -391,6 +421,7 @@ const saveModalRef = ref<InstanceType<typeof SaveToMemoryModal> | null>(null)
 const memoryInitialTitle = ref('')
 const memoryInitialContent = ref('')
 const scrollContainer = ref<HTMLElement | null>(null)
+const chatErrorText = computed(() => apiErrorMessage(errorMessage.value || '', t))
 
 const currentModelDisplayName = computed(() => {
   if (activeModelMeta.value?.name) return activeModelMeta.value.name

@@ -5,6 +5,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { marked } from 'marked'
+import { useI18n } from '../../i18n'
+
+const { t } = useI18n()
 
 const props = withDefaults(
   defineProps<{
@@ -35,6 +38,27 @@ function linkifyWikilinks(html: string): string {
   })
 }
 
+function normalizeHeadingLevels(html: string): string {
+  const sourceLevels: number[] = []
+  const targetLevels: number[] = []
+  return html.replace(/<h([1-6])(\s[^>]*)?>([\s\S]*?)<\/h\1>/gi, (_match, levelText: string, attrs = '', inner: string) => {
+    const level = Number(levelText)
+    while (sourceLevels.length && level <= sourceLevels[sourceLevels.length - 1]) {
+      sourceLevels.pop()
+      targetLevels.pop()
+    }
+    if (!sourceLevels.length) {
+      sourceLevels.push(level)
+      targetLevels.push(3)
+    } else {
+      sourceLevels.push(level)
+      targetLevels.push(Math.min(targetLevels[targetLevels.length - 1] + 1, 6))
+    }
+    const target = targetLevels[targetLevels.length - 1]
+    return `<h${target}${attrs}>${inner}</h${target}>`
+  })
+}
+
 const renderedHtml = computed(() => {
   if (!props.content) return ''
   try {
@@ -51,7 +75,7 @@ const renderedHtml = computed(() => {
                 data-copy-code="true"
                 class="min-h-[44px] lg:min-h-[36px] px-2 py-0.5 rounded text-xs bg-botex-800 hover:bg-botex-700 text-slate-300 hover:text-white transition flex items-center space-x-1"
               >
-                Copy
+                ${t('chat.copy')}
               </button>
             </div>
             <pre class="p-3 overflow-x-auto text-slate-200 font-mono text-xs leading-5"><code${attrs}>${code}</code></pre>
@@ -59,6 +83,7 @@ const renderedHtml = computed(() => {
         `
       }
     )
+    raw = normalizeHeadingLevels(raw)
     // Linkify [[wikilinks]] only outside <pre>/<code> regions
     raw = raw
       .split(CODE_REGION_RE)
@@ -87,7 +112,7 @@ function handleCopyClick(event: MouseEvent) {
     if (codeEl) {
       navigator.clipboard.writeText(codeEl.innerText).then(() => {
         const originalText = target.innerText
-        target.innerText = 'Copied!'
+        target.innerText = t('chat.copied')
         target.classList.add('text-emerald-400')
         setTimeout(() => {
           target.innerText = originalText

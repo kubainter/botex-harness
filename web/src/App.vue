@@ -18,7 +18,7 @@
           <button
             type="button"
             class="w-11 h-11 lg:w-9 lg:h-9 rounded-lg bg-botex-950 border border-botex-700 hover:border-sky-500/50 flex items-center justify-center shrink-0 transition"
-            title="Toggle sidebar width"
+            :title="t('nav.toggle_sidebar')"
             :aria-label="sidebarCollapsed ? (lang === 'pl' ? 'Rozwiń panel nawigacji' : 'Expand sidebar') : (lang === 'pl' ? 'Zwiń panel nawigacji' : 'Collapse sidebar')"
             :aria-expanded="!sidebarCollapsed"
             aria-controls="app-sidebar"
@@ -30,7 +30,7 @@
             v-if="!sidebarCollapsed"
             type="button"
             class="text-left truncate select-none rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
-            title="Go to Chat"
+            :title="t('nav.go_chat')"
             @click="currentView = 'chat'"
           >
             <h1 class="text-base font-bold text-slate-100 tracking-tight truncate hover:text-sky-300 transition">BoteX Control</h1>
@@ -54,8 +54,8 @@
           <button
             type="button"
             class="min-h-[44px] min-w-[44px] lg:min-h-[36px] lg:min-w-[36px] px-2 py-1 rounded bg-botex-950 border border-botex-700 text-xs font-mono font-semibold text-slate-200 hover:border-sky-500/50 transition uppercase"
-            title="Switch interface language (EN / PL)"
-            aria-label="Switch interface language (EN / PL)"
+            :title="t('language.switch')"
+            :aria-label="t('language.switch')"
             @click="toggleLang"
           >
             {{ lang }}
@@ -72,7 +72,7 @@
       </div>
 
       <!-- Navigation Links -->
-      <nav class="flex-1 px-2.5 py-3 space-y-1 overflow-y-auto" aria-label="Primary">
+      <nav class="flex-1 px-2.5 py-3 space-y-1 overflow-y-auto" :aria-label="t('nav.primary')">
         <button
           v-for="item in navItems"
           :key="item.id"
@@ -148,7 +148,7 @@
             @click="checkForAppUpdate"
           >
             <span class="font-bold">{{ appVersion }}</span>
-            <span v-if="updateStatusMessage" role="status" class="text-[10px] text-amber-300 font-sans">({{ updateStatusMessage }})</span>
+            <span v-if="updateStatusMessage" role="status" class="text-xs text-amber-300 font-sans">({{ updateStatusMessage }})</span>
           </button>
           <span v-if="authStore.accessToken" class="text-sky-300">{{ t('app.auth.bearer') }}</span>
           <span v-else class="text-slate-300">{{ t('app.auth.local') }}</span>
@@ -163,7 +163,7 @@
         <button
           type="button"
           class="flex items-center space-x-2 select-none min-w-0 shrink rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
-          title="Go to Chat"
+          :title="t('nav.go_chat')"
           @click="currentView = 'chat'"
         >
           <div class="w-7 h-7 shrink-0 rounded-lg bg-botex-950 border border-botex-700 hover:border-sky-500/50 flex items-center justify-center text-sky-400 font-bold font-mono text-xs transition">
@@ -196,8 +196,8 @@
           <button
             type="button"
             class="min-h-[44px] min-w-[44px] px-2 py-1 rounded bg-botex-950 border border-botex-700 text-xs font-mono font-semibold text-slate-200 uppercase transition hover:border-slate-500 flex items-center justify-center"
-            title="Switch Language"
-            aria-label="Switch interface language (EN / PL)"
+            :title="t('language.switch_short')"
+            :aria-label="t('language.switch')"
             @click="toggleLang"
           >
             {{ lang }}
@@ -206,7 +206,7 @@
             v-if="approvalsCount > 0"
             type="button"
             class="min-h-[44px] px-2 py-0.5 rounded text-xs font-mono font-bold bg-amber-950 text-amber-300 border border-amber-500/40 flex items-center space-x-1"
-            title="Pending Approvals"
+            :title="t('nav.pending_approvals')"
             :aria-label="`${t('nav.approvals')} (${approvalsCount})`"
             @click="currentView = 'approvals'"
           >
@@ -317,16 +317,16 @@
         </Transition>
       </div>
 
-      <!-- Mobile Bottom Navigation Bar (Safe Bounds; horizontally scrollable for 9 tabs) -->
-      <nav class="md:hidden bg-botex-900 border-t border-botex-800 flex items-center overflow-x-auto gap-0.5 px-1 py-1 pb-safe w-full max-w-full shrink-0 z-30 select-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Primary">
+      <!-- Mobile Bottom Navigation Bar: five primary destinations plus an explicit More sheet -->
+      <nav class="md:hidden bg-botex-900 border-t border-botex-800 flex items-center gap-0.5 px-1 py-1 pb-safe w-full max-w-full shrink-0 z-30 select-none" :aria-label="t('nav.primary')">
         <button
-          v-for="item in navItems"
+          v-for="item in primaryNavItems"
           :key="item.id"
           type="button"
           :aria-label="navAriaLabel(item)"
           :aria-current="currentView === item.id ? 'page' : undefined"
           :class="[
-            'min-h-[48px] shrink-0 min-w-[3.75rem] overflow-hidden flex flex-col items-center justify-center py-1 px-0.5 rounded-lg text-xs font-medium transition relative',
+            'min-h-[48px] flex-1 min-w-0 overflow-hidden flex flex-col items-center justify-center py-1 px-0.5 rounded-lg text-xs font-medium transition relative',
             currentView === item.id ? 'text-sky-300 bg-botex-800/80 shadow-sm' : 'text-slate-300 hover:text-white'
           ]"
           @click="currentView = item.id"
@@ -335,7 +335,7 @@
             <component :is="item.icon" class="w-4 h-4 shrink-0" aria-hidden="true" />
             <span
               v-if="item.id === 'approvals' && approvalsCount > 0"
-              class="absolute -top-1 -right-1.5 w-3.5 h-3.5 bg-amber-500 text-botex-950 text-[8px] font-mono font-bold rounded-full flex items-center justify-center"
+              class="absolute -top-1 -right-1.5 min-w-4 h-4 px-0.5 bg-amber-500 text-botex-950 text-xs font-mono font-bold rounded-full flex items-center justify-center"
               aria-hidden="true"
             >
               {{ approvalsCount }}
@@ -343,7 +343,50 @@
           </div>
           <span class="mt-0.5 truncate w-full text-center text-xs tracking-tight leading-none">{{ t(item.shortKey) }}</span>
         </button>
+        <button
+          type="button"
+          :aria-label="t('nav.more')"
+          :aria-expanded="showMobileMore"
+          :class="[
+            'min-h-[48px] flex-1 min-w-0 overflow-hidden flex flex-col items-center justify-center py-1 px-0.5 rounded-lg text-xs font-medium transition',
+            showMobileMore || secondaryNavItems.some((item) => item.id === currentView) ? 'text-sky-300 bg-botex-800/80 shadow-sm' : 'text-slate-300 hover:text-white'
+          ]"
+          @click="showMobileMore = true"
+        >
+          <MenuIcon class="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span class="mt-0.5 truncate w-full text-center text-xs tracking-tight leading-none">{{ t('nav.more') }}</span>
+        </button>
       </nav>
+
+      <div
+        v-if="showMobileMore"
+        class="md:hidden fixed inset-0 z-50 bg-black/60"
+        role="presentation"
+        @click="showMobileMore = false"
+      >
+        <div
+          class="absolute inset-x-0 bottom-0 rounded-t-2xl border-t border-botex-700 bg-botex-900 p-3 pb-safe shadow-2xl"
+          role="dialog"
+          :aria-label="t('nav.more')"
+          @click.stop
+        >
+          <div class="mx-auto mb-2 h-1 w-10 rounded-full bg-botex-700" aria-hidden="true"></div>
+          <div class="grid grid-cols-2 gap-2">
+            <button
+              v-for="item in secondaryNavItems"
+              :key="item.id"
+              type="button"
+              :aria-label="navAriaLabel(item)"
+              :aria-current="currentView === item.id ? 'page' : undefined"
+              class="min-h-[48px] rounded-lg border border-botex-800 bg-botex-950 px-3 py-2 text-left text-xs font-medium text-slate-200 transition hover:border-sky-500/40 hover:bg-botex-800 flex items-center gap-2"
+              @click="currentView = item.id; showMobileMore = false"
+            >
+              <component :is="item.icon" class="w-4 h-4 shrink-0 text-sky-400" aria-hidden="true" />
+              <span class="truncate">{{ t(item.labelKey) }}</span>
+            </button>
+          </div>
+        </div>
+      </div>
     </main>
 
     <!-- Global Operator Approval Modal -->
@@ -396,7 +439,8 @@ import {
   Settings as SettingsIcon,
   AlertTriangle as AlertTriangleIcon,
   Sun as SunIcon,
-  Moon as MoonIcon
+  Moon as MoonIcon,
+  Menu as MenuIcon
 } from 'lucide-vue-next'
 
 const authStore = useAuthStore()
@@ -416,6 +460,7 @@ const { isBudgetLow } = storeToRefs(walletStore)
 
 const currentView = ref<string>('chat')
 const sidebarCollapsed = ref<boolean>(false)
+const showMobileMore = ref<boolean>(false)
 let stopSwarmRealtime: (() => void) | null = null
 
 const navItems = [
@@ -430,6 +475,10 @@ const navItems = [
   { id: 'wallet', labelKey: 'nav.wallet', shortKey: 'nav.wallet.short', icon: WalletIcon },
   { id: 'settings', labelKey: 'nav.settings', shortKey: 'nav.settings.short', icon: SettingsIcon }
 ]
+
+const primaryNavIds = new Set(['chat', 'tasks', 'approvals', 'memory', 'wallet'])
+const primaryNavItems = navItems.filter((item) => primaryNavIds.has(item.id))
+const secondaryNavItems = navItems.filter((item) => !primaryNavIds.has(item.id))
 
 const viewIds = new Set(navItems.map((item) => item.id))
 

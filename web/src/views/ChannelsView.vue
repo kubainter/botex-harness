@@ -11,7 +11,7 @@
       </div>
       <div class="flex items-center gap-2 shrink-0">
         <span
-          class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-mono uppercase tracking-wide"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-mono uppercase tracking-wide"
           :class="realtimePillClass"
           role="status"
         >
@@ -39,7 +39,7 @@
       role="alert"
       class="shrink-0 mx-4 sm:mx-6 mt-3 p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-3"
     >
-      <span class="font-mono truncate">{{ swarm.channelError }}</span>
+      <span class="font-mono truncate">{{ apiErrorMessage(swarm.channelError, t) }}</span>
       <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="reload()">
         {{ t('channels.retry') }}
       </button>
@@ -55,10 +55,10 @@
         ]"
       >
         <div class="shrink-0 px-3 py-2.5 border-b border-botex-800 flex items-center justify-between gap-2">
-          <span class="text-[11px] font-semibold uppercase tracking-wider font-mono text-slate-300">
+          <span class="text-xs font-semibold uppercase tracking-wider font-mono text-slate-300">
             {{ t('channels.list.title') }}
           </span>
-          <span class="text-[11px] text-slate-400 font-mono">{{ swarm.channels.length }}</span>
+          <span class="text-xs text-slate-400 font-mono">{{ swarm.channels.length }}</span>
         </div>
 
         <ul v-if="swarm.channels.length" class="flex-1 min-h-0 overflow-y-auto divide-y divide-botex-800">
@@ -82,17 +82,17 @@
                     :class="swarm.selectedChannelId === ch.channel_id ? 'text-sky-100' : 'text-slate-100'"
                   >{{ ch.name }}</span>
                 </span>
-                <span class="text-[10px] font-mono text-slate-400 shrink-0">{{ formatRelative(ch.updated_at) }}</span>
+                <span class="text-xs font-mono text-slate-400 shrink-0">{{ formatRelative(ch.updated_at) }}</span>
               </span>
-              <span v-if="ch.topic" class="block text-[11px] text-slate-400 truncate mt-0.5 pl-5">{{ ch.topic }}</span>
+              <span v-if="ch.topic" class="block text-xs text-slate-400 truncate mt-0.5 pl-5">{{ ch.topic }}</span>
               <span class="mt-1.5 pl-5 flex items-center gap-1.5 flex-wrap">
                 <Badge :variant="ch.acl_mode === 'open' ? 'success' : 'info'">{{ aclLabel(ch.acl_mode) }}</Badge>
                 <span
                   v-for="p in ch.participants.slice(0, 3)"
                   :key="p"
-                  class="text-[10px] font-mono text-slate-300 bg-botex-950 border border-botex-800 rounded px-1.5 py-0.5 max-w-[110px] truncate"
+                  class="text-xs font-mono text-slate-300 bg-botex-950 border border-botex-800 rounded px-1.5 py-0.5 max-w-[110px] truncate"
                 >{{ p }}</span>
-                <span v-if="ch.participants.length > 3" class="text-[10px] font-mono text-slate-400">
+                <span v-if="ch.participants.length > 3" class="text-xs font-mono text-slate-400">
                   +{{ ch.participants.length - 3 }}
                 </span>
               </span>
@@ -150,23 +150,23 @@
               <Badge :variant="swarm.selectedChannel.acl_mode === 'open' ? 'success' : 'info'">
                 {{ aclLabel(swarm.selectedChannel.acl_mode) }}
               </Badge>
-              <span class="ml-auto text-[10px] font-mono text-slate-400 shrink-0">
+              <span class="ml-auto text-xs font-mono text-slate-400 shrink-0">
                 {{ formatRelative(swarm.selectedChannel.updated_at) }}
               </span>
             </div>
-            <p v-if="swarm.selectedChannel.topic" class="text-[11px] text-slate-400 truncate pl-0.5">
+            <p v-if="swarm.selectedChannel.topic" class="text-xs text-slate-400 truncate pl-0.5">
               {{ swarm.selectedChannel.topic }}
             </p>
             <div class="flex items-center gap-1.5 flex-wrap">
-              <span class="text-[10px] uppercase tracking-wider font-mono text-slate-400">
+              <span class="text-xs uppercase tracking-wider font-mono text-slate-400">
                 {{ t('channels.participants') }}:
               </span>
               <span
                 v-for="p in swarm.selectedChannel.participants"
                 :key="p"
-                class="text-[10px] font-mono text-slate-300 bg-botex-950 border border-botex-800 rounded px-1.5 py-0.5 max-w-[140px] truncate"
+                class="text-xs font-mono text-slate-300 bg-botex-950 border border-botex-800 rounded px-1.5 py-0.5 max-w-[140px] truncate"
               >{{ p }}</span>
-              <span v-if="!swarm.selectedChannel.participants.length" class="text-[10px] font-mono text-slate-500">
+              <span v-if="!swarm.selectedChannel.participants.length" class="text-xs font-mono text-slate-500">
                 {{ t('channels.participants.none') }}
               </span>
             </div>
@@ -182,7 +182,7 @@
             <div v-if="hasMoreOlder" class="flex justify-center py-1">
               <button
                 type="button"
-                class="min-h-[44px] lg:min-h-[32px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-[11px] font-medium text-slate-300 transition disabled:opacity-50"
+                class="min-h-[44px] lg:min-h-[32px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-300 transition disabled:opacity-50"
                 :disabled="swarm.loadingMessages"
                 @click="loadOlder()"
               >
@@ -214,18 +214,18 @@
                 >
                   <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 mb-1">
                     <span
-                      class="font-mono text-[11px] font-semibold"
+                      class="font-mono text-xs font-semibold"
                       :class="msg.sender_slug === effectiveSender ? 'text-sky-200' : 'text-slate-200'"
                     >{{ msg.sender_slug }}</span>
                     <span
                       v-if="msg.sender_origin"
-                      class="text-[9px] font-mono uppercase tracking-wide text-slate-400 bg-botex-950 border border-botex-800 rounded px-1 py-px"
+                      class="text-xs font-mono uppercase tracking-wide text-slate-400 bg-botex-950 border border-botex-800 rounded px-1 py-px"
                     >{{ msg.sender_origin }}</span>
                     <Badge v-if="msg.untrusted" variant="warning">
                       <ShieldAlertIcon class="w-3 h-3 mr-1 -mt-px inline" aria-hidden="true" />
                       {{ t('channels.untrusted') }}
                     </Badge>
-                    <span class="text-[10px] font-mono text-slate-400 ml-auto">{{ formatTimestamp(msg.created_at) }}</span>
+                    <span class="text-xs font-mono text-slate-400 ml-auto">{{ formatTimestamp(msg.created_at) }}</span>
                   </div>
                   <p class="text-xs sm:text-[13px] leading-relaxed text-slate-100 whitespace-pre-wrap break-words">
                     {{ stripUntrustedWrapper(msg.content) }}
@@ -240,9 +240,9 @@
             <div
               v-if="postError"
               role="alert"
-              class="p-2 rounded-lg bg-rose-950/50 border border-rose-700/60 text-[11px] text-rose-200 flex items-center justify-between gap-2"
+              class="p-2 rounded-lg bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-2"
             >
-              <span class="font-mono truncate">{{ postError }}</span>
+              <span class="font-mono truncate">{{ apiErrorMessage(postError, t) }}</span>
               <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-1.5" @click="postError = null">
                 {{ t('channels.dismiss') }}
               </button>
@@ -362,9 +362,9 @@
         <div
           v-if="formError"
           role="alert"
-          class="p-2.5 rounded-lg bg-rose-950/50 border border-rose-700/60 text-[11px] text-rose-200 font-mono break-words"
+          class="p-2.5 rounded-lg bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 font-mono break-words"
         >
-          {{ formError }}
+          {{ apiErrorMessage(formError, t) }}
         </div>
       </form>
       <template #footer>
@@ -381,6 +381,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useSwarmStore } from '../stores/swarm'
+import { apiErrorMessage } from '../api/errors'
 import { useI18n } from '../i18n'
 import Badge from '../components/common/Badge.vue'
 import Button from '../components/common/Button.vue'
