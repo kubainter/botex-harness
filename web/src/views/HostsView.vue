@@ -367,7 +367,7 @@
       </div>
 
       <div v-if="swarm.edgeTokens.length" class="hidden md:block rounded-xl border border-botex-800 bg-botex-900 overflow-x-auto">
-        <table class="w-full text-xs">
+        <table class="w-full text-xs font-mono">
           <thead>
             <tr class="text-left text-xs uppercase tracking-wider text-slate-300 border-b border-botex-800">
               <th class="px-4 py-2.5">{{ t('hosts.label') }}</th>
