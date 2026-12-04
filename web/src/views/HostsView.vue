@@ -98,17 +98,34 @@
 
           <!-- Capability pills -->
           <div v-if="deviceCapabilityPills(host).length" class="flex flex-wrap gap-1.5">
-            <span
-              v-for="pill in deviceCapabilityPills(host)"
-              :key="pill.label"
-              class="inline-flex items-center px-2 py-0.5 rounded-full text-xs tracking-wide border"
-              :class="pill.on
-                ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
-                : 'bg-botex-950 text-slate-300 border-botex-700'"
-              :title="pill.title"
-            >
-              {{ pill.label }}
-            </span>
+            <template v-for="pill in deviceCapabilityPills(host)" :key="pill.label">
+              <button
+                v-if="pill.skillNames"
+                type="button"
+                class="inline-flex items-center min-h-[32px] px-2 py-0.5 rounded-full text-xs tracking-wide border bg-botex-950 text-slate-300 border-botex-700 hover:border-cyan-700 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+                :aria-expanded="expandedSkillHosts.has(host.device_id)"
+                @click="toggleSkillList(host.device_id)"
+              >
+                {{ pill.label }}
+              </button>
+              <span
+                v-else
+                class="inline-flex items-center px-2 py-0.5 rounded-full text-xs tracking-wide border"
+                :class="pill.on
+                  ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
+                  : 'bg-botex-950 text-slate-300 border-botex-700'"
+                :title="pill.title"
+              >
+                {{ pill.label }}
+              </span>
+            </template>
+          </div>
+          <!-- Skill names reachable without hover: touch/keyboard toggle above -->
+          <div
+            v-if="expandedSkillHosts.has(host.device_id) && hostSkillNames(host)"
+            class="mt-1.5 text-xs text-slate-300 border-l-2 border-cyan-800 pl-2"
+          >
+            {{ hostSkillNames(host) }}
           </div>
         </div>
 
@@ -256,7 +273,7 @@
             >
               <div class="flex items-center justify-between gap-2">
                 <span class="flex items-center gap-2 min-w-0">
-                  <span class="h-2 w-2 shrink-0 rounded-full" :class="harnessDotClass(harness.status)" :title="harness.status" />
+                  <span class="h-2 w-2 shrink-0 rounded-full" :class="harnessDotClass(harness.status)" :title="harnessStatusLabel(harness.status)" />
                   <span class="font-mono text-xs font-semibold text-slate-100 truncate">{{ harness.harness_id }}</span>
                 </span>
                 <span class="flex items-center gap-2 shrink-0">
@@ -391,6 +408,7 @@
               <td class="px-4 py-2.5 text-slate-400 whitespace-nowrap">{{ formatEpoch(tok.issued_at) }}</td>
               <td class="px-4 py-2.5 whitespace-nowrap" :class="tok.revoked ? 'text-slate-600' : leaseCountdownClass(tok.expires_at)">
                 {{ tok.revoked ? '—' : formatCountdown(tok.expires_at) }}
+                <span v-if="!tok.revoked" class="block text-[10px] font-normal text-slate-500 whitespace-nowrap">{{ formatEpoch(tok.expires_at) }}</span>
               </td>
               <td class="px-4 py-2.5">
                 <Badge :variant="tokenStatusVariant(tok)">{{ tokenStatusLabel(tok) }}</Badge>
@@ -775,7 +793,7 @@ function workspaceStateLabel(state: string): string {
   }
 }
 
-type Pill = { label: string; on?: boolean; title?: string }
+type Pill = { label: string; on?: boolean; title?: string; skillNames?: string }
 
 function capabilityPills(caps: Record<string, unknown>): Pill[] {
   const out: Pill[] = []
@@ -809,7 +827,8 @@ function deviceCapabilityPills(host: GroupedHost): Pill[] {
     const names = Array.from(skillSet.keys()).join(', ')
     pills.push({
       label: `${t('hosts.pill.delegation')}: ${skillSet.size} ${tn('hosts.pl.skill', skillSet.size)}`,
-      title: names || undefined
+      title: names || undefined,
+      skillNames: names || undefined
     })
   }
   const repCaps = host.sessions[0]?.capabilities
@@ -1047,6 +1066,23 @@ function leaseCountdownClass(expiresAt: number): string {
   if (diffS <= 0) return 'text-rose-300'
   if (diffS < 300) return 'text-amber-300'
   return 'text-emerald-300'
+}
+
+// Delegation skill names are otherwise hover-only; toggle state per host.
+const expandedSkillHosts = ref<Set<string>>(new Set())
+function toggleSkillList(deviceId: string) {
+  const next = new Set(expandedSkillHosts.value)
+  if (next.has(deviceId)) next.delete(deviceId)
+  else next.add(deviceId)
+  expandedSkillHosts.value = next
+}
+function hostSkillNames(host: GroupedHost): string {
+  const names = new Set<string>()
+  for (const s of host.sessions) {
+    const d = s.capabilities?.delegation
+    if (d?.enabled) for (const sk of d.skills || []) names.add(sk.name)
+  }
+  return Array.from(names).join(', ')
 }
 
 // --- Access tokens ----------------------------------------------------------

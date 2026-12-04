@@ -39,6 +39,31 @@
       </div>
     </div>
 
+    <!-- Metric literacy: one anchored disclosure instead of scattered popovers -->
+    <details class="rounded-xl border border-botex-800 bg-botex-900/50 text-xs">
+      <summary class="px-4 py-2.5 cursor-pointer select-none font-medium text-slate-300 hover:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-500/60 rounded-xl">
+        {{ t('truth.howto.title') }}
+      </summary>
+      <dl class="px-4 pb-3 pt-1 space-y-2 text-slate-300">
+        <div>
+          <dt class="font-semibold text-slate-200">{{ t('truth.howto.confidenceTerm') }}</dt>
+          <dd class="text-slate-400">{{ t('truth.howto.confidenceDesc') }}</dd>
+        </div>
+        <div>
+          <dt class="font-semibold text-slate-200">{{ t('truth.howto.clusterTerm') }}</dt>
+          <dd class="text-slate-400">{{ t('truth.howto.clusterDesc') }}</dd>
+        </div>
+        <div>
+          <dt class="font-semibold text-slate-200">{{ t('truth.howto.gateTerm') }}</dt>
+          <dd class="text-slate-400">{{ t('truth.howto.gateDesc') }}</dd>
+        </div>
+        <div>
+          <dt class="font-semibold text-slate-200">{{ t('truth.howto.rateTerm') }}</dt>
+          <dd class="text-slate-400">{{ t('truth.howto.rateDesc') }}</dd>
+        </div>
+      </dl>
+    </details>
+
     <!-- Autonomy gate status -->
     <div
       v-if="gate"
