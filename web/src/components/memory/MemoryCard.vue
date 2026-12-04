@@ -3,7 +3,7 @@
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div class="min-w-0 w-full sm:w-auto sm:flex-1">
         <div class="flex flex-wrap items-center gap-2">
-          <h4 class="text-sm font-semibold text-slate-100">{{ entry.title }}</h4>
+          <h3 class="text-sm font-semibold text-slate-100">{{ entry.title }}</h3>
           <Badge :variant="kindBadgeVariant">{{ entry.kind }}</Badge>
           <span
             v-if="entry.compiled_truth"
@@ -49,7 +49,7 @@
           type="button"
           class="min-h-[44px] lg:min-h-[36px] px-2 py-1 text-xs text-cyan-400 hover:text-cyan-300 hover:bg-botex-800 rounded font-medium transition border border-cyan-800/60"
           @click="emit('select')"
-          title="Pełny podgląd notatki i odnośników"
+          :title="t('memory.card.preview_tooltip')"
         >
           {{ locale === 'pl' ? 'Podgląd' : 'Details' }}
         </button>
@@ -106,7 +106,7 @@
 
     <!-- Outbound Wikilinks -->
     <div v-if="entry.links && entry.links.length > 0" class="flex flex-wrap items-center gap-1.5 text-xs font-mono text-cyan-400">
-      <span class="text-slate-400 text-xs">Links:</span>
+      <span class="text-slate-400 text-xs">{{ t('memory.card.links') }}</span>
       <button
         v-for="l in entry.links"
         :key="l"
@@ -148,7 +148,7 @@ const emit = defineEmits<{
   (e: 'select-project', project: string): void
 }>()
 
-const { locale } = useI18n()
+const { locale, t } = useI18n()
 
 const expanded = ref(false)
 const confirmDelete = ref(false)

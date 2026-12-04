@@ -80,7 +80,7 @@
             @click="$emit('update:project', item.project || '_unassigned')"
           >
             <span>{{ item.project || (locale === 'pl' ? 'Nieprzypisane' : 'Unassigned') }}</span>
-            <span class="text-[10px] px-1 rounded bg-botex-900 text-slate-400">{{ item.count }}</span>
+            <span class="text-xs px-1 rounded bg-botex-900 text-slate-400">{{ item.count }}</span>
           </button>
         </div>
       </div>

@@ -70,11 +70,11 @@
       <div class="flex items-center gap-4 shrink-0">
         <div class="text-center">
           <p class="text-lg font-bold text-slate-100 tabular-nums">{{ gate.decided }}<span class="text-slate-400 text-sm font-normal">/{{ gate.min_reviews }}</span></p>
-          <p class="text-[10px] uppercase tracking-wide text-slate-400">{{ t('truth.gate.reviews') }}</p>
+          <p class="text-xs uppercase tracking-wide text-slate-400">{{ t('truth.gate.reviews') }}</p>
         </div>
         <div class="text-center">
           <p class="text-lg font-bold tabular-nums" :class="acceptRateColor">{{ acceptRateLabel }}</p>
-          <p class="text-[10px] uppercase tracking-wide text-slate-400">{{ t('truth.gate.acceptRate') }}</p>
+          <p class="text-xs uppercase tracking-wide text-slate-400">{{ t('truth.gate.acceptRate') }}</p>
         </div>
       </div>
     </div>
@@ -103,7 +103,7 @@
       role="alert"
       class="p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-3"
     >
-      <span class="font-mono truncate">{{ store.errorMessage }}</span>
+      <span class="font-mono truncate">{{ apiErrorMessage(store.errorMessage, t) }}</span>
       <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="store.refresh()">{{ t('refresh') }}</button>
     </div>
 
@@ -140,6 +140,7 @@
 </template>
 
 <script setup lang="ts">
+import { apiErrorMessage } from '../api/errors'
 import { computed, onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useTruthReviewStore } from '../stores/truthReview'

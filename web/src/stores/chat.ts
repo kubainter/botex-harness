@@ -3,6 +3,7 @@ import { ref, computed } from 'vue'
 import { api } from '../api/client'
 import { wsManager } from '../api/ws'
 import type { ChatMessage, ChatChunk, CatalogModel, ChatSessionSummary } from '../api/types'
+import { useI18n } from '../i18n'
 
 function generateId(): string {
   const c = globalThis.crypto
@@ -42,6 +43,7 @@ function shouldPreserveVertexProvider(slug: string, provider?: string): boolean 
 }
 
 export const useChatStore = defineStore('chat', () => {
+  const { t } = useI18n()
   const sessionId = ref<string>(localStorage.getItem('botex_chat_session') || generateId())
   const messages = ref<ChatMessage[]>([])
   const isStreaming = ref<boolean>(false)
@@ -64,6 +66,7 @@ export const useChatStore = defineStore('chat', () => {
   const workspaceDir = ref<string>('.')
   const pendingTaskDraft = ref<string>('')
   const errorMessage = ref<string | null>(null)
+  const lastSentMessage = ref<string>('')
 
   // Chat Session History
   const sessions = ref<ChatSessionSummary[]>([])
@@ -203,7 +206,7 @@ export const useChatStore = defineStore('chat', () => {
 
   function appendChunkToLastAssistant(chunkText: string) {
     const last = messages.value[messages.value.length - 1]
-    if (last && last.role === 'assistant') {
+    if (last && last.role === 'assistant' && last.kind !== 'tool') {
       last.content += chunkText
     } else {
       messages.value.push({
@@ -217,20 +220,60 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  function appendToolCall(name: string) {
+    messages.value.push({
+      id: generateId(),
+      role: 'assistant',
+      kind: 'tool',
+      tool_name: name,
+      tool_status: 'running',
+      content: '',
+      timestamp: Date.now(),
+      streaming: true,
+      model: selectedModel.value
+    })
+  }
+
+  function completeToolCall(name: string, result: string, hasError: boolean = false) {
+    const row = [...messages.value].reverse().find(
+      (m) => m.kind === 'tool' && m.tool_name === name && m.tool_status === 'running'
+    )
+    const output = result.length > 200 ? result.slice(0, 200) + '…' : result
+    if (row) {
+      row.tool_status = hasError ? 'error' : 'completed'
+      row.tool_output = output
+      row.streaming = false
+      return
+    }
+    messages.value.push({
+      id: generateId(),
+      role: 'assistant',
+      kind: 'tool',
+      tool_name: name,
+      tool_status: hasError ? 'error' : 'completed',
+      tool_output: output,
+      content: '',
+      timestamp: Date.now(),
+      streaming: false,
+      model: selectedModel.value
+    })
+  }
+
   function finishStreaming() {
     isStreaming.value = false
     activeTransport.value = null
-    const last = messages.value[messages.value.length - 1]
-    if (last && last.role === 'assistant') {
-      last.streaming = false
-      last.is_thinking = false
+    for (const msg of messages.value) {
+      if (msg.role === 'assistant') {
+        msg.streaming = false
+        msg.is_thinking = false
+      }
     }
     fetchSessions()
   }
 
   function handleChunk(chunk: ChatChunk) {
     const last = messages.value[messages.value.length - 1]
-    const isAssistant = last && last.role === 'assistant'
+    const isAssistant = last && last.role === 'assistant' && last.kind !== 'tool'
 
     if (chunk.type === 'turn_start') {
       return
@@ -250,10 +293,9 @@ export const useChatStore = defineStore('chat', () => {
         appendChunkToLastAssistant(text)
       }
     } else if (chunk.type === 'tool_call_start') {
-      const toolName = chunk.name || 'tool'
-      appendChunkToLastAssistant(`\n\n> Running tool: \`${toolName}\`...\n\n`)
+      appendToolCall(chunk.name || 'tool')
     } else if (chunk.type === 'tool_result') {
-      // Tool executed
+      completeToolCall(chunk.name || 'tool', chunk.result || chunk.content || '', Boolean(chunk.error))
     } else if (chunk.type === 'done' || chunk.finish_reason) {
       if (chunk.content && isAssistant && !last.content.trim()) {
         last.content = chunk.content
@@ -261,14 +303,8 @@ export const useChatStore = defineStore('chat', () => {
       finishStreaming()
     } else if (chunk.type === 'error' && chunk.error) {
       errorMessage.value = chunk.error
-      if (isAssistant) {
-        appendChunkToLastAssistant(`\n\n**[Error]** ${chunk.error}`)
-        if (chunk.code === 'model_not_found') {
-          appendChunkToLastAssistant(
-            `\n\n> ⚠️ Model may be outdated or removed — refresh the model list (server catalog may be stale).`
-          )
-          void fetchCatalogModels(true)
-        }
+      if (chunk.code === 'model_not_found') {
+        void fetchCatalogModels(true)
       }
       finishStreaming()
     } else if (chunk.delta) {
@@ -301,7 +337,6 @@ export const useChatStore = defineStore('chat', () => {
       )
     } catch (err: any) {
       errorMessage.value = err?.message || 'Failed to stream response'
-      appendChunkToLastAssistant(`\n\n**[Error]** ${errorMessage.value}`)
     } finally {
       finishStreaming()
     }
@@ -312,6 +347,7 @@ export const useChatStore = defineStore('chat', () => {
     if (!promptText || isStreaming.value) return
 
     errorMessage.value = null
+    lastSentMessage.value = promptText
     const userMsg: ChatMessage = {
       id: generateId(),
       role: 'user',
@@ -347,6 +383,16 @@ export const useChatStore = defineStore('chat', () => {
     await runSseFallback(promptText)
   }
 
+  async function retryLastMessage() {
+    const promptText = lastSentMessage.value.trim()
+    if (!promptText || isStreaming.value) return
+    await sendMessage(promptText)
+  }
+
+  function dismissError() {
+    errorMessage.value = null
+  }
+
   async function abortGeneration() {
     if (!isStreaming.value) return
     // 1. Abort SSE fetch if active
@@ -373,7 +419,7 @@ export const useChatStore = defineStore('chat', () => {
     } catch {}
 
     // 4. Update UI message
-    appendChunkToLastAssistant('\n\n*[Zatrzymano przez użytkownika]*')
+    appendChunkToLastAssistant(`\n\n${t('chat.aborted')}`)
     finishStreaming()
   }
 
@@ -404,7 +450,7 @@ export const useChatStore = defineStore('chat', () => {
     messages.value.forEach((m) => {
       if (m.role === 'user') {
         parts.push(`User Objective: ${m.content}`)
-      } else if (m.role === 'assistant' && m.content) {
+      } else if (m.role === 'assistant' && m.kind !== 'tool' && m.content) {
         parts.push(`Context / Plan:\n${m.content}`)
       }
     })
@@ -476,6 +522,8 @@ export const useChatStore = defineStore('chat', () => {
     saveCurrentToMemory,
     newSession,
     sendMessage,
+    retryLastMessage,
+    dismissError,
     abortGeneration,
     convertChatToTask,
     finishStreaming,

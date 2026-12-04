@@ -33,7 +33,7 @@
       role="alert"
       class="p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-3"
     >
-      <span class="font-mono truncate">{{ approvalsStore.errorMessage }}</span>
+      <span class="font-mono truncate">{{ apiErrorMessage(approvalsStore.errorMessage, t) }}</span>
       <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="approvalsStore.fetchApprovals()">{{ t('refresh') }}</button>
     </div>
 
@@ -67,6 +67,7 @@
 import { onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useApprovalsStore } from '../stores/approvals'
+import { apiErrorMessage } from '../api/errors'
 import { useI18n } from '../i18n'
 import ApprovalCard from '../components/approvals/ApprovalCard.vue'
 import Badge from '../components/common/Badge.vue'

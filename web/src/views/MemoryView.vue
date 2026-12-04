@@ -64,7 +64,7 @@
       role="alert"
       class="p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-3"
     >
-      <span class="font-mono truncate">{{ memoryStore.errorMessage }}</span>
+      <span class="font-mono truncate">{{ apiErrorMessage(memoryStore.errorMessage, t) }}</span>
       <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="refreshCurrentView">{{ t('refresh') }}</button>
     </div>
 
@@ -96,16 +96,16 @@
                 {{ locale === 'pl' ? 'Nocny Kurator Grafu Wiedzy' : 'Knowledge Graph Curator' }}
               </span>
               <span
-                class="px-2 py-0.5 rounded text-[10px] font-mono uppercase font-bold"
+                class="px-2 py-0.5 rounded text-xs font-mono uppercase font-bold"
                 :class="curatorStatus.is_healthy ? 'bg-emerald-900/50 text-emerald-300 border border-emerald-700/50' : 'bg-amber-900/50 text-amber-300 border border-amber-700/50'"
               >
                 {{ curatorStatus.is_healthy ? (locale === 'pl' ? 'Zdrowy' : 'Healthy') : (locale === 'pl' ? 'Wymaga uwagi' : 'Attention') }}
               </span>
-              <span v-if="curatorStatus.tier_used && curatorStatus.tier_used !== 'none'" class="text-[10px] font-mono text-slate-400 bg-botex-950 px-1.5 py-0.5 rounded border border-botex-800">
+              <span v-if="curatorStatus.tier_used && curatorStatus.tier_used !== 'none'" class="text-xs font-mono text-slate-400 bg-botex-950 px-1.5 py-0.5 rounded border border-botex-800">
                 {{ curatorStatus.tier_used }}
               </span>
             </div>
-            <p v-if="curatorStatus.summary" class="text-slate-300 text-[11px] mt-0.5 line-clamp-1">
+            <p v-if="curatorStatus.summary" class="text-slate-300 text-xs mt-0.5 line-clamp-1">
               {{ curatorStatus.summary }}
             </p>
           </div>
@@ -125,7 +125,7 @@
       </div>
 
       <!-- Quick Metrics Strip -->
-      <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono text-slate-400 pt-1 border-t border-botex-800/60">
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono text-slate-400 pt-1 border-t border-botex-800/60">
         <span>{{ locale === 'pl' ? 'Węzły' : 'Nodes' }}: <strong class="text-slate-200">{{ curatorStatus.total_nodes }}</strong></span>
         <span>{{ locale === 'pl' ? 'Relacje' : 'Edges' }}: <strong class="text-slate-200">{{ curatorStatus.total_edges }}</strong></span>
         <span>{{ locale === 'pl' ? 'Osierocone' : 'Orphans' }}: <strong :class="curatorStatus.orphan_count > 0 ? 'text-amber-400 font-bold' : 'text-slate-200'">{{ curatorStatus.orphan_count }}</strong><span v-if="curatorStatus.orphan_ratio !== undefined" class="text-slate-500 ml-1">({{ Math.round(curatorStatus.orphan_ratio * 100) }}%)</span></span>
@@ -142,7 +142,7 @@
       <div
         v-if="lastCuratorRunResult"
         role="status"
-        class="rounded-lg bg-cyan-950/30 border border-cyan-800/40 px-2.5 py-1.5 text-[11px] text-cyan-100"
+        class="rounded-lg bg-cyan-950/30 border border-cyan-800/40 px-2.5 py-1.5 text-xs text-cyan-100"
       >
         <span class="font-semibold">{{ t('memory.curator.last_result') }}</span>
         <span v-if="lastCuratorRunResult.status" class="font-mono text-cyan-300/90">[{{ lastCuratorRunResult.status }}]</span>
@@ -151,7 +151,7 @@
 
       <div
         v-if="curatorStatus.degraded_reasons && curatorStatus.degraded_reasons.length > 0"
-        class="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] text-amber-300/90"
+        class="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-amber-300/90"
       >
         <span
           v-for="(reason, idx) in curatorStatus.degraded_reasons"
@@ -276,7 +276,7 @@
             {{ selectedNode.kind }}
           </span>
           <span v-if="selectedNode.compiled_truth" class="px-2 py-0.5 rounded text-xs font-bold bg-cyan-950 text-cyan-400 border border-cyan-800 flex items-center space-x-1">
-            <span><span aria-hidden="true">⭐ </span>Compiled Truth</span>
+            <span><span aria-hidden="true">⭐ </span>{{ t('memory.compiled_truth') }}</span>
           </span>
           <span v-for="tag in selectedNode.tags" :key="tag" class="px-2 py-0.5 rounded text-xs bg-botex-900 text-slate-300 border border-botex-800 font-mono">
             #{{ tag }}
@@ -383,7 +383,7 @@
           v-model="newEntry.title"
           :label="locale === 'pl' ? 'Tytuł notatki *' : 'Title / Summary *'"
           required
-          placeholder="e.g. FastAPI Cloud Gateway auth header format"
+          :placeholder="t('memory.form.title_placeholder')"
         />
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -409,8 +409,8 @@
               v-model="newEntry.scope"
               class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg p-2 text-base sm:text-xs text-slate-100 font-mono"
             >
-              <option value="local">Local (project)</option>
-              <option value="global">Global (user)</option>
+              <option value="local">{{ t('chat.save_memory.scope.local') }}</option>
+              <option value="global">{{ t('chat.save_memory.scope.global') }}</option>
             </select>
           </div>
         </div>
@@ -425,7 +425,7 @@
               v-model="newEntry.project"
               type="text"
               list="botex-project-suggestions"
-              placeholder="botex, witcher3, ue4ss..."
+              :placeholder="t('memory.form.project_placeholder')"
               class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg p-2 text-base sm:text-xs text-slate-100 font-mono"
             />
             <datalist id="botex-project-suggestions">
@@ -441,7 +441,7 @@
               id="mem-entry-tags"
               v-model="rawTags"
               type="text"
-              placeholder="api, architecture, security"
+              :placeholder="t('memory.form.tags_placeholder')"
               class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg p-2 text-base sm:text-xs text-slate-100 font-mono"
             />
           </div>
@@ -478,6 +478,7 @@
 </template>
 
 <script setup lang="ts">
+import { apiErrorMessage } from '../api/errors'
 import { ref, computed, watch, onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useMemoryStore } from '../stores/memory'

@@ -53,7 +53,7 @@
       role="alert"
       class="rounded-xl border border-amber-700/60 bg-amber-950/50 px-3 py-2 text-xs text-amber-200"
     >
-      <span class="font-semibold">{{ t('wallet.providerNotice') }}:</span> {{ wallet.error }}
+      <span class="font-semibold">{{ t('wallet.providerNotice') }}:</span> {{ apiErrorMessage(wallet.error, t) }}
     </div>
     <div
       v-else-if="!wallet.supported"
@@ -69,6 +69,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Clock as ClockIcon, TrendingUp as TrendingUpIcon } from 'lucide-vue-next'
 import Badge from '../common/Badge.vue'
+import { apiErrorMessage } from '../../api/errors'
 import { useI18n } from '../../i18n'
 import type { QuotaWindow, WalletInfo } from '../../api/types'
 

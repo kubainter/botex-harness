@@ -60,8 +60,8 @@
         <button
           type="button"
           class="min-h-[44px] min-w-[44px] lg:min-h-[36px] lg:min-w-[36px] p-0 rounded hover:bg-botex-800 text-slate-300 hover:text-white transition flex items-center justify-center"
-          title="Collapse inspector"
-          aria-label="Collapse inspector"
+          :title="t('chat.inspector.collapse')"
+          :aria-label="t('chat.inspector.collapse')"
           @click="showInspector = false"
         >
           <XIcon class="w-3.5 h-3.5" aria-hidden="true" />
@@ -84,7 +84,7 @@
           <button
             type="button"
             class="min-h-[44px] lg:min-h-[36px] px-2.5 py-1.5 rounded-lg bg-botex-800 hover:bg-botex-700 text-slate-200 text-xs font-medium transition flex items-center space-x-1"
-            title="Start new conversation"
+            :title="t('chat.session.start_new')"
             @click="chatStore.newSession"
           >
             <PlusIcon class="w-3.5 h-3.5" aria-hidden="true" />
@@ -125,7 +125,7 @@
             <button
               type="button"
               class="min-h-[44px] min-w-[44px] lg:min-h-[36px] lg:min-w-[36px] p-0 rounded text-slate-400 hover:text-rose-400 transition flex items-center justify-center shrink-0"
-              title="Delete session"
+              :title="t('chat.session.delete')"
               :aria-label="`Delete session: ${s.title}`"
               @click.stop="onDeleteSession(s.session_id)"
             >
@@ -140,7 +140,7 @@
         <!-- Active Model & Provider Card -->
         <div class="rounded-lg border border-botex-800 bg-botex-950 p-3.5 space-y-2">
           <div class="flex items-center justify-between">
-            <span class="text-xs font-mono uppercase text-slate-300">Active Runtime</span>
+            <span class="text-xs font-mono uppercase text-slate-300">{{ t('chat.active_runtime') }}</span>
             <span
               class="px-1.5 py-0.5 rounded text-xs font-mono font-semibold"
               :class="
@@ -297,8 +297,8 @@
     <button
       v-else
       type="button"
-      title="Expand Workspace Inspector"
-      aria-label="Expand Workspace Inspector"
+      :title="t('chat.inspector.expand')"
+      :aria-label="t('chat.inspector.expand')"
       aria-expanded="false"
       class="hidden lg:flex items-center justify-center w-8 border-l border-botex-800 bg-botex-900 hover:bg-botex-800 text-slate-300 hover:text-white transition"
       @click="showInspector = true"

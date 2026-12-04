@@ -33,7 +33,7 @@
       role="alert"
       class="mb-4 p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-3"
     >
-      <span class="font-mono truncate">{{ swarm.error }}</span>
+      <span class="font-mono truncate">{{ apiErrorMessage(swarm.error, t) }}</span>
       <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="swarm.fetchBots()">
         {{ tr('Retry', 'Ponów') }}
       </button>
@@ -44,10 +44,10 @@
       <aside class="rounded-xl border border-botex-800 bg-botex-900 shadow-sm overflow-hidden mb-6 lg:mb-0 lg:sticky lg:top-0">
         <div class="p-3 border-b border-botex-800 space-y-2.5">
           <div class="flex items-center justify-between gap-2">
-            <span class="text-[11px] font-semibold uppercase tracking-wider font-mono text-slate-300">
+            <span class="text-xs font-semibold uppercase tracking-wider font-mono text-slate-300">
               {{ tr('Roster', 'Skład') }}
             </span>
-            <span class="text-[11px] text-slate-400 font-mono">{{ filteredBots.length }} / {{ swarm.bots.length }}</span>
+            <span class="text-xs text-slate-400 font-mono">{{ filteredBots.length }} / {{ swarm.bots.length }}</span>
           </div>
           <div class="flex items-center bg-botex-950 p-0.5 rounded-lg border border-botex-800 space-x-1" role="group" :aria-label="tr('Status filter', 'Filtr statusu')">
             <button
@@ -96,11 +96,11 @@
                     class="font-mono text-xs font-semibold truncate"
                     :class="swarm.selectedBotSlug === bot.slug ? 'text-cyan-200' : 'text-slate-100'"
                   >{{ bot.slug }}</span>
-                  <span class="text-[10px] font-mono text-slate-400 bg-botex-950 border border-botex-800 rounded px-1 py-0.5 shrink-0 max-w-[96px] truncate">
+                  <span class="text-xs font-mono text-slate-400 bg-botex-950 border border-botex-800 rounded px-1 py-0.5 shrink-0 max-w-[96px] truncate">
                     {{ bot.namespace }}
                   </span>
                 </span>
-                <span v-if="bot.role_desc" class="block text-[11px] text-slate-400 truncate mt-0.5">{{ bot.role_desc }}</span>
+                <span v-if="bot.role_desc" class="block text-xs text-slate-400 truncate mt-0.5">{{ bot.role_desc }}</span>
               </span>
             </button>
           </li>
@@ -159,7 +159,7 @@
               </Button>
             </div>
 
-            <dl class="mt-3 pt-3 border-t border-botex-800 flex flex-wrap gap-x-6 gap-y-1.5 text-[11px] font-mono text-slate-400">
+            <dl class="mt-3 pt-3 border-t border-botex-800 flex flex-wrap gap-x-6 gap-y-1.5 text-xs font-mono text-slate-400">
               <div class="flex items-center gap-1.5">
                 <dt class="uppercase tracking-wide">ns</dt>
                 <dd class="text-slate-200">{{ swarm.selectedBot.namespace }}</dd>
@@ -185,7 +185,7 @@
             role="alert"
             class="p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-3"
           >
-            <span class="font-mono truncate">{{ toggleError }}</span>
+            <span class="font-mono truncate">{{ apiErrorMessage(toggleError, t) }}</span>
             <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="toggleError = null">
               {{ tr('Dismiss', 'Zamknij') }}
             </button>
@@ -193,7 +193,7 @@
 
           <!-- Active leases -->
           <div v-if="swarm.selectedLeases.length" class="rounded-xl border border-botex-800 bg-botex-900 shadow-sm overflow-hidden">
-            <div class="px-4 py-2.5 border-b border-botex-800 text-[11px] font-semibold uppercase tracking-wider font-mono text-slate-300">
+            <div class="px-4 py-2.5 border-b border-botex-800 text-xs font-semibold uppercase tracking-wider font-mono text-slate-300">
               {{ tr('Active leases', 'Aktywne dzierżawy') }}
             </div>
             <ul class="divide-y divide-botex-800">
@@ -211,13 +211,13 @@
           <!-- Brief -->
           <div class="rounded-xl border border-botex-800 bg-botex-900 shadow-sm overflow-hidden">
             <div class="px-4 py-2.5 border-b border-botex-800 flex flex-wrap items-center justify-between gap-2">
-              <span class="text-[11px] font-semibold uppercase tracking-wider font-mono text-slate-300">
+              <span class="text-xs font-semibold uppercase tracking-wider font-mono text-slate-300">
                 {{ tr('Domain brief', 'Brief roli') }}
               </span>
               <div class="flex items-center gap-2">
                 <span
                   v-if="savedFlash"
-                  class="flex items-center gap-1 text-[11px] text-emerald-300 font-mono"
+                  class="flex items-center gap-1 text-xs text-emerald-300 font-mono"
                   aria-live="polite"
                 >
                   <CheckIcon class="w-3.5 h-3.5" aria-hidden="true" />
@@ -300,7 +300,7 @@
               role="alert"
               class="m-3 p-3 rounded-lg bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-3"
             >
-              <span class="font-mono truncate">{{ saveError || swarm.briefError }}</span>
+              <span class="font-mono truncate">{{ apiErrorMessage(saveError || swarm.briefError, t) }}</span>
               <button
                 v-if="saveError"
                 type="button"
@@ -360,7 +360,7 @@
                   {{ tr('Pinned (blocks automatic synthesis)', 'Przypięty (blokuje automatyczną syntezę)') }}
                 </label>
                 <div
-                  class="text-[11px] font-mono"
+                  class="text-xs font-mono"
                   :class="overBudget ? 'text-amber-300' : 'text-slate-400'"
                 >
                   ≈ {{ draftTokens }} / {{ swarm.selectedBot?.brief_budget_tokens ?? '?' }}
@@ -466,9 +466,9 @@
         <div
           v-if="formError"
           role="alert"
-          class="p-2.5 rounded-lg bg-rose-950/50 border border-rose-700/60 text-[11px] text-rose-200 font-mono break-words"
+          class="p-2.5 rounded-lg bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 font-mono break-words"
         >
-          {{ formError }}
+          {{ apiErrorMessage(formError, t) }}
         </div>
       </form>
       <template #footer>
@@ -486,6 +486,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useSwarmStore } from '../stores/swarm'
+import { apiErrorMessage } from '../api/errors'
 import { useI18n } from '../i18n'
 import Badge from '../components/common/Badge.vue'
 import Button from '../components/common/Button.vue'
@@ -511,7 +512,7 @@ import {
 
 const swarm = useSwarmStore()
 const { selectedBotSlug, selectedBrief, briefMissing } = storeToRefs(swarm)
-const { locale } = useI18n()
+const { locale, t } = useI18n()
 
 function tr(en: string, pl: string): string {
   return locale.value === 'pl' ? pl : en

@@ -238,6 +238,10 @@ export interface ChatMessage {
   model?: string
   cost_usd?: number
   duration_ms?: number
+  kind?: 'tool'
+  tool_name?: string
+  tool_status?: 'running' | 'completed' | 'error'
+  tool_output?: string
 }
 
 export interface ChatChunk {

@@ -40,23 +40,23 @@
         >
           <div class="flex items-center justify-between border-b border-botex-800 pb-1.5">
             <span class="font-semibold text-slate-100">{{ t('memory.graph.diagnostics') }}</span>
-            <button type="button" class="text-slate-400 hover:text-white min-w-[32px] min-h-[32px] px-1 transition" :aria-label="t('memory.graph.closeDiagnostics')" @click="showHealthPopover = false">✕</button>
+            <button type="button" class="text-slate-400 hover:text-white min-w-[44px] min-h-[44px] px-1 transition" :aria-label="t('memory.graph.closeDiagnostics')" @click="showHealthPopover = false">✕</button>
           </div>
           <div class="space-y-1.5">
-            <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">{{ t('memory.graph.legend') }}</div>
+            <div class="text-xs font-semibold uppercase tracking-wider text-slate-400">{{ t('memory.graph.legend') }}</div>
             <div class="grid grid-cols-2 gap-1.5">
               <div v-for="item in legendItems" :key="item.kind" class="flex items-center space-x-1.5">
                 <span class="w-2.5 h-2.5 rounded-full inline-block shrink-0" :style="{ backgroundColor: item.color }"></span>
-                <span class="text-slate-300 font-mono text-[11px]">{{ item.label }}</span>
+                <span class="text-slate-300 font-mono text-xs">{{ item.label }}</span>
               </div>
               <div class="flex items-center space-x-1.5 col-span-2">
                 <span class="w-2.5 h-2.5 rounded-full inline-block shrink-0 border border-cyan-300"></span>
-                <span class="text-cyan-300 font-mono text-[11px]"><span aria-hidden="true">⭐</span> {{ t('memory.graph.compiledTruthLegend') }}</span>
+                <span class="text-cyan-300 font-mono text-xs"><span aria-hidden="true">⭐</span> {{ t('memory.graph.compiledTruthLegend') }}</span>
               </div>
             </div>
           </div>
           <div class="space-y-1">
-            <div class="text-[10px] font-semibold uppercase tracking-wider text-amber-300">
+            <div class="text-xs font-semibold uppercase tracking-wider text-amber-300">
               {{ t('memory.graph.orphans') }} ({{ orphanList.length }})
             </div>
             <div v-if="orphanList.length === 0" class="text-slate-500 italic">{{ t('memory.graph.noOrphans') }}</div>
@@ -65,7 +65,7 @@
                 v-for="o in orphanList"
                 :key="o.id"
                 type="button"
-                class="w-full text-left px-2 py-1 rounded hover:bg-botex-800 text-slate-200 font-mono text-[11px] truncate transition"
+                class="w-full text-left px-2 py-1 rounded hover:bg-botex-800 text-slate-200 font-mono text-xs truncate transition"
                 :title="o.title || o.id"
                 @click="focusNodeById(o.id)"
               >
@@ -74,7 +74,7 @@
             </div>
           </div>
           <div v-if="brokenLinks.length > 0" class="space-y-1">
-            <div class="text-[10px] font-semibold uppercase tracking-wider text-rose-400">
+            <div class="text-xs font-semibold uppercase tracking-wider text-rose-400">
               {{ t('memory.graph.brokenLinks') }} ({{ brokenLinks.length }})
             </div>
             <div class="space-y-0.5">
@@ -82,7 +82,7 @@
                 v-for="(b, i) in brokenLinks"
                 :key="i"
                 type="button"
-                class="w-full text-left px-2 py-1 rounded hover:bg-botex-800 font-mono text-[11px] truncate transition"
+                class="w-full text-left px-2 py-1 rounded hover:bg-botex-800 font-mono text-xs truncate transition"
                 :title="t('memory.graph.focusSource')"
                 @click="focusNodeById(b.source)"
               >
@@ -122,14 +122,14 @@
           v-if="searchQuery.trim()"
           class="absolute top-full left-0 right-0 mt-1 z-30 rounded-lg border border-botex-700 bg-botex-900/95 backdrop-blur-md shadow-2xl max-h-56 overflow-y-auto"
         >
-          <div v-if="searchMatches.length === 0" class="px-2.5 py-2 text-[11px] text-slate-500 italic">
+          <div v-if="searchMatches.length === 0" class="px-2.5 py-2 text-xs text-slate-500 italic">
             {{ t('memory.graph.noMatches') }}
           </div>
           <button
             v-for="m in searchMatches.slice(0, 7)"
             :key="m.id"
             type="button"
-            class="w-full text-left px-2.5 py-1.5 hover:bg-botex-800 flex items-center gap-1.5 text-[11px] min-w-0 transition"
+            class="w-full text-left px-2.5 py-1.5 hover:bg-botex-800 flex items-center gap-1.5 text-xs min-w-0 transition"
             @click="onSearchPick(m.id)"
           >
             <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: clusterColorForNode(m) }"></span>
@@ -142,14 +142,14 @@
       <div class="relative pointer-events-auto">
         <button
           type="button"
-          class="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border backdrop-blur-md shadow-xl transition flex items-center gap-1.5"
+          class="px-2.5 py-1.5 rounded-lg text-xs font-medium border backdrop-blur-md shadow-xl transition flex items-center gap-1.5"
           :class="activeNoiseFiltersCount > 0 ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/40' : 'bg-botex-900/90 text-slate-300 border-botex-700/80 hover:text-white'"
           :aria-expanded="showFilterPopover"
           @click="showFilterPopover = !showFilterPopover; showHealthPopover = false"
         >
           <span class="w-1.5 h-1.5 rounded-full" :class="activeNoiseFiltersCount > 0 ? 'bg-cyan-400' : 'bg-slate-500'" aria-hidden="true"></span>
           <span>{{ t('memory.graph.filters') }}</span>
-          <span v-if="activeNoiseFiltersCount > 0" class="font-mono text-[10px] opacity-85">({{ activeNoiseFiltersCount }})</span>
+          <span v-if="activeNoiseFiltersCount > 0" class="font-mono text-xs opacity-85">({{ activeNoiseFiltersCount }})</span>
         </button>
         <div
           v-if="showFilterPopover"
@@ -157,7 +157,7 @@
         >
           <button
             type="button"
-            class="w-full px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition flex items-center justify-between gap-2"
+            class="w-full px-2.5 py-1.5 rounded-lg text-xs font-medium transition flex items-center justify-between gap-2"
             :class="hideReceipts ? 'bg-cyan-500/20 text-cyan-200' : 'text-slate-300 hover:text-white hover:bg-botex-800/70'"
             :aria-pressed="hideReceipts"
             @click="hideReceipts = !hideReceipts"
@@ -167,7 +167,7 @@
           </button>
           <button
             type="button"
-            class="w-full px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition flex items-center justify-between gap-2"
+            class="w-full px-2.5 py-1.5 rounded-lg text-xs font-medium transition flex items-center justify-between gap-2"
             :class="hideOrphans ? 'bg-amber-500/20 text-amber-200' : 'text-slate-300 hover:text-white hover:bg-botex-800/70'"
             :aria-pressed="hideOrphans"
             @click="hideOrphans = !hideOrphans"
@@ -177,7 +177,7 @@
           </button>
           <button
             type="button"
-            class="w-full px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition flex items-center justify-between gap-2"
+            class="w-full px-2.5 py-1.5 rounded-lg text-xs font-medium transition flex items-center justify-between gap-2"
             :class="hideDeprecated ? 'bg-rose-500/20 text-rose-200' : 'text-slate-300 hover:text-white hover:bg-botex-800/70'"
             :aria-pressed="hideDeprecated"
             @click="hideDeprecated = !hideDeprecated"
@@ -187,7 +187,7 @@
           </button>
           <button
             type="button"
-            class="w-full px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition flex items-center justify-between gap-2"
+            class="w-full px-2.5 py-1.5 rounded-lg text-xs font-medium transition flex items-center justify-between gap-2"
             :class="hidePeriphery ? 'bg-violet-500/20 text-violet-200' : 'text-slate-300 hover:text-white hover:bg-botex-800/70'"
             :aria-pressed="hidePeriphery"
             @click="hidePeriphery = !hidePeriphery"
@@ -195,7 +195,7 @@
             <span>{{ t('memory.graph.hidePeriphery') }}</span>
             <span class="w-2 h-2 rounded-full" :class="hidePeriphery ? 'bg-violet-400' : 'bg-slate-600'" aria-hidden="true"></span>
           </button>
-          <div class="px-2.5 pt-1 pb-0.5 border-t border-botex-800 text-[10px] font-mono text-slate-500">
+          <div class="px-2.5 pt-1 pb-0.5 border-t border-botex-800 text-xs font-mono text-slate-500">
             {{ t('memory.graph.hiddenCount').replace('{count}', String(hiddenByNoiseCount)) }}
           </div>
         </div>
@@ -205,7 +205,7 @@
       <div class="flex items-center space-x-1.5 pointer-events-auto shrink-0">
         <button
           type="button"
-          class="w-8 h-8 rounded-lg bg-botex-900/90 hover:bg-botex-800 border border-botex-700/80 text-sm text-slate-200 font-bold transition shadow-lg flex items-center justify-center hover:text-white"
+          class="w-11 h-11 rounded-lg bg-botex-900/90 hover:bg-botex-800 border border-botex-700/80 text-sm text-slate-200 font-bold transition shadow-lg flex items-center justify-center hover:text-white"
           @click="zoomBy(1.2)"
           :title="t('memory.graph.zoomInTitle')"
           :aria-label="t('memory.graph.zoomIn')"
@@ -214,7 +214,7 @@
         </button>
         <button
           type="button"
-          class="w-8 h-8 rounded-lg bg-botex-900/90 hover:bg-botex-800 border border-botex-700/80 text-sm text-slate-200 font-bold transition shadow-lg flex items-center justify-center hover:text-white"
+          class="w-11 h-11 rounded-lg bg-botex-900/90 hover:bg-botex-800 border border-botex-700/80 text-sm text-slate-200 font-bold transition shadow-lg flex items-center justify-center hover:text-white"
           @click="zoomBy(0.8)"
           :title="t('memory.graph.zoomOutTitle')"
           :aria-label="t('memory.graph.zoomOut')"
@@ -237,7 +237,7 @@
         </button>
         <button
           type="button"
-          class="w-8 h-8 rounded-lg bg-botex-900/90 hover:bg-botex-800 border border-botex-700/80 text-slate-200 hover:text-white transition shadow-lg flex items-center justify-center"
+          class="w-11 h-11 rounded-lg bg-botex-900/90 hover:bg-botex-800 border border-botex-700/80 text-slate-200 hover:text-white transition shadow-lg flex items-center justify-center"
           @click="toggleFullscreen"
           :title="isFullscreen ? t('memory.graph.exitFullscreenEsc') : t('memory.graph.fullscreen')"
           :aria-label="isFullscreen ? t('memory.graph.exitFullscreen') : t('memory.graph.fullscreen')"
@@ -298,38 +298,38 @@
         <div class="flex items-center justify-between gap-2 border-b border-botex-800 pb-1.5">
           <span class="font-bold text-slate-100 truncate text-sm">{{ tooltipNode.title }}</span>
           <span
-            class="px-2 py-0.5 rounded text-[10px] uppercase font-mono font-bold tracking-wider shrink-0"
+            class="px-2 py-0.5 rounded text-xs uppercase font-mono font-bold tracking-wider shrink-0"
             :style="{ backgroundColor: `${getNodeColor(tooltipNode.kind)}25`, color: getNodeColor(tooltipNode.kind) }"
           >
             {{ tooltipNode.kind }}
           </span>
         </div>
-        <div class="text-[11px] font-mono text-cyan-400/90 truncate">ID: {{ tooltipNode.id }}</div>
+        <div class="text-xs font-mono text-cyan-400/90 truncate">ID: {{ tooltipNode.id }}</div>
         <ProvenanceBadge
           :origin="tooltipProvenance?.origin"
           :status="tooltipProvenance?.status ?? tooltipNode.status"
           :confidence="tooltipProvenance?.confidence"
           size="sm"
         />
-        <div class="flex items-center space-x-1.5 text-slate-300 text-[11px] min-w-0">
+        <div class="flex items-center space-x-1.5 text-slate-300 text-xs min-w-0">
           <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: clusterColorForNode(tooltipNode) }" aria-hidden="true"></span>
           <span class="truncate">{{ t('memory.graph.cluster') }}: <b class="text-white">{{ clusterLabelForNode(tooltipNode) }}</b></span>
         </div>
-        <div class="flex items-center space-x-3 text-slate-300 text-[11px] pt-1">
+        <div class="flex items-center space-x-3 text-slate-300 text-xs pt-1">
           <span>{{ t('memory.graph.degree') }}: <b class="text-white">{{ tooltipNode.in_degree + tooltipNode.out_degree }}</b></span>
           <span>{{ t('memory.graph.inbound') }}: <b class="text-white">{{ tooltipNode.in_degree }}</b></span>
           <span>{{ t('memory.graph.outbound') }}: <b class="text-white">{{ tooltipNode.out_degree }}</b></span>
         </div>
-        <div v-if="tooltipNode.compiled_truth" class="flex items-center space-x-1 text-cyan-300 font-semibold text-[11px]">
+        <div v-if="tooltipNode.compiled_truth" class="flex items-center space-x-1 text-cyan-300 font-semibold text-xs">
           <span><span aria-hidden="true">⭐</span> {{ t('memory.graph.compiledTruth') }}</span>
         </div>
-        <div class="text-[10px] text-slate-400 pt-0.5 italic">
+        <div class="text-xs text-slate-400 pt-0.5 italic">
           {{ isTooltipFocused ? t('memory.graph.tooltip.hintFocused') : t('memory.graph.tooltip.hintHover') }}
         </div>
         <div v-if="isTooltipFocused" class="flex items-center gap-1.5 mt-1">
           <button
             type="button"
-            class="flex-1 px-2 py-1.5 rounded-lg border text-[11px] font-semibold transition"
+            class="flex-1 px-2 py-1.5 rounded-lg border text-xs font-semibold transition"
             :class="egoOnly ? 'bg-violet-500/25 border-violet-400/60 text-violet-200' : 'bg-botex-800/80 border-botex-700 text-slate-300 hover:text-white'"
             :aria-pressed="egoOnly"
             @click.stop="toggleEgoOnly"
@@ -338,7 +338,7 @@
           </button>
           <button
             type="button"
-            class="flex-1 px-2 py-1.5 rounded-lg bg-cyan-500/20 border border-cyan-500/50 text-cyan-200 font-semibold text-[11px] hover:bg-cyan-500/35 active:bg-cyan-500/40 transition"
+            class="flex-1 px-2 py-1.5 rounded-lg bg-cyan-500/20 border border-cyan-500/50 text-cyan-200 font-semibold text-xs hover:bg-cyan-500/35 active:bg-cyan-500/40 transition"
             @click.stop="emitSelectNode(focusedNode)"
           >
             <span aria-hidden="true">📖</span> {{ t('memory.graph.openDetails') }}
@@ -353,20 +353,20 @@
         <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
         <button
           type="button"
-          class="px-2 py-1 rounded-lg text-[11px] sm:text-xs font-medium transition flex items-center space-x-1 shrink-0 whitespace-nowrap"
+          class="px-2 py-1 rounded-lg text-xs sm:text-xs font-medium transition flex items-center space-x-1 shrink-0 whitespace-nowrap"
           :class="activeClusterId === null ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-semibold shadow-sm' : 'text-slate-300 hover:text-white hover:bg-botex-800/80'"
           :aria-pressed="activeClusterId === null"
           @click="selectCluster(null); showMoreClusters = false"
         >
           <span aria-hidden="true">✨</span>
           <span>{{ t('memory.graph.all') }} ({{ nodes.length }})</span>
-          <span v-if="hiddenReceiptCount > 0" class="text-[10px] opacity-75 font-mono">· {{ t('memory.graph.hiddenCount').replace('{count}', String(hiddenReceiptCount)) }}</span>
+          <span v-if="hiddenReceiptCount > 0" class="text-xs opacity-75 font-mono">· {{ t('memory.graph.hiddenCount').replace('{count}', String(hiddenReceiptCount)) }}</span>
         </button>
         <button
           v-for="c in visibleClusters"
           :key="c.id"
           type="button"
-          class="px-2 py-1 rounded-lg text-[11px] sm:text-xs font-medium transition flex items-center space-x-1 shrink-0 whitespace-nowrap"
+          class="px-2 py-1 rounded-lg text-xs sm:text-xs font-medium transition flex items-center space-x-1 shrink-0 whitespace-nowrap"
           :class="activeClusterId === c.id ? 'bg-botex-800 text-white border font-semibold shadow-sm' : 'text-slate-300 hover:text-white hover:bg-botex-800/60'"
           :style="activeClusterId === c.id ? { borderColor: `${c.color}80`, color: c.color } : {}"
           :aria-pressed="activeClusterId === c.id"
@@ -374,13 +374,13 @@
         >
           <span class="w-2 h-2 rounded-full inline-block" :style="{ backgroundColor: c.color }" aria-hidden="true"></span>
           <span>{{ clusterLabel(c) }}</span>
-          <span class="text-[10px] opacity-75 font-mono">({{ c.count }})</span>
+          <span class="text-xs opacity-75 font-mono">({{ c.count }})</span>
         </button>
         </div>
         <div v-if="overflowClusters.length > 0" class="relative shrink-0">
           <button
             type="button"
-            class="px-2 py-1 rounded-lg text-[11px] sm:text-xs font-medium transition flex items-center space-x-1 text-slate-300 hover:text-white hover:bg-botex-800/80 border border-botex-700/60 whitespace-nowrap"
+            class="px-2 py-1 rounded-lg text-xs sm:text-xs font-medium transition flex items-center space-x-1 text-slate-300 hover:text-white hover:bg-botex-800/80 border border-botex-700/60 whitespace-nowrap"
             :aria-expanded="showMoreClusters"
             @click="showMoreClusters = !showMoreClusters"
           >
@@ -403,13 +403,13 @@
                 <span class="w-2 h-2 rounded-full inline-block" :style="{ backgroundColor: c.color }" aria-hidden="true"></span>
                 <span>{{ clusterLabel(c) }}</span>
               </span>
-              <span class="text-[10px] opacity-75 font-mono">({{ c.count }})</span>
+              <span class="text-xs opacity-75 font-mono">({{ c.count }})</span>
             </button>
           </div>
         </div>
       </div>
       <!-- Quick Reset Indicator -->
-      <div class="pointer-events-auto shrink-0 bg-botex-900/90 backdrop-blur-md border border-botex-700/80 rounded-xl px-2.5 py-1 text-[11px] text-slate-300 font-mono shadow-xl hidden md:flex items-center space-x-1">
+      <div class="pointer-events-auto shrink-0 bg-botex-900/90 backdrop-blur-md border border-botex-700/80 rounded-xl px-2.5 py-1 text-xs text-slate-300 font-mono shadow-xl hidden md:flex items-center space-x-1">
         <span class="text-cyan-400 font-bold">LOD</span>
         <span class="text-slate-500">|</span>
         <span>{{ zoomPercent }}%</span>

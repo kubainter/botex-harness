@@ -37,7 +37,7 @@
       role="alert"
       class="p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-3"
     >
-      <span class="font-mono truncate">{{ analytics.errorMessage }}</span>
+      <span class="font-mono truncate">{{ apiErrorMessage(analytics.errorMessage, t) }}</span>
       <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="analytics.fetchStats(undefined, true)">
         {{ t('refresh') }}
       </button>
@@ -72,20 +72,20 @@
 
       <!-- Execution & Code Telemetry strip -->
       <div class="rounded-xl border border-botex-800 bg-botex-900/70 px-4 py-3">
-        <div class="text-[11px] text-slate-400 font-semibold uppercase tracking-wider font-mono mb-2">
+        <div class="text-xs text-slate-400 font-semibold uppercase tracking-wider font-mono mb-2">
           {{ t('execTelemetryTitle') }}
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs font-mono">
           <div>
-            <span class="text-slate-400 block text-[11px]">{{ t('avgDuration') }}</span>
+            <span class="text-slate-400 block text-xs">{{ t('avgDuration') }}</span>
             <span class="text-slate-100 font-semibold">{{ stats.avg_duration_s !== null ? `${stats.avg_duration_s.toFixed(1)}s` : '—' }}</span>
           </div>
           <div>
-            <span class="text-slate-400 block text-[11px]">{{ t('avgGenLatency') }}</span>
+            <span class="text-slate-400 block text-xs">{{ t('avgGenLatency') }}</span>
             <span class="text-slate-100 font-semibold">{{ stats.avg_generation_ms !== null ? `${Math.round(stats.avg_generation_ms)}ms` : '—' }}</span>
           </div>
           <div>
-            <span class="text-slate-400 block text-[11px]">{{ t('codeDiff') }}</span>
+            <span class="text-slate-400 block text-xs">{{ t('codeDiff') }}</span>
             <span class="text-slate-100 font-semibold">
               <span class="text-emerald-300">+{{ stats.lines_added }}</span>
               <span class="text-slate-500"> / </span>
@@ -93,17 +93,17 @@
             </span>
           </div>
           <div>
-            <span class="text-slate-400 block text-[11px]">{{ t('avgSteps') }}</span>
+            <span class="text-slate-400 block text-xs">{{ t('avgSteps') }}</span>
             <span class="text-slate-100 font-semibold">{{ stats.avg_steps !== undefined ? stats.avg_steps.toFixed(1) : '—' }}</span>
           </div>
           <div>
-            <span class="text-slate-400 block text-[11px]">{{ t('syntaxRejections') }}</span>
+            <span class="text-slate-400 block text-xs">{{ t('syntaxRejections') }}</span>
             <span :class="(stats.syntax_rejections ?? 0) > 0 ? 'text-amber-300 font-semibold' : 'text-slate-100 font-semibold'">
               {{ stats.syntax_rejections ?? 0 }}
             </span>
           </div>
           <div>
-            <span class="text-slate-400 block text-[11px]">{{ t('rollbacks') }}</span>
+            <span class="text-slate-400 block text-xs">{{ t('rollbacks') }}</span>
             <span :class="(stats.rollback_count ?? 0) > 0 ? 'text-rose-300 font-semibold' : 'text-slate-100 font-semibold'">
               {{ stats.rollback_count ?? 0 }}
             </span>
@@ -222,7 +222,7 @@
           <table class="w-full text-left border-collapse text-xs min-w-[560px]">
             <thead>
               <tr class="border-b border-botex-800 bg-botex-950/60 text-slate-300 font-mono">
-                <th class="py-2.5 px-4 font-semibold">Model</th>
+                <th class="py-2.5 px-4 font-semibold">{{ t('common.model') }}</th>
                 <th class="py-2.5 px-4 font-semibold">{{ t('colRuns') }}</th>
                 <th class="py-2.5 px-4 font-semibold">{{ t('colDone') }}</th>
                 <th class="py-2.5 px-4 font-semibold">{{ t('colTopFailure') }}</th>
@@ -276,7 +276,7 @@
         <div class="text-xs text-slate-200 font-semibold uppercase tracking-wider font-mono">
           {{ t('learningLoopTitle') }}
         </div>
-        <div class="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums">
+        <div class="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums">
           <span class="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-700/50 text-emerald-300">
             {{ learning.lessons.counts.active }} {{ t('learningActive') }}
           </span>
@@ -291,25 +291,25 @@
 
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
         <div class="rounded-lg border border-botex-800 bg-botex-950/60 p-2.5">
-          <span class="text-slate-300 block text-[11px]">{{ t('learningAvgConf') }}</span>
+          <span class="text-slate-300 block text-xs">{{ t('learningAvgConf') }}</span>
           <span class="text-slate-100 font-semibold text-sm">
             {{ learning.lessons.avg_confidence !== null ? `${Math.round(learning.lessons.avg_confidence * 100)}%` : '—' }}
           </span>
         </div>
         <div class="rounded-lg border border-botex-800 bg-botex-950/60 p-2.5">
-          <span class="text-slate-300 block text-[11px]">{{ t('learningAppliedRuns') }}</span>
+          <span class="text-slate-300 block text-xs">{{ t('learningAppliedRuns') }}</span>
           <span class="text-slate-100 font-semibold text-sm">
             {{ learning.ledger.runs_with_applied_lessons }} / {{ learning.ledger.runs_total }}
           </span>
         </div>
         <div class="rounded-lg border border-botex-800 bg-botex-950/60 p-2.5">
-          <span class="text-slate-300 block text-[11px]">{{ t('learningSkillRuns') }}</span>
+          <span class="text-slate-300 block text-xs">{{ t('learningSkillRuns') }}</span>
           <span class="text-slate-100 font-semibold text-sm">
             {{ learning.ledger.runs_with_applied_skills }} / {{ learning.ledger.runs_total }}
           </span>
         </div>
         <div class="rounded-lg border border-botex-800 bg-botex-950/60 p-2.5">
-          <span class="text-slate-300 block text-[11px]">{{ t('learningShadowRuns') }}</span>
+          <span class="text-slate-300 block text-xs">{{ t('learningShadowRuns') }}</span>
           <span class="text-slate-100 font-semibold text-sm">
             {{ learning.ledger.runs_with_shadow_advice }} / {{ learning.ledger.runs_total }}
           </span>
@@ -319,7 +319,7 @@
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <!-- Recent lessons -->
         <div class="space-y-2">
-          <div class="text-[11px] text-slate-300 font-semibold uppercase tracking-wider font-mono">
+          <div class="text-xs text-slate-300 font-semibold uppercase tracking-wider font-mono">
             {{ t('learningLessonsTitle') }}
           </div>
           <p v-if="learning.lessons.items.length === 0" class="text-xs text-slate-300">
@@ -332,7 +332,7 @@
               class="px-3 py-2 text-xs flex items-center justify-between gap-2"
             >
               <span class="text-slate-100 truncate min-w-0">{{ item.title }}</span>
-              <div class="flex items-center gap-2 shrink-0 font-mono text-[11px] tabular-nums">
+              <div class="flex items-center gap-2 shrink-0 font-mono text-xs tabular-nums">
                 <span v-if="item.confidence !== null" class="text-slate-300">{{ Math.round(item.confidence * 100) }}%</span>
                 <Badge :variant="item.status === 'active' ? 'success' : item.status === 'candidate' ? 'warning' : 'default'">
                   {{ item.status }}
@@ -345,7 +345,7 @@
         <!-- Proposals & Shadow routing -->
         <div class="space-y-3">
           <div class="space-y-1.5">
-            <div class="text-[11px] text-slate-300 font-semibold uppercase tracking-wider font-mono">
+            <div class="text-xs text-slate-300 font-semibold uppercase tracking-wider font-mono">
               {{ t('learningProposalsTitle') }}
             </div>
             <p v-if="learning.proposals.length === 0" class="text-xs text-slate-300">
@@ -354,13 +354,13 @@
             <ul v-else class="divide-y divide-botex-800 rounded-lg border border-botex-800 bg-botex-950/50">
               <li v-for="prop in learning.proposals" :key="prop.name" class="px-3 py-2 text-xs flex items-center justify-between gap-2 font-mono">
                 <span class="text-cyan-200 truncate">{{ prop.name }}</span>
-                <span class="text-slate-300 text-[11px] shrink-0">{{ prop.files.join(', ') }}</span>
+                <span class="text-slate-300 text-xs shrink-0">{{ prop.files.join(', ') }}</span>
               </li>
             </ul>
           </div>
 
           <div class="space-y-1.5">
-            <div class="text-[11px] text-slate-300 font-semibold uppercase tracking-wider font-mono">
+            <div class="text-xs text-slate-300 font-semibold uppercase tracking-wider font-mono">
               {{ t('learningShadowTitle') }}
             </div>
             <p v-if="learning.ledger.shadow_recommendations.length === 0" class="text-xs text-slate-300">
@@ -409,6 +409,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
+import { apiErrorMessage } from '../../api/errors'
 import { useI18n } from '../../i18n'
 import { useAnalyticsStore, type AnalyticsPeriod } from '../../stores/analytics'
 import Badge from '../common/Badge.vue'

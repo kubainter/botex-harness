@@ -53,8 +53,8 @@
             <button
               type="button"
               class="min-h-[44px] min-w-[44px] lg:min-h-[36px] lg:min-w-[36px] rounded-lg text-slate-300 hover:text-white hover:bg-botex-800 transition flex items-center justify-center"
-              title="New Chat Session"
-              aria-label="New Chat Session"
+              :title="t('chat.drawer.new_title')"
+              :aria-label="t('chat.drawer.new_title')"
               @click="handleNewSession"
             >
               <PlusIcon class="w-4 h-4" aria-hidden="true" />
@@ -62,8 +62,8 @@
             <button
               type="button"
               class="min-h-[44px] min-w-[44px] lg:min-h-[36px] lg:min-w-[36px] rounded-lg text-slate-300 hover:text-white hover:bg-botex-800 transition flex items-center justify-center"
-              title="Refresh Sessions"
-              aria-label="Refresh Sessions"
+              :title="t('chat.drawer.refresh')"
+              :aria-label="t('chat.drawer.refresh')"
               :disabled="isLoading"
               @click="$emit('refresh')"
             >
@@ -72,8 +72,8 @@
             <button
               type="button"
               class="min-h-[44px] min-w-[44px] lg:min-h-[36px] lg:min-w-[36px] rounded-lg text-slate-300 hover:text-white hover:bg-botex-800 transition flex items-center justify-center"
-              title="Close panel"
-              aria-label="Close panel"
+              :title="t('chat.drawer.close')"
+              :aria-label="t('chat.drawer.close')"
               @click="$emit('close')"
             >
               <XIcon class="w-4 h-4" aria-hidden="true" />
@@ -130,8 +130,8 @@
               <div class="flex items-center space-x-1 shrink-0">
                 <button
                   type="button"
-                  title="Save conversation to Memory Vault"
-                  aria-label="Save conversation to Memory Vault"
+                  :title="t('chat.save_memory.button')"
+                  :aria-label="t('chat.save_memory.button')"
                   class="min-h-[44px] min-w-[44px] lg:min-h-[36px] lg:min-w-[36px] p-0 rounded text-slate-300 hover:text-sky-300 hover:bg-botex-800 transition flex items-center justify-center"
                   @click.stop="$emit('save-memory', s)"
                 >
@@ -139,8 +139,8 @@
                 </button>
                 <button
                   type="button"
-                  title="Delete conversation"
-                  aria-label="Delete conversation"
+                  :title="t('chat.history.delete_title')"
+                  :aria-label="t('chat.history.delete_title')"
                   class="min-h-[44px] min-w-[44px] lg:min-h-[36px] lg:min-w-[36px] p-0 rounded text-slate-300 hover:text-rose-400 hover:bg-botex-800 transition flex items-center justify-center"
                   @click.stop="handleDelete(s.session_id)"
                 >
@@ -169,13 +169,13 @@
 
         <!-- Footer -->
         <div class="p-3 border-t border-botex-800 bg-botex-950/60 flex items-center justify-between text-xs font-mono text-slate-300">
-          <span>Active: {{ currentSessionId.slice(0, 8) }}...</span>
+          <span>{{ t('chat.session.active') }}: {{ currentSessionId.slice(0, 8) }}...</span>
           <button
             type="button"
             class="min-h-[36px] px-2 -mr-2 rounded text-sky-400 hover:text-sky-300 transition"
             @click="handleNewSession"
           >
-            + Start New Conversation
+            + {{ t('chat.session.start_new') }}
           </button>
         </div>
       </div>

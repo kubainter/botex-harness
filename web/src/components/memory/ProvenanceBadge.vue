@@ -66,7 +66,7 @@ const normStatus = computed(() => (props.status || '').toLowerCase().trim())
 
 const pillClasses = computed(() => [
   'inline-flex items-center gap-0.5 rounded-full border font-mono uppercase tracking-wide',
-  props.size === 'md' ? 'px-2 py-0.5 text-xs' : 'px-1.5 py-0.5 text-[10px]'
+  props.size === 'md' ? 'px-2 py-0.5 text-xs' : 'px-1.5 py-0.5 text-xs'
 ])
 const iconClasses = computed(() => (props.size === 'md' ? 'w-3 h-3' : 'w-2.5 h-2.5'))
 

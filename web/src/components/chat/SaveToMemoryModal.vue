@@ -32,7 +32,7 @@
           id="stm-title"
           v-model="formTitle"
           type="text"
-          placeholder="e.g. WebSocket Streaming and Error Recovery Flow"
+          :placeholder="t('chat.save_memory.title_placeholder')"
           class="w-full bg-botex-950 border border-botex-700 rounded-lg px-3 py-2 text-base sm:text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-sky-500 font-sans"
         />
       </div>
@@ -48,10 +48,10 @@
             v-model="formKind"
             class="w-full bg-botex-950 border border-botex-700 rounded-lg px-3 py-2 text-base sm:text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-sky-500 font-sans"
           >
-            <option value="context">context (General Context)</option>
-            <option value="decision">decision (Architectural / Technical Decision)</option>
-            <option value="lesson">lesson (Post-mortem / Meta-Lesson)</option>
-            <option value="handoff">handoff (Task Handoff & Next Steps)</option>
+            <option value="context">{{ t('chat.save_memory.kind.context') }}</option>
+            <option value="decision">{{ t('chat.save_memory.kind.decision') }}</option>
+            <option value="lesson">{{ t('chat.save_memory.kind.lesson') }}</option>
+            <option value="handoff">{{ t('chat.save_memory.kind.handoff') }}</option>
           </select>
         </div>
 
@@ -64,8 +64,8 @@
             v-model="formScope"
             class="w-full bg-botex-950 border border-botex-700 rounded-lg px-3 py-2 text-base sm:text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-sky-500 font-sans"
           >
-            <option value="local">local (project)</option>
-            <option value="global">global (user)</option>
+            <option value="local">{{ t('chat.save_memory.scope.local') }}</option>
+            <option value="global">{{ t('chat.save_memory.scope.global') }}</option>
           </select>
         </div>
       </div>
@@ -79,7 +79,7 @@
           id="stm-tags"
           v-model="formTags"
           type="text"
-          placeholder="chat, architecture, fastapi"
+          :placeholder="t('chat.save_memory.tags_placeholder')"
           class="w-full bg-botex-950 border border-botex-700 rounded-lg px-3 py-2 text-base sm:text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-sky-500 font-mono"
         />
       </div>
@@ -98,7 +98,7 @@
           id="stm-content"
           v-model="formContent"
           rows="6"
-          placeholder="Conversation transcript or summary notes in Markdown format..."
+          :placeholder="t('chat.save_memory.content_placeholder')"
           class="w-full bg-botex-950 border border-botex-700 rounded-lg p-3 text-base sm:text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-sky-500 font-mono leading-relaxed"
         ></textarea>
       </div>
@@ -112,7 +112,7 @@
           :disabled="isSubmitting"
           @click="handleClose"
         >
-          Cancel
+          {{ t('chat.save_memory.cancel') }}
         </button>
         <button
           type="button"

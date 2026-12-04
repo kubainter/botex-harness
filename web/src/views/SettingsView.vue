@@ -26,7 +26,7 @@
       <!-- Backend URL Input -->
       <div>
         <div class="mb-1 flex items-center justify-between">
-          <label for="settings-backend-url" class="text-xs font-medium text-slate-200">Backend URL</label>
+          <label for="settings-backend-url" class="text-xs font-medium text-slate-200">{{ t('settings.backend_url') }}</label>
           <button
             type="button"
             class="min-h-[44px] lg:min-h-[36px] inline-flex items-center text-xs text-cyan-300 hover:text-cyan-200"
@@ -50,7 +50,7 @@
       <!-- Master Bearer Token Input -->
       <div>
         <label for="settings-token" class="block text-xs font-medium text-slate-200 mb-1 flex items-center justify-between">
-          <span>Bearer Access Token</span>
+          <span>{{ t('settings.token') }}</span>
           <span class="text-slate-300 font-normal">
             {{ locale === 'pl' ? 'Opcjonalny w trybie lokalnym' : 'Optional on localhost' }}
           </span>
@@ -214,7 +214,7 @@
       <div class="flex items-center justify-between border-b border-botex-800 pb-3">
         <div class="flex items-center space-x-2">
           <SmartphoneIcon class="w-4 h-4 text-cyan-400" aria-hidden="true" />
-          <h3 class="text-sm font-semibold text-slate-100">PWA Runtime</h3>
+          <h3 class="text-sm font-semibold text-slate-100">{{ t('settings.pwa_runtime') }}</h3>
         </div>
         <div class="flex items-center space-x-2">
           <span v-if="pwaUpdateMsg" role="status" class="text-xs text-amber-300 font-mono">{{ pwaUpdateMsg }}</span>
@@ -227,19 +227,19 @@
 
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono">
         <div class="p-3 bg-botex-950 rounded-lg border border-botex-800">
-          <span class="block text-xs text-slate-300 uppercase">App Version</span>
+          <span class="block text-xs text-slate-300 uppercase">{{ t('settings.app_version') }}</span>
           <span class="text-sky-300 font-semibold font-mono">v{{ authStore.healthData?.version || '2.2.5' }}</span>
         </div>
         <div class="p-3 bg-botex-950 rounded-lg border border-botex-800">
-          <span class="block text-xs text-slate-300 uppercase">Service Worker</span>
-          <span class="text-emerald-300 font-semibold">Active & Precached</span>
+          <span class="block text-xs text-slate-300 uppercase">{{ t('settings.service_worker') }}</span>
+          <span class="text-emerald-300 font-semibold">{{ t('settings.active_precached') }}</span>
         </div>
         <div class="p-3 bg-botex-950 rounded-lg border border-botex-800">
-          <span class="block text-xs text-slate-300 uppercase">Display Mode</span>
-          <span class="text-cyan-300 font-semibold">Standalone Shell</span>
+          <span class="block text-xs text-slate-300 uppercase">{{ t('settings.display_mode') }}</span>
+          <span class="text-cyan-300 font-semibold">{{ t('settings.standalone_shell') }}</span>
         </div>
         <div class="p-3 bg-botex-950 rounded-lg border border-botex-800">
-          <span class="block text-xs text-slate-300 uppercase">Network Mode</span>
+          <span class="block text-xs text-slate-300 uppercase">{{ t('settings.network_mode') }}</span>
           <span :class="authStore.isOnline ? 'text-emerald-300' : 'text-amber-300'" class="font-semibold">
             {{ authStore.isOnline ? 'Online' : 'Offline Shell' }}
           </span>
@@ -304,33 +304,33 @@
             <div class="space-y-1">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="text-xs font-mono font-bold text-cyan-300">{{ sk.name }}</span>
-                <span class="px-1.5 py-0.5 rounded text-[11px] font-mono bg-botex-800 text-slate-200 border border-botex-700">
+                <span class="px-1.5 py-0.5 rounded text-xs font-mono bg-botex-800 text-slate-200 border border-botex-700">
                   v{{ sk.version || '1.0.0' }}
                 </span>
                 <span
                   v-for="tax in sk.taxonomy"
                   :key="tax"
-                  class="px-1.5 py-0.5 rounded text-[10px] uppercase font-mono bg-cyan-950/60 text-cyan-300 border border-cyan-800/60"
+                  class="px-1.5 py-0.5 rounded text-xs uppercase font-mono bg-cyan-950/60 text-cyan-300 border border-cyan-800/60"
                 >
                   {{ tax }}
                 </span>
                 <span
                   v-if="sk.audit_verdict === 'PASS'"
-                  class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-950/60 text-emerald-300 border border-emerald-700/60 flex items-center gap-1"
+                  class="px-1.5 py-0.5 rounded text-xs font-mono bg-emerald-950/60 text-emerald-300 border border-emerald-700/60 flex items-center gap-1"
                   :title="sk.audit_scanner ? `Audited by ${sk.audit_scanner} (Score: ${sk.audit_risk_score ?? 0})` : 'Verified'"
                 >
                   ✓ {{ locale === 'pl' ? 'Zweryfikowany' : 'Verified' }} (Score: {{ sk.audit_risk_score ?? 0 }})
                 </span>
                 <span
                   v-else-if="sk.audit_verdict === 'UNVERIFIED_NO_SCANNER'"
-                  class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700"
-                  title="Scanner not available during install"
+                  class="px-1.5 py-0.5 rounded text-xs font-mono bg-slate-800 text-slate-400 border border-slate-700"
+                  :title="t('settings.scanner_unavailable')"
                 >
                   {{ locale === 'pl' ? 'Niezweryfikowany' : 'Unverified' }}
                 </span>
                 <span
                   v-else-if="sk.audit_verdict"
-                  class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-950/60 text-amber-300 border border-amber-700/60"
+                  class="px-1.5 py-0.5 rounded text-xs font-mono bg-amber-950/60 text-amber-300 border border-amber-700/60"
                 >
                   {{ sk.audit_verdict }}
                 </span>
@@ -375,9 +375,9 @@
             </div>
           </div>
 
-          <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-botex-900 text-[11px] font-mono text-slate-400">
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-botex-900 text-xs font-mono text-slate-400">
             <div class="flex items-center space-x-2 truncate">
-              <span>Origin:</span>
+              <span>{{ t('settings.origin') }}</span>
               <a
                 v-if="sk.origin_repo && sk.origin_repo.startsWith('http')"
                 :href="sk.origin_repo"
@@ -426,7 +426,7 @@
       </div>
 
       <div v-if="pluginsStore.errorMessage" role="alert" class="p-3 rounded-lg border text-xs bg-rose-950/40 border-rose-700 text-rose-200">
-        {{ pluginsStore.errorMessage }}
+        {{ apiErrorMessage(pluginsStore.errorMessage, t) }}
       </div>
 
       <!-- Staging Gate: pending promotion decisions -->
@@ -455,7 +455,7 @@
             >
               {{ pl.requires_net ? (locale === 'pl' ? 'Wymaga sieci' : 'Network access') : 'Offline' }}
             </span>
-            <code class="text-[11px] text-slate-400">sha256:{{ pl.sha256.slice(0, 8) }}</code>
+            <code class="text-xs text-slate-400">sha256:{{ pl.sha256.slice(0, 8) }}</code>
           </div>
           <p class="text-xs text-slate-300">{{ pl.description }}</p>
           <div class="flex flex-wrap items-center gap-2 pt-1">
@@ -537,10 +537,10 @@
               >
                 {{ pl.requires_net ? (locale === 'pl' ? 'Wymaga sieci' : 'Network access') : 'Offline' }}
               </span>
-              <code class="text-[11px] text-slate-400">sha256:{{ pl.sha256.slice(0, 8) }}</code>
+              <code class="text-xs text-slate-400">sha256:{{ pl.sha256.slice(0, 8) }}</code>
             </div>
             <p class="text-xs text-slate-200">{{ pl.description }}</p>
-            <p class="text-[11px] text-slate-400 truncate" :title="pl.script_path"><code>{{ pl.script_path }}</code></p>
+            <p class="text-xs text-slate-400 truncate" :title="pl.script_path"><code>{{ pl.script_path }}</code></p>
 
             <details class="rounded-lg bg-botex-900/60 border border-botex-800 px-3 py-2">
               <summary class="cursor-pointer text-xs font-medium text-slate-300 hover:text-cyan-300 select-none">
@@ -549,15 +549,15 @@
               <div class="mt-2 space-y-2">
                 <div v-if="pl.example_usage?.input !== undefined">
                   <span class="block text-xs text-slate-400 mb-1">{{ locale === 'pl' ? 'Wejście (input)' : 'Example input' }}</span>
-                  <pre class="p-2 rounded bg-botex-950 border border-botex-800 text-[11px] text-slate-200 overflow-x-auto">{{ formatJson(pl.example_usage.input) }}</pre>
+                  <pre class="p-2 rounded bg-botex-950 border border-botex-800 text-xs text-slate-200 overflow-x-auto">{{ formatJson(pl.example_usage.input) }}</pre>
                 </div>
                 <div v-if="pl.example_usage?.output !== undefined">
                   <span class="block text-xs text-slate-400 mb-1">{{ locale === 'pl' ? 'Wynik (output)' : 'Example output' }}</span>
-                  <pre class="p-2 rounded bg-botex-950 border border-botex-800 text-[11px] text-slate-200 overflow-x-auto">{{ formatJson(pl.example_usage.output) }}</pre>
+                  <pre class="p-2 rounded bg-botex-950 border border-botex-800 text-xs text-slate-200 overflow-x-auto">{{ formatJson(pl.example_usage.output) }}</pre>
                 </div>
                 <div>
                   <span class="block text-xs text-slate-400 mb-1"><code>parameters_schema</code></span>
-                  <pre class="p-2 rounded bg-botex-950 border border-botex-800 text-[11px] text-slate-200 overflow-x-auto">{{ formatJson(pl.parameters_schema) }}</pre>
+                  <pre class="p-2 rounded bg-botex-950 border border-botex-800 text-xs text-slate-200 overflow-x-auto">{{ formatJson(pl.parameters_schema) }}</pre>
                 </div>
                 <p v-if="pl.reusability" class="text-xs text-slate-300">
                   <span class="text-slate-400">{{ locale === 'pl' ? 'Tryb życia:' : 'Lifecycle:' }}</span> {{ pl.reusability }}
@@ -723,6 +723,7 @@
 </template>
 
 <script setup lang="ts">
+import { apiErrorMessage } from '../api/errors'
 import { ref, computed, onMounted } from 'vue'
 import { useAuthStore } from '../stores/auth'
 import { useThemeStore } from '../stores/theme'
