@@ -18,7 +18,7 @@
         </span>
         <span class="text-xs font-mono text-slate-300 bg-botex-900 border border-botex-800 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
           <KeyIcon class="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
-          {{ swarm.activeLeasesCount }} {{ tr('leases', 'dzierżaw') }}
+          {{ swarm.activeLeasesCount }} {{ tn('hosts.pl.lease', swarm.activeLeasesCount) }}
         </span>
         <button
           type="button"
@@ -26,7 +26,7 @@
           @click="refreshAll()"
         >
           <RefreshCwIcon class="w-3.5 h-3.5" :class="{ 'animate-spin': swarm.loadingHosts }" aria-hidden="true" />
-          <span>{{ tr('Refresh', 'Odśwież') }}</span>
+          <span>{{ t('hosts.refresh') }}</span>
         </button>
       </div>
     </div>
@@ -39,7 +39,7 @@
     >
       <span class="font-mono truncate">{{ apiErrorMessage(swarm.error, t) }}</span>
       <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="refreshAll()">
-        {{ tr('Retry', 'Ponów') }}
+        {{ t('hosts.retry') }}
       </button>
     </div>
 
@@ -66,33 +66,33 @@
               <div class="flex flex-wrap items-center gap-2">
                 <h3 class="text-sm font-bold font-mono text-slate-100 break-all">{{ host.device_id }}</h3>
                 <Badge :variant="host.healthy ? 'success' : 'danger'">
-                  {{ host.healthy ? tr('healthy', 'sprawny') : tr('unhealthy', 'niesprawny') }}
+                  {{ host.healthy ? t('hosts.healthy') : t('hosts.unhealthy') }}
                 </Badge>
-                <Badge v-if="host.can_delegate" variant="info">{{ tr('delegable', 'delegowalny') }}</Badge>
+                <Badge v-if="host.can_delegate" variant="info">{{ t('hosts.delegable') }}</Badge>
               </div>
               <p v-if="host.workspace_ids.length" class="text-xs font-mono text-slate-400 mt-1 truncate">
-                {{ tr('workspace', 'przestrzeń') }}:
+                {{ t('hosts.workspace') }}:
                 <span class="text-slate-300">{{ host.workspace_ids.join(', ') }}</span>
               </p>
             </div>
             <span
               class="shrink-0 h-2.5 w-2.5 rounded-full mt-1"
               :class="host.healthy ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'"
-              :title="host.healthy ? tr('healthy', 'sprawny') : tr('unhealthy', 'niesprawny')"
+              :title="host.healthy ? t('hosts.healthy') : t('hosts.unhealthy')"
             />
           </div>
 
           <dl class="flex flex-wrap gap-x-5 gap-y-1.5 text-xs font-mono text-slate-400">
             <div class="flex items-center gap-1.5">
-              <dt class="uppercase tracking-wide">{{ tr('seen', 'widziany') }}</dt>
+              <dt class="uppercase tracking-wide">{{ t('hosts.seen') }}</dt>
               <dd class="text-slate-200">{{ formatRelativeMs(host.last_seen_at) }}</dd>
             </div>
             <div class="flex items-center gap-1.5">
-              <dt class="uppercase tracking-wide">{{ tr('uptime', 'połączono') }}</dt>
+              <dt class="uppercase tracking-wide">{{ t('hosts.uptime') }}</dt>
               <dd class="text-slate-200">{{ formatRelativeMs(host.connected_at) }}</dd>
             </div>
             <div v-if="host.pending_calls > 0" class="flex items-center gap-1.5">
-              <dt class="uppercase tracking-wide">{{ tr('pending', 'w toku') }}</dt>
+              <dt class="uppercase tracking-wide">{{ t('hosts.pending') }}</dt>
               <dd class="text-amber-300">{{ host.pending_calls }}</dd>
             </div>
             <div v-if="host.client_version" class="flex items-center gap-1.5">
@@ -254,7 +254,7 @@
                 </span>
                 <span class="flex items-center gap-2 shrink-0">
                   <span class="text-xs font-mono text-slate-400 bg-botex-900 border border-botex-800 rounded px-1.5 py-0.5">{{ harness.transport }}</span>
-                  <Badge :variant="harnessStatusVariant(harness.status)">{{ harness.status }}</Badge>
+                  <Badge :variant="harnessStatusVariant(harness.status)">{{ harnessStatusLabel(harness.status) }}</Badge>
                 </span>
               </div>
 
@@ -280,7 +280,7 @@
 
               <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs font-mono text-slate-400">
                 <span>
-                  {{ tr('last seen', 'ostatnio widziany') }}
+                  {{ t('hosts.last.seen') }}
                   <span :class="harness.status === 'stale' || harness.status === 'offline' ? 'text-amber-300' : 'text-slate-200'">
                     {{ harnessAge(harness) }}
                   </span>
@@ -303,7 +303,7 @@
         <div v-if="(swarm.leasesByHost[host.device_id] || []).length" class="border-t border-botex-800 px-4 py-3 space-y-1.5">
           <div class="text-xs font-semibold uppercase tracking-wider font-mono text-slate-300 flex items-center gap-1.5">
             <KeyIcon class="w-3 h-3 text-amber-400" aria-hidden="true" />
-            {{ tr('Active leases', 'Aktywne dzierżawy') }}
+            {{ t('hosts.active.leases') }}
           </div>
           <div
             v-for="lease in swarm.leasesByHost[host.device_id]"
@@ -326,14 +326,11 @@
         <ServerIcon class="w-5 h-5 text-slate-400" aria-hidden="true" />
       </div>
       <h3 class="mt-4 text-sm font-semibold text-slate-200">
-        {{ tr('No Edge hosts connected', 'Brak podłączonych hostów Edge') }}
+        {{ t('hosts.empty.title') }}
       </h3>
       <p class="mt-1.5 text-xs text-slate-400 max-w-sm mx-auto">
         {{
-          tr(
-            'Connect a device with an Edge runner to monitor its workspaces, harnesses, and leases here.',
-            'Podłącz urządzenie z runnerem Edge, aby monitorować tutaj jego przestrzenie robocze, harnessy i dzierżawy.'
-          )
+          t('hosts.empty.desc')
         }}
       </p>
     </div>
@@ -343,14 +340,14 @@
       <div class="flex flex-wrap items-center justify-between gap-3">
         <h3 class="text-base font-bold text-slate-100 flex items-center space-x-2">
           <KeyIcon class="w-4 h-4 text-amber-400" aria-hidden="true" />
-          <span>{{ tr('Access tokens', 'Tokeny dostępu') }}</span>
+          <span>{{ t('hosts.access.tokens') }}</span>
         </h3>
         <button
           type="button"
           class="min-h-[44px] lg:min-h-[32px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-200 transition flex items-center space-x-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
           @click="openTokenCreate()"
         >
-          {{ tr('Issue token', 'Wystaw token') }}
+          {{ t('hosts.issue.token') }}
         </button>
       </div>
 
@@ -366,14 +363,14 @@
         <table class="w-full text-xs font-mono">
           <thead>
             <tr class="text-left text-xs uppercase tracking-wider text-slate-300 border-b border-botex-800">
-              <th class="px-4 py-2.5">{{ tr('Label', 'Etykieta') }}</th>
-              <th class="px-4 py-2.5">{{ tr('Device', 'Urządzenie') }}</th>
-              <th class="px-4 py-2.5">{{ tr('Workspace', 'Przestrzeń') }}</th>
-              <th class="px-4 py-2.5">{{ tr('Scopes', 'Zakresy') }}</th>
-              <th class="px-4 py-2.5">{{ tr('Issued', 'Wystawiony') }}</th>
-              <th class="px-4 py-2.5">{{ tr('Expires', 'Wygasa') }}</th>
-              <th class="px-4 py-2.5">{{ tr('Status', 'Status') }}</th>
-              <th class="px-4 py-2.5 text-right">{{ tr('Actions', 'Akcje') }}</th>
+              <th class="px-4 py-2.5">{{ t('hosts.label') }}</th>
+              <th class="px-4 py-2.5">{{ t('hosts.device') }}</th>
+              <th class="px-4 py-2.5">{{ t('hosts.workspace.2') }}</th>
+              <th class="px-4 py-2.5">{{ t('hosts.scopes') }}</th>
+              <th class="px-4 py-2.5">{{ t('hosts.issued') }}</th>
+              <th class="px-4 py-2.5">{{ t('hosts.expires') }}</th>
+              <th class="px-4 py-2.5">{{ t('hosts.status') }}</th>
+              <th class="px-4 py-2.5 text-right">{{ t('hosts.actions') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -398,7 +395,7 @@
                   class="underline text-slate-300 hover:text-white px-1 py-1"
                   @click="confirmAction = { kind: 'upgrade', token: tok }"
                 >
-                  {{ tr('Upgrade', 'Zaktualizuj') }}
+                  {{ t('hosts.upgrade') }}
                 </button>
                 <button
                   v-if="!tok.revoked"
@@ -406,7 +403,7 @@
                   class="underline text-rose-300 hover:text-rose-200 px-1 py-1 ml-2"
                   @click="confirmAction = { kind: 'revoke', token: tok }"
                 >
-                  {{ tr('Revoke', 'Unieważnij') }}
+                  {{ t('hosts.revoke') }}
                 </button>
                 <span v-if="tok.revoked" class="text-slate-600">—</span>
               </td>
@@ -415,19 +412,19 @@
         </table>
       </div>
       <div v-else-if="!swarm.loadingTokens" class="rounded-xl border border-botex-800 bg-botex-900/40 px-4 py-3 text-xs text-slate-400">
-        {{ tr('No access tokens issued yet.', 'Brak wystawionych tokenów dostępu.') }}
+        {{ t('hosts.tokens.empty') }}
       </div>
 
       <!-- Issue token -->
       <Modal
         :is-open="showTokenCreate"
-        :title="tr('Issue access token', 'Wystaw token dostępu')"
+        :title="t('hosts.issue.access.token')"
         max-width="sm"
         @close="showTokenCreate = false"
       >
         <div class="space-y-3 text-xs">
           <label class="block space-y-1">
-            <span class="text-slate-300 font-mono">{{ tr('Device ID', 'ID urządzenia') }}</span>
+            <span class="text-slate-300 font-mono">{{ t('hosts.device.id') }}</span>
             <input
               v-model="tokenForm.device_id"
               type="text"
@@ -435,7 +432,7 @@
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-slate-300 font-mono">{{ tr('Workspace ID', 'ID przestrzeni') }}</span>
+            <span class="text-slate-300 font-mono">{{ t('hosts.workspace.id') }}</span>
             <input
               v-model="tokenForm.workspace_id"
               type="text"
@@ -443,7 +440,7 @@
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-slate-300 font-mono">{{ tr('Label (optional)', 'Etykieta (opcjonalnie)') }}</span>
+            <span class="text-slate-300 font-mono">{{ t('hosts.label.optional') }}</span>
             <input
               v-model="tokenForm.label"
               type="text"
@@ -451,7 +448,7 @@
             />
           </label>
           <fieldset class="space-y-1">
-            <legend class="text-slate-300 font-mono mb-1">{{ tr('Scopes', 'Zakresy') }}</legend>
+            <legend class="text-slate-300 font-mono mb-1">{{ t('hosts.scopes') }}</legend>
             <label
               v-for="scopeKey in TOKEN_SCOPE_KEYS"
               :key="scopeKey"
@@ -462,24 +459,24 @@
             </label>
           </fieldset>
           <label class="block space-y-1">
-            <span class="text-slate-300 font-mono">{{ tr('Validity', 'Ważność') }}</span>
+            <span class="text-slate-300 font-mono">{{ t('hosts.validity') }}</span>
             <select
               v-model.number="tokenForm.ttl_days"
               class="w-full rounded-lg bg-botex-950 border border-botex-800 px-3 py-2 text-slate-100 font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
             >
-              <option :value="1">{{ tr('1 day', '1 dzień') }}</option>
-              <option :value="7">{{ tr('7 days', '7 dni') }}</option>
-              <option :value="30">{{ tr('30 days', '30 dni') }}</option>
+              <option :value="1">{{ t('hosts.1.day') }}</option>
+              <option :value="7">{{ t('hosts.7.days') }}</option>
+              <option :value="30">{{ t('hosts.30.days') }}</option>
             </select>
           </label>
           <p v-if="tokenFormError" role="alert" class="text-rose-300">{{ apiErrorMessage(tokenFormError, t) }}</p>
         </div>
         <template #footer>
           <Button variant="secondary" size="sm" @click="showTokenCreate = false">
-            {{ tr('Cancel', 'Anuluj') }}
+            {{ t('hosts.cancel') }}
           </Button>
           <Button variant="primary" size="sm" :loading="swarm.tokenBusy" @click="submitIssueToken">
-            {{ tr('Issue', 'Wystaw') }}
+            {{ t('hosts.issue') }}
           </Button>
         </template>
       </Modal>
@@ -487,13 +484,13 @@
       <!-- One-time credential display -->
       <Modal
         :is-open="!!createdToken"
-        :title="tr('Token issued', 'Token wystawiony')"
+        :title="t('hosts.token.issued')"
         max-width="sm"
         @close="createdToken = null"
       >
         <div class="space-y-3 text-xs">
           <p class="text-amber-300 font-semibold">
-            {{ tr('Copy it now — it will not be shown again.', 'Skopiuj go teraz — nie zostanie pokazany ponownie.') }}
+            {{ t('hosts.token.copyWarning') }}
           </p>
           <pre class="p-3 rounded-lg bg-botex-950 border border-botex-800 text-emerald-300 break-all whitespace-pre-wrap font-mono select-all">{{ createdToken }}</pre>
           <button
@@ -501,12 +498,12 @@
             class="min-h-[44px] lg:min-h-[32px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-200 transition"
             @click="copyCreatedToken"
           >
-            {{ copied ? tr('Copied', 'Skopiowano') : tr('Copy', 'Kopiuj') }}
+            {{ copied ? t('hosts.copied') : t('hosts.copy') }}
           </button>
         </div>
         <template #footer>
           <Button variant="primary" size="sm" @click="createdToken = null">
-            {{ tr('Done', 'Gotowe') }}
+            {{ t('hosts.done') }}
           </Button>
         </template>
       </Modal>
@@ -554,11 +551,7 @@ import {
 } from 'lucide-vue-next'
 
 const swarm = useSwarmStore()
-const { locale, t } = useI18n()
-
-function tr(en: string, pl: string): string {
-  return locale.value === 'pl' ? pl : en
-}
+const { locale, t, tn, tc } = useI18n()
 
 interface GroupedHost {
   device_id: string
@@ -659,7 +652,7 @@ function workspaceCounts(hostId: string): string {
   const list = swarm.workspacesByHost[hostId]
   if (!list || !list.length) return ''
   const connectedCount = list.filter((w) => w.connected).length
-  return `${list.length} · ${connectedCount} ${tr('online', 'online')}`
+  return `${list.length} · ${connectedCount} ${t('hosts.online')}`
 }
 
 function workspaceStateVariant(state: string): 'success' | 'warning' | 'danger' | 'default' {
@@ -707,9 +700,9 @@ function deviceCapabilityPills(host: GroupedHost): Pill[] {
   const anyExec = host.sessions.some((s) => s.capabilities?.allow_exec)
   const anyDestructive = host.sessions.some((s) => s.capabilities?.allow_destructive)
   const anySpawn = host.sessions.some((s) => s.capabilities?.harness_spawn)
-  if (anyExec) pills.push({ label: tr('exec', 'exec'), on: true })
-  if (anySpawn) pills.push({ label: tr('spawn', 'spawn'), on: true })
-  if (anyDestructive) pills.push({ label: tr('destructive', 'destrukcja'), on: true })
+  if (anyExec) pills.push({ label: t('hosts.exec'), on: true })
+  if (anySpawn) pills.push({ label: t('hosts.spawn'), on: true })
+  if (anyDestructive) pills.push({ label: t('hosts.destructive'), on: true })
 
   const skillSet = new Map<string, string>()
   for (const s of host.sessions) {
@@ -721,18 +714,26 @@ function deviceCapabilityPills(host: GroupedHost): Pill[] {
   if (skillSet.size > 0 || host.sessions.some((s) => s.capabilities?.delegation?.enabled)) {
     const names = Array.from(skillSet.keys()).join(', ')
     pills.push({
-      label: tr(`delegation: ${skillSet.size} skills`, `delegacja: ${skillSet.size} umiejętności`),
+      label: `${t('hosts.pill.delegation')}: ${skillSet.size} ${tn('hosts.pl.skill', skillSet.size)}`,
       title: names || undefined
     })
   }
   const repCaps = host.sessions[0]?.capabilities
   if (Array.isArray(repCaps?.allowed_tools) && repCaps.allowed_tools.length) {
-    pills.push({ label: tr(`${repCaps.allowed_tools.length} tools`, `${repCaps.allowed_tools.length} narzędzi`) })
+    pills.push({ label: `${repCaps.allowed_tools.length} ${tn('hosts.pl.tool', repCaps.allowed_tools.length)}` })
   }
   if (typeof repCaps?.max_output_bytes === 'number' && repCaps.max_output_bytes > 0) {
     pills.push({ label: `${(repCaps.max_output_bytes / 1024).toFixed(0)} KiB out` })
   }
   return pills.slice(0, 8)
+}
+
+// Unknown status values fall through to the raw backend string deliberately -
+// better a visible untranslated enum than a silently wrong state.
+function harnessStatusLabel(status: string): string {
+  const key = `hosts.harness.status.${status}`
+  const translated = t(key)
+  return translated === key ? status : translated
 }
 
 function harnessStatusVariant(status: string): 'success' | 'warning' | 'danger' | 'default' {
@@ -766,11 +767,12 @@ function harnessCounts(hostId: string): string {
   if (!list || !list.length) return ''
   const counts = new Map<string, number>()
   for (const h of list) counts.set(h.status, (counts.get(h.status) || 0) + 1)
-  return [...counts.entries()].map(([s, n]) => `${n} ${s}`).join(' · ')
+  return [...counts.entries()].map(([s, n]) => `${n} ${harnessStatusLabel(s)}`).join(' · ')
 }
 
 function formatMetricNum(val: number): string {
-  return Number.isInteger(val) ? String(val) : val.toFixed(2).replace(/\.?0+$/, '')
+  const loc = locale.value === 'pl' ? 'pl-PL' : 'en-US'
+  return Number.isInteger(val) ? val.toLocaleString(loc) : val.toLocaleString(loc, { maximumFractionDigits: 2 })
 }
 
 function formatUnitSuffix(unit?: string): string {
@@ -844,7 +846,7 @@ function formatResetTime(resetAt: string): string {
   const parsed = Date.parse(resetAt)
   if (Number.isNaN(parsed)) return resetAt
   const diffS = Math.round((parsed - now.value) / 1000)
-  if (diffS <= 0) return tr('now', 'teraz')
+  if (diffS <= 0) return t('hosts.now')
   if (diffS < 60) return `${diffS}s`
   if (diffS < 3600) return `${Math.floor(diffS / 60)}m`
   if (diffS < 86400) return `${Math.floor(diffS / 3600)}h`
@@ -874,10 +876,10 @@ function harnessAge(harness: HostHarnessInfo): string {
         ? null
         : (now.value - Date.parse(harness.last_seen)) / 1000
   if (ageS === null) return harness.last_seen
-  if (ageS < 60) return tr(`${Math.max(0, Math.floor(ageS))}s ago`, `${Math.max(0, Math.floor(ageS))} s temu`)
-  if (ageS < 3600) return tr(`${Math.floor(ageS / 60)}m ago`, `${Math.floor(ageS / 60)} min temu`)
-  if (ageS < 86400) return tr(`${Math.floor(ageS / 3600)}h ago`, `${Math.floor(ageS / 3600)} godz. temu`)
-  return tr(`${Math.floor(ageS / 86400)}d ago`, `${Math.floor(ageS / 86400)} dni temu`)
+  if (ageS < 60) return tc('hosts.time.secAgo', Math.max(0, Math.floor(ageS)))
+  if (ageS < 3600) return tc('hosts.time.minAgo', Math.floor(ageS / 60))
+  if (ageS < 86400) return tc('hosts.time.hourAgo', Math.floor(ageS / 3600))
+  return tc('hosts.time.dayAgo', Math.floor(ageS / 86400))
 }
 
 function formatIsoAge(iso: string): string {
@@ -896,15 +898,15 @@ onUnmounted(() => clearInterval(tickTimer))
 function formatRelativeMs(ts: number): string {
   if (!Number.isFinite(ts) || ts <= 0) return '—'
   const diffS = Math.max(0, (now.value - ts) / 1000)
-  if (diffS < 60) return tr('just now', 'właśnie teraz')
-  if (diffS < 3600) return tr(`${Math.floor(diffS / 60)}m ago`, `${Math.floor(diffS / 60)} min temu`)
-  if (diffS < 86400) return tr(`${Math.floor(diffS / 3600)}h ago`, `${Math.floor(diffS / 3600)} godz. temu`)
-  return tr(`${Math.floor(diffS / 86400)}d ago`, `${Math.floor(diffS / 86400)} dni temu`)
+  if (diffS < 60) return t('hosts.just.now')
+  if (diffS < 3600) return tc('hosts.time.minAgo', Math.floor(diffS / 60))
+  if (diffS < 86400) return tc('hosts.time.hourAgo', Math.floor(diffS / 3600))
+  return tc('hosts.time.dayAgo', Math.floor(diffS / 86400))
 }
 
 function formatCountdown(expiresAt: number): string {
   const diffS = expiresAt - now.value / 1000
-  if (diffS <= 0) return tr('expired', 'wygasła')
+  if (diffS <= 0) return t('hosts.expired')
   if (diffS < 60) return `${Math.ceil(diffS)}s`
   if (diffS < 3600) return `${Math.floor(diffS / 60)}m`
   if (diffS < 86400) return `${Math.floor(diffS / 3600)}h`
@@ -937,26 +939,20 @@ const tokenForm = ref({
 
 const confirmTitle = computed(() => {
   const kind = confirmAction.value?.kind
-  if (kind === 'revoke') return tr('Revoke access token', 'Unieważnij token dostępu')
-  return tr('Upgrade access token', 'Zaktualizuj token dostępu')
+  if (kind === 'revoke') return t('hosts.revoke.access.token')
+  return t('hosts.upgrade.access.token')
 })
 
 const confirmBody = computed(() => {
   const kind = confirmAction.value?.kind
   if (kind === 'revoke') {
-    return tr(
-      'The device will lose access immediately and its edge session will be disconnected.',
-      'Urządzenie natychmiast straci dostęp, a jego sesja Edge zostanie rozłączona.'
-    )
+    return t('hosts.token.revokeBody')
   }
-  return tr(
-    'A replacement token is issued and the previous one is revoked in the same step.',
-    'Nowy token zostanie wystawiony, a poprzedni unieważniony w tym samym kroku.'
-  )
+  return t('hosts.token.upgradeBody')
 })
 
 const confirmLabel = computed(() =>
-  confirmAction.value?.kind === 'revoke' ? tr('Revoke', 'Unieważnij') : tr('Upgrade', 'Zaktualizuj')
+  confirmAction.value?.kind === 'revoke' ? t('hosts.revoke') : t('hosts.upgrade')
 )
 
 function openTokenCreate(): void {
@@ -973,16 +969,13 @@ function buildTokenBody(): {
 } | null {
   const device = tokenForm.value.device_id.trim()
   const ws = tokenForm.value.workspace_id.trim()
-  const idHint = tr(
-    'ID must be 1-128 characters: letters, digits, dash or underscore.',
-    'ID: 1-128 znaków — litery, cyfry, myślnik lub podkreślnik.'
-  )
+  const idHint = t('hosts.token.idHint')
   if (!device || !isOpaqueWorkspaceId(device)) {
-    tokenFormError.value = `${tr('Invalid device ID.', 'Nieprawidłowe ID urządzenia.')} ${idHint}`
+    tokenFormError.value = `${t('hosts.token.invalidDevice')} ${idHint}`
     return null
   }
   if (!ws || !isOpaqueWorkspaceId(ws)) {
-    tokenFormError.value = `${tr('Invalid workspace ID.', 'Nieprawidłowe ID przestrzeni.')} ${idHint}`
+    tokenFormError.value = `${t('hosts.token.invalidWorkspace')} ${idHint}`
     return null
   }
   const scopes = TOKEN_SCOPE_KEYS.filter((k) => tokenForm.value.scopes[k]).map((k) => `${k}:${ws}`)
@@ -1055,8 +1048,8 @@ function tokenStatusVariant(tok: EdgeTokenInfo): 'success' | 'warning' | 'danger
 }
 
 function tokenStatusLabel(tok: EdgeTokenInfo): string {
-  if (tok.revoked) return tr('revoked', 'unieważniony')
-  return tok.expires_at * 1000 > now.value ? tr('active', 'aktywny') : tr('expired', 'wygasły')
+  if (tok.revoked) return t('hosts.revoked')
+  return tok.expires_at * 1000 > now.value ? t('hosts.active') : t('hosts.expired')
 }
 
 // Initial load

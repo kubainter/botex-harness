@@ -43,8 +43,8 @@
           <button
             type="button"
             class="min-h-[44px] min-w-[44px] lg:min-h-[36px] lg:min-w-[36px] p-1.5 rounded bg-botex-950 border border-botex-700 text-slate-200 hover:border-sky-500/50 transition flex items-center justify-center"
-            :title="themeStore.isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'"
-            :aria-label="themeStore.isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'"
+            :title="themeStore.isDark ? t('shell.theme.toLight') : t('shell.theme.toDark')"
+            :aria-label="themeStore.isDark ? t('shell.theme.toLight') : t('shell.theme.toDark')"
             :aria-pressed="themeStore.isDark"
             @click="toggleTheme"
           >
@@ -185,8 +185,8 @@
           <button
             type="button"
             class="min-h-[44px] min-w-[44px] p-1.5 rounded bg-botex-950 border border-botex-700 text-slate-200 flex items-center justify-center transition hover:border-slate-500"
-            :title="themeStore.isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'"
-            :aria-label="themeStore.isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'"
+            :title="themeStore.isDark ? t('shell.theme.toLight') : t('shell.theme.toDark')"
+            :aria-label="themeStore.isDark ? t('shell.theme.toLight') : t('shell.theme.toDark')"
             :aria-pressed="themeStore.isDark"
             @click="toggleTheme"
           >
