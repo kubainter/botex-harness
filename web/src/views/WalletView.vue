@@ -14,7 +14,7 @@
 
       <div class="flex items-center gap-2 flex-wrap">
         <!-- Provider Segmented Control -->
-        <div class="flex items-center bg-botex-950 p-0.5 rounded-lg border border-botex-800 space-x-1">
+        <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1 bg-botex-950 p-0.5 rounded-lg border border-botex-800">
           <button
             v-for="prov in supportedProviders"
             :key="prov.id"
@@ -33,7 +33,7 @@
         </div>
 
         <!-- View Tabs -->
-        <div class="flex items-center bg-botex-950 p-0.5 rounded-lg border border-botex-800 space-x-1">
+        <div class="flex flex-wrap items-center gap-1 bg-botex-950 p-0.5 rounded-lg border border-botex-800">
           <button
             v-for="tab in tabs"
             :key="tab.value"
@@ -366,7 +366,7 @@
       <div class="border-t border-botex-800 p-4 space-y-4">
       <div class="flex justify-end">
         <!-- Role Filter Tabs -->
-        <div class="flex items-center bg-botex-950 p-0.5 rounded-lg border border-botex-800 space-x-1">
+        <div class="flex flex-wrap items-center gap-1 bg-botex-950 p-0.5 rounded-lg border border-botex-800">
           <button
             v-for="roleName in ['all', 'planner', 'coder', 'chat', 'reviewer'] as const"
             :key="roleName"
