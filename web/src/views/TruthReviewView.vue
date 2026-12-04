@@ -153,11 +153,13 @@
         :key="proposal.id"
         :ref="(el) => setCardRef(el, idx)"
         :proposal="proposal"
-        :focused="idx === focusedIndex"
+        :focused="keyboardMode && idx === focusedIndex"
+        :tabindex="idx === focusedIndex ? 0 : -1"
         :is-submitting="store.submittingIds.has(proposal.id)"
         :memory-loader="loadMemory"
         @decide="onDecide"
         @inspect="inspectMemory"
+        @focusin="onCardFocusIn(idx)"
       />
     </div>
 
@@ -264,10 +266,18 @@ interface CardHandle {
 }
 
 const focusedIndex = ref(0)
+// Ring and roving focus activate only after explicit keyboard intent: the first
+// card must not look "selected" to a pointer user who never asked for triage mode.
+const keyboardMode = ref(false)
 const cardRefs: (CardHandle | null)[] = []
 
 function setCardRef(el: unknown, idx: number) {
   cardRefs[idx] = (el as CardHandle | null) ?? null
+}
+
+// Tabbing into a card syncs the roving index so j/k continues from where focus is.
+function onCardFocusIn(idx: number) {
+  if (idx !== focusedIndex.value) focusedIndex.value = idx
 }
 
 watch(proposals, (list) => {
@@ -277,8 +287,11 @@ watch(proposals, (list) => {
 function moveFocus(delta: number) {
   const len = proposals.value.length
   if (!len) return
+  keyboardMode.value = true
   focusedIndex.value = (focusedIndex.value + delta + len) % len
-  cardRefs[focusedIndex.value]?.$el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  const el = cardRefs[focusedIndex.value]?.$el
+  el?.focus()
+  el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -306,10 +319,12 @@ function onTriageKeydown(e: KeyboardEvent) {
       e.preventDefault()
       break
     case 'a':
+      keyboardMode.value = true
       card?.triggerAccept()
       e.preventDefault()
       break
     case 'r':
+      keyboardMode.value = true
       card?.triggerReject()
       e.preventDefault()
       break

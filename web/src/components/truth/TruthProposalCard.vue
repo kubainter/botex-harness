@@ -1,7 +1,8 @@
 <template>
-  <div
-    class="rounded-xl border bg-botex-900 p-4 shadow-lg transition-all"
+  <article
+    class="rounded-xl border bg-botex-900 p-4 shadow-lg transition-all focus:outline-none"
     :class="focused ? 'border-cyan-500/70 ring-2 ring-cyan-500/40' : 'border-botex-700 hover:border-slate-600'"
+    :aria-labelledby="`${proposal.id}-title`"
   >
     <!-- Header -->
     <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -21,8 +22,10 @@
           <div class="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              :id="`${proposal.id}-title`"
               class="text-sm font-semibold text-cyan-300 font-mono truncate hover:text-cyan-200 underline decoration-cyan-700/60 underline-offset-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60 rounded"
               :title="t('truth.inspectSource')"
+              :aria-label="t('truth.inspectTarget').replace('{id}', proposal.target_id)"
               @click="emit('inspect', proposal.target_id)"
             >
               {{ proposal.target_id }}
@@ -88,6 +91,7 @@
         type="button"
         class="min-h-[28px] px-1.5 py-0.5 rounded bg-botex-950 border border-botex-800 text-xs font-mono text-cyan-300 hover:border-cyan-700 hover:text-cyan-200 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
         :title="t('truth.inspectSource')"
+        :aria-label="t('truth.inspectSourceOf').replace('{id}', src)"
         @click="emit('inspect', src)"
       >{{ src }}</button>
     </div>
@@ -109,6 +113,7 @@
         <!-- Reject button (two-step) -->
         <button
           v-if="!showRejectConfirm"
+          ref="rejectStartBtn"
           type="button"
           :disabled="isSubmitting"
           class="min-h-[44px] lg:min-h-[36px] px-3.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 text-rose-200 border border-rose-700/60 text-xs font-medium transition active:scale-95 flex items-center space-x-1 disabled:opacity-50"
@@ -122,9 +127,12 @@
                separated from the slot the original button occupied: an accidental
                double-click on the same pixels cannot arm+commit in one gesture. -->
           <button
+            ref="rejectConfirmBtn"
             type="button"
-            :disabled="isSubmitting || confirmCooldown"
+            :disabled="isSubmitting"
+            :aria-disabled="confirmCooldown || undefined"
             class="mr-auto min-h-[44px] lg:min-h-[36px] px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition active:scale-95 flex items-center space-x-1 disabled:opacity-50"
+            :class="{ 'opacity-60 cursor-not-allowed': confirmCooldown }"
             @click="onReject"
           >
             <XCircleIcon class="w-3.5 h-3.5" aria-hidden="true" />
@@ -145,6 +153,7 @@
              note and decisions are final server-side. -->
         <template v-if="proposal.applied || !showAcceptConfirm">
           <button
+            ref="acceptStartBtn"
             type="button"
             :disabled="isSubmitting"
             class="min-h-[44px] lg:min-h-[36px] px-4 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold transition active:scale-95 flex items-center space-x-1.5 disabled:opacity-50"
@@ -157,9 +166,12 @@
         <template v-else>
           <!-- Same spatial separation as the reject confirm: left end of the row. -->
           <button
+            ref="acceptConfirmBtn"
             type="button"
-            :disabled="isSubmitting || confirmCooldown"
+            :disabled="isSubmitting"
+            :aria-disabled="confirmCooldown || undefined"
             class="mr-auto min-h-[44px] lg:min-h-[36px] px-4 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold transition active:scale-95 flex items-center space-x-1.5 disabled:opacity-50"
+            :class="{ 'opacity-60 cursor-not-allowed': confirmCooldown }"
             @click="onAcceptConfirm"
           >
             <CheckCircleIcon class="w-3.5 h-3.5" aria-hidden="true" />
@@ -176,11 +188,11 @@
         </template>
       </div>
     </div>
-  </div>
+  </article>
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onUnmounted, ref } from 'vue'
 import type { MemoryEntry, TruthProposal } from '../../api/types'
 import { useI18n } from '../../i18n'
 import Badge from '../common/Badge.vue'
@@ -307,14 +319,29 @@ function clearGuards() {
   confirmCooldown.value = false
 }
 
+// Focus must follow the arm/disarm swaps: the armed button unmounts the
+// original one, and without intervention focus falls to <body>.
+const acceptStartBtn = ref<HTMLButtonElement | null>(null)
+const acceptConfirmBtn = ref<HTMLButtonElement | null>(null)
+const rejectStartBtn = ref<HTMLButtonElement | null>(null)
+const rejectConfirmBtn = ref<HTMLButtonElement | null>(null)
+
+// Reads the ref inside nextTick: the target button only exists after the
+// arm/disarm swap renders, so reading .value before that always yields null.
+function focusEl(elRef: { value: HTMLButtonElement | null }) {
+  nextTick(() => elRef.value?.focus())
+}
+
 function disarmAccept() {
   showAcceptConfirm.value = false
   clearGuards()
+  focusEl(acceptStartBtn)
 }
 
 function disarmReject() {
   showRejectConfirm.value = false
   clearGuards()
+  focusEl(rejectStartBtn)
 }
 
 onUnmounted(clearGuards)
@@ -327,9 +354,12 @@ function onAccept() {
   showRejectConfirm.value = false
   showAcceptConfirm.value = true
   armGuards()
+  focusEl(acceptConfirmBtn)
 }
 
 function onAcceptConfirm() {
+  // aria-disabled keeps the button focusable, so the click guard lives here.
+  if (confirmCooldown.value) return
   showAcceptConfirm.value = false
   clearGuards()
   emit('decide', props.proposal.id, 'accept')
@@ -339,9 +369,11 @@ function onRejectStart() {
   showAcceptConfirm.value = false
   showRejectConfirm.value = true
   armGuards()
+  focusEl(rejectConfirmBtn)
 }
 
 function onReject() {
+  if (confirmCooldown.value) return
   showRejectConfirm.value = false
   clearGuards()
   emit('decide', props.proposal.id, 'reject')
