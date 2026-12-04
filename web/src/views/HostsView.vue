@@ -12,11 +12,11 @@
         </p>
       </div>
       <div class="flex items-center gap-2 flex-wrap">
-        <span class="text-xs font-mono text-slate-300 bg-botex-900 border border-botex-800 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+        <span class="text-xs text-slate-300 bg-botex-900 border border-botex-800 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
           <RadioIcon class="w-3.5 h-3.5" :class="healthyHostCount ? 'text-emerald-400' : 'text-slate-500'" aria-hidden="true" />
           {{ fleetCountLabel }}
         </span>
-        <span class="text-xs font-mono text-slate-300 bg-botex-900 border border-botex-800 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+        <span class="text-xs text-slate-300 bg-botex-900 border border-botex-800 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
           <KeyIcon class="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
           {{ swarm.activeLeasesCount }} {{ tn('hosts.pl.lease', swarm.activeLeasesCount) }}
         </span>
@@ -70,7 +70,7 @@
                 </Badge>
                 <Badge v-if="host.can_delegate" variant="info">{{ t('hosts.delegable') }}</Badge>
               </div>
-              <p v-if="host.workspace_ids.length" class="text-xs font-mono text-slate-400 mt-1 truncate">
+              <p v-if="host.workspace_ids.length" class="text-xs text-slate-400 mt-1 truncate">
                 {{ t('hosts.workspace') }}:
                 <span class="text-slate-300">{{ host.workspace_ids.join(', ') }}</span>
               </p>
@@ -120,7 +120,7 @@
             class="w-full min-h-[44px] px-4 py-2 flex items-center justify-between gap-2 text-left hover:bg-botex-800/40 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/60"
             @click="toggleHostDetails(host.device_id, 'workspaces')"
           >
-            <span class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider font-mono text-slate-300">
+            <span class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
               <LayersIcon class="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
               {{ t('hosts.workspaces.title') }}
               <span v-if="workspaceCounts(host.device_id)" class="font-normal normal-case tracking-normal text-slate-400">
@@ -211,7 +211,7 @@
             class="w-full min-h-[44px] px-4 py-2 flex items-center justify-between gap-2 text-left hover:bg-botex-800/40 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/60"
             @click="toggleHostDetails(host.device_id, 'harnesses')"
           >
-            <span class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider font-mono text-slate-300">
+            <span class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
               <CpuIcon class="w-3.5 h-3.5" aria-hidden="true" />
               {{ t('hosts.harnesses.title') }}
               <span v-if="harnessCounts(host.device_id)" class="font-normal normal-case tracking-normal text-slate-400">
@@ -266,7 +266,7 @@
               </div>
 
               <!-- Per-harness limits telemetry -->
-              <div class="flex flex-wrap items-center justify-between gap-2 rounded bg-botex-900/70 border border-botex-800/80 px-2.5 py-1.5 text-xs font-mono">
+              <div class="flex flex-wrap items-center justify-between gap-2 rounded bg-botex-900/70 border border-botex-800/80 px-2.5 py-1.5 text-xs">
                 <div class="flex flex-wrap items-center gap-2 min-w-0">
                   <GaugeIcon class="w-3.5 h-3.5 shrink-0 text-cyan-400" aria-hidden="true" />
                   <span class="text-slate-400">{{ t('hosts.limits.label') }}:</span>
@@ -308,7 +308,7 @@
 
         <!-- Active leases on this host -->
         <div v-if="(swarm.leasesByHost[host.device_id] || []).length" class="border-t border-botex-800 px-4 py-3 space-y-1.5">
-          <div class="text-xs font-semibold uppercase tracking-wider font-mono text-slate-300 flex items-center gap-1.5">
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
             <KeyIcon class="w-3 h-3 text-amber-400" aria-hidden="true" />
             {{ t('hosts.active.leases') }}
           </div>
@@ -383,9 +383,9 @@
           <tbody>
             <tr v-for="tok in swarm.edgeTokens" :key="tok.jti" class="border-b border-botex-800/60 last:border-0">
               <td class="px-4 py-2.5 text-slate-100">{{ tok.label || '—' }}</td>
-              <td class="px-4 py-2.5 text-slate-300 break-all max-w-[160px]">{{ tok.device_id }}</td>
-              <td class="px-4 py-2.5 text-slate-300 break-all max-w-[160px]">{{ tok.workspace_id }}</td>
-              <td class="px-4 py-2.5 text-slate-400 max-w-[220px] truncate" :title="tok.scopes.join(', ')">
+              <td class="px-4 py-2.5 font-mono text-slate-300 break-all max-w-[160px]">{{ tok.device_id }}</td>
+              <td class="px-4 py-2.5 font-mono text-slate-300 break-all max-w-[160px]">{{ tok.workspace_id }}</td>
+              <td class="px-4 py-2.5 font-mono text-slate-400 max-w-[220px] truncate" :title="tok.scopes.join(', ')">
                 {{ tok.scopes.join(', ') }}
               </td>
               <td class="px-4 py-2.5 text-slate-400 whitespace-nowrap">{{ formatEpoch(tok.issued_at) }}</td>
@@ -746,7 +746,7 @@ function workspaceCounts(hostId: string): string {
   const list = swarm.workspacesByHost[hostId]
   if (!list || !list.length) return ''
   const connectedCount = list.filter((w) => w.connected).length
-  return `${list.length} · ${connectedCount} ${t('hosts.online')}`
+  return `${connectedCount}/${list.length} ${t('hosts.online')}`
 }
 
 function workspaceStateVariant(state: string): 'success' | 'warning' | 'danger' | 'default' {
