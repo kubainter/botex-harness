@@ -31,7 +31,7 @@
             <Badge v-if="proposal.legacy" variant="warning">{{ t('truth.badge.legacy') }}</Badge>
             <Badge v-if="confidenceKey" :variant="confidenceVariant">{{ t(`truth.confidence.${confidenceKey}`) }}</Badge>
           </div>
-          <p class="text-xs text-slate-300 mt-0.5">
+          <p class="text-xs mt-0.5" :class="createdLabelDegraded ? 'text-amber-300' : 'text-slate-300'">
             {{ createdLabel }}
             <span v-if="proposal.cluster_size" class="ml-2">{{ t('truth.meta.cluster') }}: {{ proposal.cluster_size }}</span>
             <span v-if="proposal.prompt_version" class="ml-2 font-mono text-slate-400">{{ proposal.prompt_version }}</span>
@@ -194,6 +194,11 @@ const confidenceVariant = computed<'success' | 'warning' | 'danger'>(() => {
     default:
       return 'danger'
   }
+})
+
+const createdLabelDegraded = computed(() => {
+  const raw = props.proposal.created_at
+  return Boolean(raw) && Number.isNaN(new Date(raw).getTime())
 })
 
 const createdLabel = computed(() => {
