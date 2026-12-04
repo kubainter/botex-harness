@@ -181,10 +181,7 @@
             @change="$emit('update:kind', ($event.target as HTMLSelectElement).value)"
           >
             <option value="">{{ locale === 'pl' ? 'Wszystkie typy' : 'All Types' }}</option>
-            <option value="context">Context{{ kindSuffix('context') }}</option>
-            <option value="decision">Architectural Decision{{ kindSuffix('decision') }}</option>
-            <option value="lesson">Meta Lesson{{ kindSuffix('lesson') }}</option>
-            <option value="handoff">Handoff{{ kindSuffix('handoff') }}</option>
+            <option v-for="kind in kindOptions" :key="kind" :value="kind">{{ kindLabel(kind) }}{{ kindSuffix(kind) }}</option>
           </select>
         </div>
       </div>
@@ -234,6 +231,21 @@ defineEmits<{
 
 const { locale } = useI18n()
 
+const BASE_KIND_OPTIONS = ['context', 'decision', 'lesson', 'handoff']
+const kindOptions = computed(() => {
+  const kinds = new Set(Object.keys(props.kindCounts || {}))
+  if (kinds.size === 0) for (const kind of BASE_KIND_OPTIONS) kinds.add(kind)
+  return [...kinds].sort()
+})
+function kindLabel(kind: string): string {
+  const labels: Record<string, string> = {
+    context: 'Context',
+    decision: 'Architectural Decision',
+    lesson: 'Meta Lesson',
+    handoff: 'Handoff',
+  }
+  return labels[kind] || kind
+}
 function kindSuffix(k: string): string {
   const n = props.kindCounts?.[k]
   return n ? ` (${n})` : ''

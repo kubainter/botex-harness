@@ -68,6 +68,14 @@
       <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="refreshCurrentView">{{ t('refresh') }}</button>
     </div>
 
+    <div
+      v-if="actionNotice"
+      role="status"
+      class="p-3 rounded-xl bg-emerald-950/40 border border-emerald-700/50 text-xs text-emerald-200"
+    >
+      {{ actionNotice }}
+    </div>
+
     <!-- Curator Status Banner / Card -->
     <div
       v-if="curatorStatus"
@@ -108,7 +116,7 @@
             type="button"
             :disabled="isCuratorRunning"
             class="min-h-[44px] lg:min-h-[32px] px-3 py-1 rounded-lg bg-botex-800 hover:bg-botex-700 border border-botex-700 text-xs font-medium text-slate-200 transition flex items-center space-x-1.5 disabled:opacity-50"
-            @click="handleRunCurator"
+            @click="showCuratorConfirm = true"
           >
             <RefreshCwIcon class="w-3.5 h-3.5 text-cyan-400" :class="{ 'animate-spin': isCuratorRunning }" aria-hidden="true" />
             <span>{{ isCuratorRunning ? (locale === 'pl' ? 'Analiza w toku...' : 'Curating...') : (locale === 'pl' ? 'Uruchom Kuratora' : 'Run Curator') }}</span>
@@ -129,6 +137,16 @@
         <span v-if="curatorStatus.last_run_timestamp" class="text-slate-400">
           {{ locale === 'pl' ? 'Ostatni audyt' : 'Last run' }}: {{ new Date(curatorStatus.last_run_timestamp).toLocaleTimeString() }}
         </span>
+      </div>
+
+      <div
+        v-if="lastCuratorRunResult"
+        role="status"
+        class="rounded-lg bg-cyan-950/30 border border-cyan-800/40 px-2.5 py-1.5 text-[11px] text-cyan-100"
+      >
+        <span class="font-semibold">{{ t('memory.curator.last_result') }}</span>
+        <span v-if="lastCuratorRunResult.status" class="font-mono text-cyan-300/90">[{{ lastCuratorRunResult.status }}]</span>
+        <span>{{ lastCuratorRunResult.summary }}</span>
       </div>
 
       <div
@@ -332,13 +350,33 @@
       @confirm="handleDeleteSelectedNode"
     />
 
+    <ConfirmDialog
+      :open="showCuratorConfirm"
+      :title="t('memory.curator.confirm_title')"
+      :body="t('memory.curator.confirm_body')"
+      :confirm-label="t('memory.curator.confirm_run')"
+      :danger="false"
+      :busy="isCuratorRunning"
+      @close="showCuratorConfirm = false"
+      @confirm="handleRunCurator"
+    />
+
+    <ConfirmDialog
+      :open="showDiscardEntryConfirm"
+      :title="t('memory.entry.discard_title')"
+      :body="t('memory.entry.discard_body')"
+      :confirm-label="t('memory.entry.discard_confirm')"
+      @close="showDiscardEntryConfirm = false"
+      @confirm="discardEntryChanges"
+    />
+
     <!-- Create Memory Modal -->
     <Modal
       :is-open="showCreateModal"
       :title="isEditingEntry ? (locale === 'pl' ? 'Edytuj notatkę w pamięci' : 'Edit Memory Note') : (locale === 'pl' ? 'Zapisz notatkę w pamięci' : 'Save Note to Memory Vault')"
       :subtitle="isEditingEntry ? `ID: ${newEntry.memory_id}` : (locale === 'pl' ? 'Notatki są automatycznie indeksowane z wikilinkami [[target]] w Obsidianie.' : 'Notes are indexed with [[target]] wikilinks in Obsidian.')"
       max-width="xl"
-      @close="showCreateModal = false"
+      @close="requestCloseEntryModal"
     >
       <form @submit.prevent="handleSaveMemory" class="space-y-4 text-xs">
         <Input
@@ -358,10 +396,7 @@
               v-model="newEntry.kind"
               class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg p-2 text-base sm:text-xs text-slate-100"
             >
-              <option value="context">Context (Background)</option>
-              <option value="decision">Architectural Decision</option>
-              <option value="lesson">Meta Lesson</option>
-              <option value="handoff">Handoff Notes</option>
+              <option v-for="kind in entryKindOptions" :key="kind" :value="kind">{{ kindLabel(kind) }}</option>
             </select>
           </div>
 
@@ -428,7 +463,7 @@
       </form>
 
       <template #footer>
-        <Button variant="secondary" size="sm" @click="showCreateModal = false">{{ t('cancel') }}</Button>
+        <Button variant="secondary" size="sm" @click="requestCloseEntryModal">{{ t('cancel') }}</Button>
         <Button
           variant="primary"
           size="sm"
@@ -486,11 +521,19 @@ const {
 
 const { locale, t } = useI18n()
 
+const showCuratorConfirm = ref(false)
+const lastCuratorRunResult = ref<{ status?: string; summary?: string } | null>(null)
 async function handleRunCurator() {
   try {
-    await memoryStore.triggerCuratorRun()
+    const res = await memoryStore.triggerCuratorRun()
+    lastCuratorRunResult.value = {
+      status: typeof res?.status === 'string' ? res.status : undefined,
+      summary: typeof res?.summary === 'string' ? res.summary : curatorStatus.value?.summary,
+    }
+    showCuratorConfirm.value = false
   } catch (err) {
     console.warn('Manual curator run failed:', err)
+    showCuratorConfirm.value = false
   }
 }
 
@@ -502,8 +545,19 @@ const deletingNode = ref(false)
 
 const nodeContent = ref<string>('')
 const nodeBacklinks = ref<BacklinkItem[]>([])
-const rawTags = ref('architecture, pkm')
+const rawTags = ref('')
 const hideReceipts = ref(false)
+const showDiscardEntryConfirm = ref(false)
+const actionNotice = ref('')
+let actionNoticeTimer: ReturnType<typeof setTimeout> | null = null
+function showActionNotice(message: string) {
+  actionNotice.value = message
+  if (actionNoticeTimer) clearTimeout(actionNoticeTimer)
+  actionNoticeTimer = setTimeout(() => {
+    actionNotice.value = ''
+    actionNoticeTimer = null
+  }, 4000)
+}
 
 const newEntry = ref<MemorySaveRequest>({
   title: '',
@@ -515,6 +569,49 @@ const newEntry = ref<MemorySaveRequest>({
 })
 
 const isEditingEntry = computed(() => Boolean(newEntry.value.memory_id))
+const BASE_KIND_OPTIONS = ['context', 'decision', 'lesson', 'handoff']
+const entryKindOptions = computed(() => {
+  const kinds = new Set(Object.keys(kindCounts.value))
+  for (const kind of BASE_KIND_OPTIONS) kinds.add(kind)
+  if (newEntry.value.kind) kinds.add(newEntry.value.kind)
+  return [...kinds].sort()
+})
+function kindLabel(kind: string): string {
+  const labels: Record<string, string> = {
+    context: 'Context (Background)',
+    decision: 'Architectural Decision',
+    lesson: 'Meta Lesson',
+    handoff: 'Handoff Notes',
+  }
+  return labels[kind] || kind
+}
+const entryFormSnapshot = ref('')
+function snapshotEntryForm(): string {
+  return JSON.stringify({
+    title: newEntry.value.title,
+    content: newEntry.value.content,
+    kind: newEntry.value.kind,
+    scope: newEntry.value.scope,
+    project: newEntry.value.project || '',
+    memory_id: newEntry.value.memory_id || '',
+    rawTags: rawTags.value,
+  })
+}
+function captureEntryFormSnapshot() {
+  entryFormSnapshot.value = snapshotEntryForm()
+}
+const entryFormDirty = computed(() => showCreateModal.value && snapshotEntryForm() !== entryFormSnapshot.value)
+function requestCloseEntryModal() {
+  if (entryFormDirty.value) {
+    showDiscardEntryConfirm.value = true
+    return
+  }
+  showCreateModal.value = false
+}
+function discardEntryChanges() {
+  showDiscardEntryConfirm.value = false
+  showCreateModal.value = false
+}
 
 function isTaskReceipt(tags: string[] | undefined, id: string): boolean {
   if (id.startsWith('mem_task_')) return true
@@ -718,7 +815,8 @@ function openCreateModal() {
     workspace_dir: '.',
     memory_id: undefined
   }
-  rawTags.value = 'architecture, pkm'
+  rawTags.value = ''
+  captureEntryFormSnapshot()
   showCreateModal.value = true
 }
 
@@ -740,6 +838,7 @@ function handleEditSelectedNode() {
   rawTags.value = (selectedNode.value.tags || []).join(', ')
   showNodeDeleteConfirm.value = false
   showNodeModal.value = false
+  captureEntryFormSnapshot()
   showCreateModal.value = true
 }
 
@@ -764,9 +863,12 @@ async function handleSaveMemory() {
 }
 
 async function handleDeleteCard(entry: MemoryEntry) {
-  await memoryStore.deleteEntry(entry.memory_id, entry.scope || 'local')
-  if (viewMode.value === 'graph') {
-    memoryStore.fetchGraph()
+  const ok = await memoryStore.deleteEntry(entry.memory_id, entry.scope || 'local')
+  if (ok) {
+    showActionNotice(t('memory.notice.deleted'))
+    if (viewMode.value === 'graph') {
+      memoryStore.fetchGraph()
+    }
   }
 }
 
@@ -780,6 +882,7 @@ async function handleDeleteSelectedNode() {
       showNodeDeleteConfirm.value = false
       showNodeModal.value = false
       selectedNode.value = null
+      showActionNotice(t('memory.notice.deleted'))
       if (viewMode.value === 'graph') {
         memoryStore.fetchGraph()
       } else {

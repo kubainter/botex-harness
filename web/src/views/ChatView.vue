@@ -1,7 +1,14 @@
 <template>
   <div class="h-full flex flex-row overflow-hidden bg-botex-950">
     <!-- Primary Chat Column -->
-    <div class="flex-1 min-w-0 h-full flex flex-col">
+    <div class="flex-1 min-w-0 h-full flex flex-col relative">
+      <div
+        v-if="sessionNotice"
+        role="status"
+        class="absolute left-3 right-3 top-3 z-20 rounded-lg border border-emerald-700/50 bg-emerald-950/90 px-3 py-2 text-xs text-emerald-200 shadow-lg"
+      >
+        {{ sessionNotice }}
+      </div>
       <ChatWindow
         @convert-to-task="onConvertToTask"
         @switch-mode="onSwitchMode"
@@ -344,6 +351,16 @@ const activeTab = ref<'inspector' | 'history'>('inspector')
 const historyFilter = ref('')
 const pendingDeleteSessionId = ref<string | null>(null)
 const deletingSession = ref(false)
+const sessionNotice = ref('')
+let sessionNoticeTimer: ReturnType<typeof setTimeout> | null = null
+function showSessionNotice(message: string) {
+  sessionNotice.value = message
+  if (sessionNoticeTimer) clearTimeout(sessionNoticeTimer)
+  sessionNoticeTimer = setTimeout(() => {
+    sessionNotice.value = ''
+    sessionNoticeTimer = null
+  }, 4000)
+}
 
 const filteredSessions = computed(() => {
   const q = historyFilter.value.trim().toLowerCase()
@@ -372,6 +389,7 @@ async function confirmDeleteSession() {
   deletingSession.value = true
   try {
     await chatStore.deleteSession(sessionId)
+    showSessionNotice(t('chat.history.deleted'))
   } finally {
     deletingSession.value = false
     pendingDeleteSessionId.value = null
