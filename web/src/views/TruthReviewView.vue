@@ -178,11 +178,11 @@
         <dl class="flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-slate-400">
           <div class="flex items-center gap-1.5">
             <dt class="uppercase tracking-wide">{{ t('truth.memory.kind') }}</dt>
-            <dd class="text-slate-200">{{ inspectEntry.kind }}</dd>
+            <dd class="text-slate-200">{{ memoryMetaLabel('kind', inspectEntry.kind) }}</dd>
           </div>
           <div v-if="inspectEntry.status" class="flex items-center gap-1.5">
             <dt class="uppercase tracking-wide">{{ t('truth.memory.status') }}</dt>
-            <dd class="text-slate-200">{{ inspectEntry.status }}</dd>
+            <dd class="text-slate-200">{{ memoryMetaLabel('status', inspectEntry.status) }}</dd>
           </div>
           <div v-if="inspectEntry.confidence !== null && inspectEntry.confidence !== undefined" class="flex items-center gap-1.5">
             <dt class="uppercase tracking-wide">{{ t('truth.memory.confidence') }}</dt>
@@ -190,7 +190,7 @@
           </div>
           <div v-if="inspectEntry.origin" class="flex items-center gap-1.5">
             <dt class="uppercase tracking-wide">{{ t('truth.memory.origin') }}</dt>
-            <dd class="text-slate-200">{{ inspectEntry.origin }}</dd>
+            <dd class="text-slate-200">{{ memoryMetaLabel('origin', inspectEntry.origin) }}</dd>
           </div>
         </dl>
         <div class="border-t border-botex-800 pt-3 text-xs text-slate-200 leading-relaxed whitespace-pre-wrap max-h-[50vh] overflow-y-auto">{{ inspectEntry.content }}</div>
@@ -335,6 +335,14 @@ async function onDecide(proposalId: string, decision: 'accept' | 'reject') {
 onUnmounted(() => {
   if (feedbackTimer) clearTimeout(feedbackTimer)
 })
+
+// Memory metadata enums arrive as raw backend values; translate known ones
+// and deliberately fall back to raw for unknown values rather than hiding state.
+function memoryMetaLabel(group: 'kind' | 'status' | 'origin', value: string): string {
+  const key = `truth.memory.value.${group}.${value}`
+  const translated = t(key)
+  return translated === key ? value : translated
+}
 
 // --- Source note inspection -------------------------------------------------
 const inspectId = ref<string | null>(null)
