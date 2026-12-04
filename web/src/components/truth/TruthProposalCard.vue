@@ -16,10 +16,17 @@
         </div>
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
-            <span class="text-sm font-semibold text-slate-100 font-mono truncate">{{ proposal.target_id }}</span>
+            <button
+              type="button"
+              class="text-sm font-semibold text-cyan-300 font-mono truncate hover:text-cyan-200 underline decoration-cyan-700/60 underline-offset-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60 rounded"
+              :title="t('truth.inspectSource')"
+              @click="emit('inspect', proposal.target_id)"
+            >
+              {{ proposal.target_id }}
+            </button>
             <Badge v-if="proposal.applied" variant="info">{{ t('truth.badge.live') }}</Badge>
             <Badge v-if="proposal.legacy" variant="warning">{{ t('truth.badge.legacy') }}</Badge>
-            <Badge v-if="confidenceBadge" variant="success">{{ confidenceBadge }}</Badge>
+            <Badge v-if="confidenceKey" :variant="confidenceVariant">{{ t(`truth.confidence.${confidenceKey}`) }}</Badge>
           </div>
           <p class="text-xs text-slate-300 mt-0.5">
             {{ createdLabel }}
@@ -37,22 +44,25 @@
         :diff="proposal.section_diff"
         :title="t('truth.diff.title')"
       />
-      <div v-else class="rounded-lg bg-botex-950 border border-botex-800 p-3 max-h-72 overflow-y-auto">
+      <div v-else class="border-t border-botex-800 pt-2.5 max-h-72 overflow-y-auto">
         <p class="text-xs uppercase tracking-wide text-slate-400 mb-1.5">
           {{ proposal.applied ? t('truth.prose.live') : t('truth.prose.new') }}
         </p>
-        <div class="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap">{{ proposal.truth_text }}</div>
+        <div class="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap max-w-[90ch]">{{ proposal.truth_text }}</div>
       </div>
     </div>
 
     <!-- Sources -->
     <div v-if="proposal.sources.length" class="mb-4 flex flex-wrap items-center gap-1.5">
       <span class="text-xs uppercase tracking-wide text-slate-400 mr-1">{{ t('truth.sources') }}</span>
-      <span
+      <button
         v-for="src in proposal.sources"
         :key="src"
-        class="px-1.5 py-0.5 rounded bg-botex-950 border border-botex-800 text-xs font-mono text-cyan-300"
-      >{{ src }}</span>
+        type="button"
+        class="min-h-[28px] px-1.5 py-0.5 rounded bg-botex-950 border border-botex-800 text-xs font-mono text-cyan-300 hover:border-cyan-700 hover:text-cyan-200 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+        :title="t('truth.inspectSource')"
+        @click="emit('inspect', src)"
+      >{{ src }}</button>
     </div>
 
     <!-- Decision Controls -->
@@ -60,6 +70,11 @@
       <div v-if="showRejectConfirm" class="animate-fadeIn">
         <p class="text-xs text-amber-200 bg-amber-950/40 border border-amber-800/50 rounded-lg px-3 py-2">
           {{ proposal.applied ? t('truth.reject.warnApplied') : t('truth.reject.warnPending') }}
+        </p>
+      </div>
+      <div v-if="showAcceptConfirm" class="animate-fadeIn">
+        <p class="text-xs text-amber-200 bg-amber-950/40 border border-amber-800/50 rounded-lg px-3 py-2">
+          {{ t('truth.accept.warnPending') }}
         </p>
       </div>
 
@@ -70,7 +85,7 @@
           type="button"
           :disabled="isSubmitting"
           class="min-h-[44px] lg:min-h-[36px] px-3.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 text-rose-200 border border-rose-700/60 text-xs font-medium transition active:scale-95 flex items-center space-x-1 disabled:opacity-50"
-          @click="showRejectConfirm = true"
+          @click="onRejectStart"
         >
           <XCircleIcon class="w-3.5 h-3.5" aria-hidden="true" />
           <span>{{ proposal.applied ? t('truth.reject.remove') : t('truth.reject.label') }}</span>
@@ -95,16 +110,39 @@
           </button>
         </template>
 
-        <!-- Accept button -->
-        <button
-          type="button"
-          :disabled="isSubmitting"
-          class="min-h-[44px] lg:min-h-[36px] px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition active:scale-95 flex items-center space-x-1.5 disabled:opacity-50"
-          @click="onAccept"
-        >
-          <CheckCircleIcon class="w-3.5 h-3.5" aria-hidden="true" />
-          <span>{{ proposal.applied ? t('truth.accept.keep') : t('truth.accept.apply') }}</span>
-        </button>
+        <!-- Accept: one-click when already applied (non-mutating "keep");
+             two-step when pending, because accepting writes into the vault
+             note and decisions are final server-side. -->
+        <template v-if="proposal.applied || !showAcceptConfirm">
+          <button
+            type="button"
+            :disabled="isSubmitting"
+            class="min-h-[44px] lg:min-h-[36px] px-4 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold transition active:scale-95 flex items-center space-x-1.5 disabled:opacity-50"
+            @click="onAccept"
+          >
+            <CheckCircleIcon class="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{{ proposal.applied ? t('truth.accept.keep') : t('truth.accept.apply') }}</span>
+          </button>
+        </template>
+        <template v-else>
+          <button
+            type="button"
+            :disabled="isSubmitting"
+            class="min-h-[44px] lg:min-h-[36px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-200 transition active:scale-95 disabled:opacity-50"
+            @click="showAcceptConfirm = false"
+          >
+            {{ t('truth.cancel') }}
+          </button>
+          <button
+            type="button"
+            :disabled="isSubmitting"
+            class="min-h-[44px] lg:min-h-[36px] px-4 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold transition active:scale-95 flex items-center space-x-1.5 disabled:opacity-50"
+            @click="onAcceptConfirm"
+          >
+            <CheckCircleIcon class="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{{ t('truth.accept.confirm') }}</span>
+          </button>
+        </template>
       </div>
     </div>
   </div>
@@ -129,15 +167,29 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'decide', proposalId: string, decision: 'accept' | 'reject'): void
+  (e: 'inspect', memoryId: string): void
 }>()
 
 const { t, locale } = useI18n()
 
 const showRejectConfirm = ref(false)
+const showAcceptConfirm = ref(false)
 
-const confidenceBadge = computed(() => {
-  const c = (props.proposal.confidence || '').trim().toUpperCase()
-  return c || ''
+const confidenceKey = computed(() => {
+  const c = (props.proposal.confidence || '').trim().toLowerCase()
+  if (c === 'high' || c === 'medium' || c === 'low') return c
+  return ''
+})
+
+const confidenceVariant = computed<'success' | 'warning' | 'danger'>(() => {
+  switch (confidenceKey.value) {
+    case 'high':
+      return 'success'
+    case 'medium':
+      return 'warning'
+    default:
+      return 'danger'
+  }
 })
 
 const createdLabel = computed(() => {
@@ -155,7 +207,22 @@ const createdLabel = computed(() => {
 })
 
 function onAccept() {
+  if (props.proposal.applied) {
+    emit('decide', props.proposal.id, 'accept')
+    return
+  }
+  showRejectConfirm.value = false
+  showAcceptConfirm.value = true
+}
+
+function onAcceptConfirm() {
+  showAcceptConfirm.value = false
   emit('decide', props.proposal.id, 'accept')
+}
+
+function onRejectStart() {
+  showAcceptConfirm.value = false
+  showRejectConfirm.value = true
 }
 
 function onReject() {

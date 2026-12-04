@@ -107,6 +107,15 @@
       <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="store.refresh()">{{ t('refresh') }}</button>
     </div>
 
+    <!-- Decision feedback -->
+    <div
+      v-if="decisionFeedback"
+      role="status"
+      class="p-3 rounded-xl bg-emerald-950/40 border border-emerald-700/50 text-xs text-emerald-200 animate-fadeIn"
+    >
+      {{ decisionFeedback }}
+    </div>
+
     <!-- Empty state -->
     <div
       v-if="proposals.length === 0 && !store.isLoading"
@@ -127,26 +136,67 @@
     </div>
 
     <!-- Proposals List -->
-    <div v-else class="space-y-4 max-w-4xl">
+    <div v-else class="space-y-4">
       <TruthProposalCard
         v-for="proposal in proposals"
         :key="proposal.id"
         :proposal="proposal"
         :is-submitting="store.submittingIds.has(proposal.id)"
         @decide="onDecide"
+        @inspect="inspectMemory"
       />
     </div>
+
+    <!-- Source note preview -->
+    <Modal
+      :is-open="inspectId !== null"
+      :title="inspectEntry?.title || inspectId || ''"
+      :subtitle="inspectId ? `${t('truth.memory.note')}: ${inspectId}` : undefined"
+      max-width="2xl"
+      @close="inspectId = null"
+    >
+      <div v-if="inspectLoading" class="py-8 text-center text-xs text-slate-400">
+        {{ t('truth.memory.loading') }}
+      </div>
+      <div v-else-if="inspectError" role="alert" class="p-3 rounded-lg bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200">
+        {{ t('truth.memory.error') }}
+      </div>
+      <div v-else-if="inspectEntry" class="space-y-3">
+        <dl class="flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-slate-400">
+          <div class="flex items-center gap-1.5">
+            <dt class="uppercase tracking-wide">{{ t('truth.memory.kind') }}</dt>
+            <dd class="text-slate-200">{{ inspectEntry.kind }}</dd>
+          </div>
+          <div v-if="inspectEntry.status" class="flex items-center gap-1.5">
+            <dt class="uppercase tracking-wide">{{ t('truth.memory.status') }}</dt>
+            <dd class="text-slate-200">{{ inspectEntry.status }}</dd>
+          </div>
+          <div v-if="inspectEntry.confidence !== null && inspectEntry.confidence !== undefined" class="flex items-center gap-1.5">
+            <dt class="uppercase tracking-wide">{{ t('truth.memory.confidence') }}</dt>
+            <dd class="text-slate-200 tabular-nums">{{ inspectEntry.confidence.toFixed(2) }}</dd>
+          </div>
+          <div v-if="inspectEntry.origin" class="flex items-center gap-1.5">
+            <dt class="uppercase tracking-wide">{{ t('truth.memory.origin') }}</dt>
+            <dd class="text-slate-200">{{ inspectEntry.origin }}</dd>
+          </div>
+        </dl>
+        <div class="border-t border-botex-800 pt-3 text-xs text-slate-200 leading-relaxed whitespace-pre-wrap max-h-[50vh] overflow-y-auto">{{ inspectEntry.content }}</div>
+      </div>
+    </Modal>
   </div>
 </template>
 
 <script setup lang="ts">
 import { apiErrorMessage } from '../api/errors'
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useTruthReviewStore } from '../stores/truthReview'
+import { api } from '../api/client'
+import type { MemoryEntry } from '../api/types'
 import { useI18n } from '../i18n'
 import TruthProposalCard from '../components/truth/TruthProposalCard.vue'
 import Badge from '../components/common/Badge.vue'
+import Modal from '../components/common/Modal.vue'
 import {
   Sparkles as SparklesIcon,
   RefreshCw as RefreshCwIcon,
@@ -177,7 +227,54 @@ const acceptRateColor = computed(() => {
   return 'text-rose-300'
 })
 
+const decisionFeedback = ref('')
+let feedbackTimer: ReturnType<typeof setTimeout> | null = null
+
 async function onDecide(proposalId: string, decision: 'accept' | 'reject') {
-  await store.decide(proposalId, decision)
+  const ok = await store.decide(proposalId, decision)
+  if (!ok) return
+  decisionFeedback.value = t(decision === 'accept' ? 'truth.feedback.accepted' : 'truth.feedback.rejected')
+  if (feedbackTimer) clearTimeout(feedbackTimer)
+  feedbackTimer = setTimeout(() => {
+    decisionFeedback.value = ''
+    feedbackTimer = null
+  }, 6000)
+}
+
+onUnmounted(() => {
+  if (feedbackTimer) clearTimeout(feedbackTimer)
+})
+
+// --- Source note inspection -------------------------------------------------
+const inspectId = ref<string | null>(null)
+const inspectEntry = ref<MemoryEntry | null>(null)
+const inspectLoading = ref(false)
+const inspectError = ref(false)
+const memoryCache = new Map<string, MemoryEntry>()
+
+async function inspectMemory(memoryId: string) {
+  inspectId.value = memoryId
+  inspectError.value = false
+  const cached = memoryCache.get(memoryId)
+  if (cached) {
+    inspectEntry.value = cached
+    inspectLoading.value = false
+    return
+  }
+  inspectEntry.value = null
+  inspectLoading.value = true
+  try {
+    const res = await api.getMemory({ memory_id: memoryId, scope: 'all' })
+    if (res.ok && res.entry) {
+      memoryCache.set(memoryId, res.entry)
+      if (inspectId.value === memoryId) inspectEntry.value = res.entry
+    } else {
+      inspectError.value = true
+    }
+  } catch {
+    inspectError.value = true
+  } finally {
+    inspectLoading.value = false
+  }
 }
 </script>
