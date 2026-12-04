@@ -75,29 +75,24 @@
                 <span class="text-slate-300">{{ host.workspace_ids.join(', ') }}</span>
               </p>
             </div>
-            <span
-              class="shrink-0 h-2.5 w-2.5 rounded-full mt-1"
-              :class="host.healthy ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'"
-              :title="host.healthy ? t('hosts.healthy') : t('hosts.unhealthy')"
-            />
           </div>
 
-          <dl class="flex flex-wrap gap-x-5 gap-y-1.5 text-xs font-mono text-slate-400">
+          <dl class="flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-slate-400">
             <div class="flex items-center gap-1.5">
               <dt class="uppercase tracking-wide">{{ t('hosts.seen') }}</dt>
-              <dd class="text-slate-200">{{ formatRelativeMs(host.last_seen_at) }}</dd>
+              <dd class="text-slate-200 tabular-nums">{{ formatRelativeMs(host.last_seen_at) }}</dd>
             </div>
             <div class="flex items-center gap-1.5">
               <dt class="uppercase tracking-wide">{{ t('hosts.uptime') }}</dt>
-              <dd class="text-slate-200">{{ formatRelativeMs(host.connected_at) }}</dd>
+              <dd class="text-slate-200 tabular-nums">{{ formatRelativeMs(host.connected_at) }}</dd>
             </div>
             <div v-if="host.pending_calls > 0" class="flex items-center gap-1.5">
               <dt class="uppercase tracking-wide">{{ t('hosts.pending') }}</dt>
-              <dd class="text-amber-300">{{ host.pending_calls }}</dd>
+              <dd class="text-amber-300 tabular-nums">{{ host.pending_calls }}</dd>
             </div>
             <div v-if="host.client_version" class="flex items-center gap-1.5">
               <dt class="uppercase tracking-wide">ver</dt>
-              <dd class="text-slate-200 truncate max-w-[140px]">{{ host.client_version }}</dd>
+              <dd class="text-slate-200 font-mono">{{ formatClientVersion(host.client_version) }}</dd>
             </div>
           </dl>
 
@@ -106,7 +101,7 @@
             <span
               v-for="pill in deviceCapabilityPills(host)"
               :key="pill.label"
-              class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-mono tracking-wide border"
+              class="inline-flex items-center px-2 py-0.5 rounded-full text-xs tracking-wide border"
               :class="pill.on
                 ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
                 : 'bg-botex-950 text-slate-300 border-botex-700'"
@@ -166,7 +161,7 @@
               <div class="flex items-center gap-2 min-w-0">
                 <span
                   class="h-2 w-2 shrink-0 rounded-full"
-                  :class="ws.connected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'"
+                  :class="ws.connected ? 'bg-emerald-400' : 'bg-slate-500'"
                   :title="ws.connected ? t('hosts.workspaces.connected') : t('hosts.workspaces.disconnected')"
                 />
                 <span class="text-xs font-semibold text-slate-100 truncate">
@@ -181,7 +176,7 @@
 
               <div class="flex flex-wrap items-center gap-2 shrink-0">
                 <span
-                  class="text-xs font-mono px-1.5 py-0.5 rounded border"
+                  class="text-xs px-1.5 py-0.5 rounded border"
                   :class="
                     ws.connected
                       ? 'bg-emerald-950/60 text-emerald-300 border-emerald-500/40'
@@ -278,7 +273,7 @@
                 </div>
               </div>
 
-              <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs font-mono text-slate-400">
+              <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-slate-400">
                 <span>
                   {{ t('hosts.last.seen') }}
                   <span :class="harness.status === 'stale' || harness.status === 'offline' ? 'text-amber-300' : 'text-slate-200'">
@@ -289,7 +284,7 @@
                   <span
                     v-for="pill in capabilityPills(harness.capabilities)"
                     :key="pill.label"
-                    class="inline-flex items-center px-1.5 py-0.5 rounded-full text-xs font-mono tracking-wide border bg-botex-900 text-slate-300 border-botex-700"
+                    class="inline-flex items-center px-1.5 py-0.5 rounded-full text-xs tracking-wide border bg-botex-900 text-slate-300 border-botex-700"
                   >
                     {{ pill.label }}
                   </span>
@@ -311,10 +306,10 @@
             class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-mono"
           >
             <span class="text-slate-100">{{ lease.bot_slug }}</span>
-            <span class="text-slate-400 truncate min-w-0 max-w-[220px]">
+            <span class="text-slate-400 truncate min-w-0 max-w-[220px] font-mono">
               {{ formatSafeLeaseScope(lease.scope_path) }}
             </span>
-            <span class="ml-auto" :class="leaseCountdownClass(lease.expires_at)">{{ formatCountdown(lease.expires_at) }}</span>
+            <span class="ml-auto tabular-nums" :class="leaseCountdownClass(lease.expires_at)">{{ formatCountdown(lease.expires_at) }}</span>
           </div>
         </div>
       </article>
@@ -424,7 +419,7 @@
       >
         <div class="space-y-3 text-xs">
           <label class="block space-y-1">
-            <span class="text-slate-300 font-mono">{{ t('hosts.device.id') }}</span>
+            <span class="text-slate-300">{{ t('hosts.device.id') }}</span>
             <input
               v-model="tokenForm.device_id"
               type="text"
@@ -432,7 +427,7 @@
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-slate-300 font-mono">{{ t('hosts.workspace.id') }}</span>
+            <span class="text-slate-300">{{ t('hosts.workspace.id') }}</span>
             <input
               v-model="tokenForm.workspace_id"
               type="text"
@@ -440,7 +435,7 @@
             />
           </label>
           <label class="block space-y-1">
-            <span class="text-slate-300 font-mono">{{ t('hosts.label.optional') }}</span>
+            <span class="text-slate-300">{{ t('hosts.label.optional') }}</span>
             <input
               v-model="tokenForm.label"
               type="text"
@@ -448,7 +443,7 @@
             />
           </label>
           <fieldset class="space-y-1">
-            <legend class="text-slate-300 font-mono mb-1">{{ t('hosts.scopes') }}</legend>
+            <legend class="text-slate-300 mb-1">{{ t('hosts.scopes') }}</legend>
             <label
               v-for="scopeKey in TOKEN_SCOPE_KEYS"
               :key="scopeKey"
@@ -459,7 +454,7 @@
             </label>
           </fieldset>
           <label class="block space-y-1">
-            <span class="text-slate-300 font-mono">{{ t('hosts.validity') }}</span>
+            <span class="text-slate-300">{{ t('hosts.validity') }}</span>
             <select
               v-model.number="tokenForm.ttl_days"
               class="w-full rounded-lg bg-botex-950 border border-botex-800 px-3 py-2 text-slate-100 font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
@@ -752,7 +747,7 @@ function harnessStatusVariant(status: string): 'success' | 'warning' | 'danger' 
 function harnessDotClass(status: string): string {
   switch (status) {
     case 'online':
-      return 'bg-emerald-400 animate-pulse'
+      return 'bg-emerald-400'
     case 'degraded':
       return 'bg-amber-400'
     case 'offline':
@@ -768,6 +763,11 @@ function harnessCounts(hostId: string): string {
   const counts = new Map<string, number>()
   for (const h of list) counts.set(h.status, (counts.get(h.status) || 0) + 1)
   return [...counts.entries()].map(([s, n]) => `${n} ${harnessStatusLabel(s)}`).join(' · ')
+}
+
+// Strip the boilerplate product prefix so version+platform survive in narrow rows.
+function formatClientVersion(raw: string): string {
+  return raw.replace(/^botex-edge\//i, '')
 }
 
 function formatMetricNum(val: number): string {
@@ -860,7 +860,9 @@ function formatSafeLeaseScope(rawScope: string): string {
     const rest = clean.slice('edge://'.length)
     const parts = rest.split('/').filter(Boolean)
     if (parts.length === 2 && isOpaqueWorkspaceId(parts[0]) && isOpaqueWorkspaceId(parts[1])) {
-      return `${parts[0]} · ${parts[1]}`
+      // Lease rows render inside the host card, so the device half is implied;
+      // the workspace id alone is the differentiating token.
+      return parts[1]
     }
     return t('hosts.lease.scopedWorkspace')
   }
@@ -890,10 +892,32 @@ function formatIsoAge(iso: string): string {
 
 // --- Time formatting --------------------------------------------------------
 const now = ref(Date.now())
-const tickTimer = setInterval(() => {
-  now.value = Date.now()
-}, 30000)
-onUnmounted(() => clearInterval(tickTimer))
+let tickTimer: ReturnType<typeof setTimeout> | null = null
+
+function anySubMinuteCountdown(): boolean {
+  const nowS = now.value / 1000
+  const threshold = nowS + 60
+  for (const leases of Object.values(swarm.leasesByHost)) {
+    if ((leases || []).some((l) => l.expires_at > nowS && l.expires_at < threshold)) return true
+  }
+  return swarm.edgeTokens.some((tok) => !tok.revoked && tok.expires_at > nowS && tok.expires_at < threshold)
+}
+
+// 30s baseline tick, accelerating to 1s only while any visible countdown is
+// sub-minute - otherwise second-precision displays freeze mid-minute.
+function scheduleTick() {
+  tickTimer = setTimeout(
+    () => {
+      now.value = Date.now()
+      scheduleTick()
+    },
+    anySubMinuteCountdown() ? 1000 : 30000
+  )
+}
+scheduleTick()
+onUnmounted(() => {
+  if (tickTimer) clearTimeout(tickTimer)
+})
 
 function formatRelativeMs(ts: number): string {
   if (!Number.isFinite(ts) || ts <= 0) return '—'
@@ -906,7 +930,7 @@ function formatRelativeMs(ts: number): string {
 
 function formatCountdown(expiresAt: number): string {
   const diffS = expiresAt - now.value / 1000
-  if (diffS <= 0) return t('hosts.expired')
+  if (diffS <= 0) return t('hosts.countdown.expired')
   if (diffS < 60) return `${Math.ceil(diffS)}s`
   if (diffS < 3600) return `${Math.floor(diffS / 60)}m`
   if (diffS < 86400) return `${Math.floor(diffS / 3600)}h`
