@@ -494,6 +494,8 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'truth.memory.origin': 'Origin',
     'truth.feedback.accepted': 'Decision recorded — compilation accepted.',
     'truth.feedback.rejected': 'Decision recorded — proposal rejected.',
+    'truth.kbdHint': 'j/k navigate · a accept · r reject (press twice to confirm)',
+    'truth.gate.progressHint': 'Reviews completed',
 
     // Memory View
     'memory.title': 'Project Memory',
@@ -1148,6 +1150,8 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
     'truth.memory.origin': 'Pochodzenie',
     'truth.feedback.accepted': 'Decyzja zapisana — synteza zaakceptowana.',
     'truth.feedback.rejected': 'Decyzja zapisana — propozycja odrzucona.',
+    'truth.kbdHint': 'j/k nawigacja · a akceptuj · r odrzuć (dwukrotne naciśnięcie potwierdza)',
+    'truth.gate.progressHint': 'Ukończone przeglądy',
 
     // Memory View
     'memory.title': 'Pamięć projektu',

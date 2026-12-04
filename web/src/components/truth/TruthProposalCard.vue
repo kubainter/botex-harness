@@ -1,5 +1,8 @@
 <template>
-  <div class="rounded-xl border border-botex-700 bg-botex-900 p-4 shadow-lg transition-all hover:border-slate-600">
+  <div
+    class="rounded-xl border bg-botex-900 p-4 shadow-lg transition-all"
+    :class="focused ? 'border-cyan-500/70 ring-2 ring-cyan-500/40' : 'border-botex-700 hover:border-slate-600'"
+  >
     <!-- Header -->
     <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
       <div class="flex items-center space-x-2.5 min-w-0">
@@ -163,6 +166,7 @@ import {
 const props = defineProps<{
   proposal: TruthProposal
   isSubmitting?: boolean
+  focused?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -229,4 +233,17 @@ function onReject() {
   showRejectConfirm.value = false
   emit('decide', props.proposal.id, 'reject')
 }
+
+// Keyboard triage entry points: first press opens the inline confirm,
+// second press commits — same two-step semantics as pointer interaction.
+defineExpose({
+  triggerAccept() {
+    if (showAcceptConfirm.value) onAcceptConfirm()
+    else onAccept()
+  },
+  triggerReject() {
+    if (showRejectConfirm.value) onReject()
+    else onRejectStart()
+  }
+})
 </script>

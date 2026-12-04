@@ -68,9 +68,19 @@
         </p>
       </div>
       <div class="flex items-center gap-4 shrink-0">
-        <div class="text-center">
-          <p class="text-lg font-bold text-slate-100 tabular-nums">{{ gate.decided }}<span class="text-slate-400 text-sm font-normal">/{{ gate.min_reviews }}</span></p>
-          <p class="text-xs uppercase tracking-wide text-slate-400">{{ t('truth.gate.reviews') }}</p>
+        <div class="text-center" :title="t('truth.gate.progressHint') + ': ' + gate.decided + '/' + gate.min_reviews">
+          <p class="text-lg font-bold tabular-nums" :class="gateComplete ? 'text-emerald-300' : 'text-slate-100'">
+            {{ gateProgressLabel }}
+            <CheckCircle2Icon v-if="gateComplete" class="inline-block w-4 h-4 -mt-1" aria-hidden="true" />
+          </p>
+          <div class="w-16 h-1 mx-auto mt-1 rounded-full bg-botex-800 overflow-hidden" aria-hidden="true">
+            <div
+              class="h-full rounded-full transition-all"
+              :class="gateComplete ? 'bg-emerald-400' : 'bg-cyan-400'"
+              :style="{ width: `${gateProgressPct}%` }"
+            />
+          </div>
+          <p class="text-xs uppercase tracking-wide text-slate-400 mt-1">{{ t('truth.gate.reviews') }}</p>
         </div>
         <div class="text-center">
           <p class="text-lg font-bold tabular-nums" :class="acceptRateColor">{{ acceptRateLabel }}</p>
@@ -137,10 +147,13 @@
 
     <!-- Proposals List -->
     <div v-else class="space-y-4">
+      <p class="hidden sm:block text-xs text-slate-400 font-mono">{{ t('truth.kbdHint') }}</p>
       <TruthProposalCard
-        v-for="proposal in proposals"
+        v-for="(proposal, idx) in proposals"
         :key="proposal.id"
+        :ref="(el) => setCardRef(el, idx)"
         :proposal="proposal"
+        :focused="idx === focusedIndex"
         :is-submitting="store.submittingIds.has(proposal.id)"
         @decide="onDecide"
         @inspect="inspectMemory"
@@ -188,7 +201,7 @@
 
 <script setup lang="ts">
 import { apiErrorMessage } from '../api/errors'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useTruthReviewStore } from '../stores/truthReview'
 import { api } from '../api/client'
@@ -226,6 +239,84 @@ const acceptRateColor = computed(() => {
   if (rate >= 0.5) return 'text-amber-300'
   return 'text-rose-300'
 })
+
+const gateComplete = computed(
+  () => !!gate.value && gate.value.min_reviews > 0 && gate.value.decided >= gate.value.min_reviews
+)
+
+const gateProgressPct = computed(() => {
+  if (!gate.value || gate.value.min_reviews <= 0) return 0
+  return Math.min(100, Math.round((gate.value.decided / gate.value.min_reviews) * 100))
+})
+
+const gateProgressLabel = computed(() => {
+  if (!gate.value) return ''
+  const shown = Math.min(gate.value.decided, gate.value.min_reviews)
+  return `${shown}/${gate.value.min_reviews}`
+})
+
+// --- Keyboard triage (j/k/a/r) ----------------------------------------------
+interface CardHandle {
+  triggerAccept: () => void
+  triggerReject: () => void
+  $el?: HTMLElement
+}
+
+const focusedIndex = ref(0)
+const cardRefs: (CardHandle | null)[] = []
+
+function setCardRef(el: unknown, idx: number) {
+  cardRefs[idx] = (el as CardHandle | null) ?? null
+}
+
+watch(proposals, (list) => {
+  if (focusedIndex.value >= list.length) focusedIndex.value = Math.max(0, list.length - 1)
+})
+
+function moveFocus(delta: number) {
+  const len = proposals.value.length
+  if (!len) return
+  focusedIndex.value = (focusedIndex.value + delta + len) % len
+  cardRefs[focusedIndex.value]?.$el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el || !el.tagName) return false
+  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable
+}
+
+function onTriageKeydown(e: KeyboardEvent) {
+  if (e.ctrlKey || e.altKey || e.metaKey) return
+  if (isTypingTarget(e.target)) return
+  if (inspectId.value !== null) return
+  if (document.querySelector('[role="dialog"]')) return
+  if (!proposals.value.length) return
+  const card = cardRefs[focusedIndex.value]
+  switch (e.key) {
+    case 'j':
+    case 'ArrowDown':
+      moveFocus(1)
+      e.preventDefault()
+      break
+    case 'k':
+    case 'ArrowUp':
+      moveFocus(-1)
+      e.preventDefault()
+      break
+    case 'a':
+      card?.triggerAccept()
+      e.preventDefault()
+      break
+    case 'r':
+      card?.triggerReject()
+      e.preventDefault()
+      break
+  }
+}
+
+onMounted(() => window.addEventListener('keydown', onTriageKeydown))
+onUnmounted(() => window.removeEventListener('keydown', onTriageKeydown))
 
 const decisionFeedback = ref('')
 let feedbackTimer: ReturnType<typeof setTimeout> | null = null

@@ -353,7 +353,16 @@
           ]"
           @click="showMobileMore = true"
         >
-          <MenuIcon class="w-4 h-4 shrink-0" aria-hidden="true" />
+          <div class="relative shrink-0 flex items-center justify-center">
+            <MenuIcon class="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span
+              v-if="secondaryBadgeTotal > 0"
+              class="absolute -top-1 -right-1.5 min-w-4 h-4 px-0.5 bg-amber-500 text-botex-950 text-xs font-mono font-bold rounded-full flex items-center justify-center"
+              aria-hidden="true"
+            >
+              {{ secondaryBadgeTotal }}
+            </span>
+          </div>
           <span class="mt-0.5 truncate w-full text-center text-xs tracking-tight leading-none">{{ t('nav.more') }}</span>
         </button>
       </nav>
@@ -383,6 +392,13 @@
             >
               <component :is="item.icon" class="w-4 h-4 shrink-0 text-sky-400" aria-hidden="true" />
               <span class="truncate">{{ t(item.labelKey) }}</span>
+              <span
+                v-if="navBadgeCount(item) > 0"
+                class="ml-auto min-w-5 h-5 px-1 bg-amber-500 text-botex-950 text-xs font-mono font-bold rounded-full flex items-center justify-center shrink-0"
+                aria-hidden="true"
+              >
+                {{ navBadgeCount(item) }}
+              </span>
             </button>
           </div>
         </div>
@@ -479,6 +495,16 @@ const navItems = [
 const primaryNavIds = new Set(['chat', 'tasks', 'approvals', 'memory', 'wallet'])
 const primaryNavItems = navItems.filter((item) => primaryNavIds.has(item.id))
 const secondaryNavItems = navItems.filter((item) => !primaryNavIds.has(item.id))
+
+function navBadgeCount(item: { id: string }): number {
+  if (item.id === 'truth') return truthCount.value
+  if (item.id === 'approvals') return approvalsCount.value
+  return 0
+}
+
+const secondaryBadgeTotal = computed(() =>
+  secondaryNavItems.reduce((sum, item) => sum + navBadgeCount(item), 0)
+)
 
 const viewIds = new Set(navItems.map((item) => item.id))
 
