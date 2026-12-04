@@ -2073,3 +2073,145 @@ def test_loopback_orders_concurrent_same_idem_key_single_dispatch(tmp_path: Path
             await daemon.stop(drain_timeout_s=1.0)
 
     asyncio.run(_run())
+
+
+# ---------------------------------------------------------------------------
+# Plan 039 hold-mode registration and offline spool
+# ---------------------------------------------------------------------------
+
+
+def _hold_daemon(tmp_path: Path) -> tuple[EdgeHostDaemon, str, str]:
+    ws_root = tmp_path / "ws_hold"
+    ws_root.mkdir()
+    ws_file = tmp_path / "host_workspaces.json"
+    swarm_home = tmp_path / "swarm"
+    _write_registry(ws_file, [_ws_entry(_WS_A, ws_root)])
+    daemon = EdgeHostDaemon(
+        "ws://127.0.0.1:9/api/edge/ws",
+        workspaces_file=ws_file,
+        swarm_home=swarm_home,
+        state_file=swarm_home / "edge_daemon.json",
+        lock_path=swarm_home / "edge_daemon.lock",
+        loopback_token="lb-tok-123",
+        inventory_service=_FakeInventoryService([]),
+        resolve_token_fn=lambda *a, **k: ("tok", "test"),
+    )
+    return daemon, _WS_A, str(swarm_home)
+
+
+def test_loopback_hold_registers_mutating_mode_without_dispatch(tmp_path: Path) -> None:
+    daemon, ws_id, _ = _hold_daemon(tmp_path)
+
+    async def _run() -> None:
+        res = await daemon.start()
+        port = int(res["loopback_port"])
+        host = f"127.0.0.1:{port}"
+        calls = []
+        dispatch_calls = []
+
+        async def _ack_reg(payload, **_kw):
+            calls.append(dict(payload))
+            return {"ok": True, "order_id": payload.get("order_id"), "status": "QUEUED"}
+
+        async def _dispatch(frame):
+            dispatch_calls.append(frame)
+            return {"ok": True}
+
+        try:
+            agent = daemon._ws_agent_index[ws_id]
+            agent.register_work_order_with_cloud = _ack_reg
+            agent.handle_control_frame = _dispatch
+            raw = await _loopback_request(
+                port,
+                "POST",
+                "/orders",
+                token="lb-tok-123",
+                host=host,
+                body={
+                    "workspace_id": ws_id,
+                    "order_id": "ord-hold-1",
+                    "mode": "edit",
+                    "hold": True,
+                    "order": {"order_id": "ord-hold-1", "goal": "edit this repo"},
+                },
+            )
+            assert b"200 OK" in raw
+            body = json.loads(raw.split(b"\r\n\r\n", 1)[1])
+            assert body == {
+                "ok": True,
+                "order_id": "ord-hold-1",
+                "status": "QUEUED",
+                "held": True,
+            }
+            assert calls[0]["mode_request"] == "edit"
+            assert dispatch_calls == []
+        finally:
+            await daemon.stop(drain_timeout_s=1.0)
+
+    asyncio.run(_run())
+
+
+def test_loopback_hold_paid_ceiling_offline_spool_and_replay(tmp_path: Path) -> None:
+    daemon, ws_id, swarm_home_text = _hold_daemon(tmp_path)
+    swarm_home = Path(swarm_home_text)
+
+    async def _run() -> None:
+        res = await daemon.start()
+        port = int(res["loopback_port"])
+        host = f"127.0.0.1:{port}"
+        try:
+            paid = await _loopback_request(
+                port,
+                "POST",
+                "/orders",
+                token="lb-tok-123",
+                host=host,
+                body={
+                    "workspace_id": ws_id,
+                    "order_id": "ord-hold-paid",
+                    "mode": "edit",
+                    "hold": True,
+                    "provider": "openrouter",
+                },
+            )
+            assert b"403 Forbidden" in paid
+            assert b"paid_ceiling_exceeded" in paid
+
+            secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyzabcdefghijklmn"
+            offline = await _loopback_request(
+                port,
+                "POST",
+                "/orders",
+                token="lb-tok-123",
+                host=host,
+                body={
+                    "workspace_id": ws_id,
+                    "order_id": "ord-hold-offline",
+                    "mode": "edit",
+                    "dispatch": "queue",
+                    "order": {"order_id": "ord-hold-offline", "goal": f"inspect {secret}"},
+                },
+            )
+            assert b"202" in offline.split(b"\r\n", 1)[0]
+            body = json.loads(offline.split(b"\r\n\r\n", 1)[1])
+            assert body["status"] == "buffered_offline"
+            spool_path = swarm_home / "pending_loopback_orders.jsonl"
+            spool_text = spool_path.read_text(encoding="utf-8")
+            assert "ord-hold-offline" in spool_text
+            assert secret not in spool_text
+
+            agent = daemon._ws_agent_index[ws_id]
+            replayed = []
+
+            async def _ack_replay(payload, **_kw):
+                replayed.append(dict(payload))
+                return {"ok": True, "order_id": payload.get("order_id"), "status": "QUEUED"}
+
+            agent.register_work_order_with_cloud = _ack_replay
+            await agent._post_hello_ack(None)
+            assert [item["order_id"] for item in replayed] == ["ord-hold-offline"]
+            assert not spool_path.exists() or not spool_path.read_text(encoding="utf-8").strip()
+        finally:
+            await daemon.stop(drain_timeout_s=1.0)
+
+    asyncio.run(_run())

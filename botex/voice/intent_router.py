@@ -1,0 +1,849 @@
+"""Stage 2A of Plan 039 (`botex-ears` v2.2): voice intent router.
+
+Thin closed-grammar decoder between STT and the edge daemon loopback. Safety
+posture (Plan 039 invariants, non-negotiable):
+
+* Voice never holds cloud credentials: every daemon call targets the hardened
+  ``127.0.0.1`` loopback with the ``X-Loopback-Token`` from ``edge_daemon.json``,
+  which is never logged, echoed into errors, or persisted elsewhere.
+* Submission != execution: ``edit`` intents only ever submit held
+  (``hold: true``) orders that land in Cloud as QUEUED (HTTP 200) or in the
+  daemon's offline spool (HTTP 202 ``buffered_offline``). The router never
+  spawns a harness itself and has no ``confirmation_id`` concept — the
+  PWA/swarm dispatch act is the confirmation.
+* Strict mode allowlist ``{readonly, plan, edit}`` regardless of workspace
+  ``local_admin``; mutating/unknown modes and ``botex:<provider>`` sub-specs
+  are rejected at parse time and again at dispatch time.
+* Anything persisted (local deferred queue) is ``mask_secrets``-masked and
+  TTL-bounded. Unpushed local repos are never redirected to Cloud.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+
+from botex.voice.types import (
+    ALLOWED_VOICE_MODE_MAP,
+    Intent,
+    IntentKind,
+    STTResult,
+    WorkOrderDraft,
+)
+
+try:
+    from botex.edge.adapters import SUPPORTED_HARNESSES
+    from botex.edge.host_os_driver import default_swarm_home
+    from botex.tools.security import mask_secrets
+except (ImportError, ValueError):  # pragma: no cover - flat edge-deploy layout
+    from adapters import SUPPORTED_HARNESSES  # type: ignore
+    from host_os_driver import default_swarm_home  # type: ignore
+    from security import mask_secrets  # type: ignore
+
+VOICE_ORDER_ID_PREFIX = "voice-"
+VOICE_ORDER_ID_RE = re.compile(r"^voice-[0-9a-f]{12}$")
+MAX_CONCURRENT_VOICE_SPAWNS = 1
+DEFERRED_QUEUE_FILENAME = "voice_deferred_queue.jsonl"
+DEFERRED_QUEUE_MAX_ENTRIES = 100
+DEFERRED_QUEUE_TTL_S = 24 * 3600
+LEGACY_DAEMON_HINT = (
+    "legacy single-workspace daemon (no /orders route): "
+    "enroll a workspace / run `botex edge --edge-daemon`"
+)
+LOOPBACK_TIMEOUT_S = 3.0
+
+_GOAL_MAX_CHARS = 400
+_REPO_HINT_MAX_CHARS = 64
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_PATH_CHARS_RE = re.compile(r'[\\/:*?"<>|]+')
+_WS_RE = re.compile(r"\s+")
+_PROVIDER_SUBSPEC_RE = re.compile(r"\b(?:botex|zcode|devin)\s*:\s*[a-z0-9_\-]+", re.IGNORECASE)
+_BRIEF_SLUG_RE = re.compile(r"^slug:\s*(.+)\s*$", re.MULTILINE)
+
+_STATUS_QUERY_PHRASES: Tuple[str, ...] = (
+    "status",
+    "co robią",
+    "co robi",
+    "co robia",
+    "co się dzieje",
+    "co sie dzieje",
+    "jakie boty",
+    "jakie workspace",
+    "pokaż status",
+    "pokaz status",
+    "status botów",
+    "status botow",
+    "jaki status",
+    "show status",
+    "list bots",
+    "what's running",
+    "what is running",
+)
+_BACKLOG_PHRASES: Tuple[str, ...] = (
+    "backlog",
+    "do backloga",
+    "na później",
+    "na pozniej",
+    "później",
+    "pozniej",
+    "odłóż",
+    "odloz",
+    "odroczone",
+    "zapisz na później",
+    "zapisz na pozniej",
+)
+_MODE_WORDS: Dict[str, str] = {
+    "readonly": "readonly",
+    "odczyt": "readonly",
+    "tylko odczyt": "readonly",
+    "plan": "plan",
+    "zaplanuj": "plan",
+    "planuj": "plan",
+    "edit": "edit",
+    "edytuj": "edit",
+    "napraw": "edit",
+    "fix": "edit",
+    "zmień": "edit",
+    "zmien": "edit",
+    "usuń": "edit",
+    "usun": "edit",
+    "delete": "edit",
+    "dodaj": "edit",
+    "add": "edit",
+    "destructive": "destructive",
+    "full": "full",
+    "yolo": "yolo",
+    "fs_write": "fs_write",
+    "fs write": "fs_write",
+}
+_HARNESS_WORDS: Dict[str, str] = {"botex": "botex", "zcode": "zcode", "devin": "devin"}
+
+ResourceProbe = Callable[[], "ResourceCheck"]
+LoopbackTransport = Callable[
+    [str, str, Optional[Dict[str, Any]], Dict[str, str]], Tuple[int, Dict[str, Any]]
+]
+
+
+@dataclass(frozen=True)
+class LoopbackDaemonInfo:
+    port: int
+    token: str = field(repr=False)  # loopback credential never renders
+    device_id: str = ""
+    workspace_ids: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class DaemonProbe:
+    status: str  # "ok" | "daemon_offline" | "legacy_daemon" | "daemon_error"
+    detail: str = ""
+    workspaces: Tuple[Dict[str, Any], ...] = ()
+    info: Optional[LoopbackDaemonInfo] = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class DispatchOutcome:
+    status: str  # dispatched|queued|buffered_offline|deferred_local|daemon_offline|legacy_daemon|answered|rejected|error
+    order_id: str = ""
+    detail: str = ""
+    http_status: int = 0
+    duplicate: bool = False
+    queued_locally: bool = False
+
+
+@dataclass(frozen=True)
+class ResourceCheck:
+    saturated: bool = False
+    detail: str = ""
+
+
+def _has_injection_pattern(text: str) -> bool:
+    try:
+        from botex.skills.skills import has_injection_pattern
+    except (ImportError, ValueError):
+        try:
+            from skills import has_injection_pattern  # type: ignore
+        except (ImportError, ValueError):
+            return True  # fail closed: no screen available, no dispatch
+    return bool(has_injection_pattern(text))
+
+
+def _new_voice_order_id() -> str:
+    return f"{VOICE_ORDER_ID_PREFIX}{secrets.token_hex(6)}"
+
+
+def _sanitize_repo_hint(title: str) -> str:
+    cleaned = _PATH_CHARS_RE.sub(" ", _CONTROL_CHARS_RE.sub("", str(title or "")))
+    cleaned = _WS_RE.sub(" ", cleaned).strip()[:_REPO_HINT_MAX_CHARS].strip()
+    return mask_secrets(cleaned)
+
+
+def discover_edge_daemon(swarm_home: Optional[Path] = None) -> Optional[LoopbackDaemonInfo]:
+    """Locate the running edge daemon via its state file (never log the token).
+
+    The repo contract writes the loopback port under ``"port"``; the
+    ``"loopback_port"`` spelling appears only in the daemon's HTTP ``/status``
+    body and is accepted here defensively for forward compatibility.
+    """
+    home = Path(swarm_home) if swarm_home is not None else default_swarm_home()
+    try:
+        state = json.loads((home / "edge_daemon.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(state, Mapping):
+        return None
+    try:
+        port = int(state.get("port", state.get("loopback_port")) or 0)
+    except (TypeError, ValueError):
+        return None
+    token = str(state.get("loopback_token") or "")
+    if port <= 0 or not token:
+        return None
+    raw_ws = state.get("workspaces")
+    workspace_ids = tuple(str(w) for w in raw_ws if str(w)) if isinstance(raw_ws, list) else ()
+    return LoopbackDaemonInfo(
+        port=port,
+        token=token,
+        device_id=str(state.get("device_id") or ""),
+        workspace_ids=workspace_ids,
+    )
+
+
+def _urllib_transport(port: int, token: str, timeout_s: float) -> LoopbackTransport:
+    def _call(
+        method: str,
+        path: str,
+        body: Optional[Dict[str, Any]],
+        headers: Dict[str, str],
+    ) -> Tuple[int, Dict[str, Any]]:
+        url = f"http://127.0.0.1:{port}{path}"
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("X-Loopback-Token", token)
+        req.add_header("Accept", "application/json")
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        for key, value in headers.items():
+            req.add_header(key, value)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                status = int(resp.status)
+                raw = resp.read()
+        except urllib.error.HTTPError as exc:
+            status = int(exc.code)
+            raw = exc.read()
+        try:
+            parsed = json.loads(raw.decode("utf-8")) if raw else {}
+        except ValueError:
+            parsed = {}
+        return status, parsed if isinstance(parsed, dict) else {}
+
+    return _call
+
+
+class LocalDeferredQueue:
+    """Bounded, masked, TTL-swept JSONL spool for voice intents that cannot
+    reach the daemon right now (daemon offline, RAM/CPU guard, spawn budget).
+
+    Entries never contain the loopback token or raw unmasked transcripts:
+    free-text fields are re-masked on append. Replay/sync to Cloud is out of
+    v1 scope by design (Plan 039 follow-up) — the file stays operator-readable.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        max_entries: int = DEFERRED_QUEUE_MAX_ENTRIES,
+        ttl_s: float = DEFERRED_QUEUE_TTL_S,
+        now: Callable[[], float] = time.time,
+    ) -> None:
+        self.path = Path(path)
+        self.max_entries = max(1, int(max_entries))
+        self.ttl_s = float(ttl_s)
+        self._now = now
+
+    def _load(self) -> List[Dict[str, Any]]:
+        try:
+            lines = self.path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        out: List[Dict[str, Any]] = []
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                out.append(entry)
+        return out
+
+    def _save(self, entries: List[Dict[str, Any]]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(
+            "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries),
+            encoding="utf-8",
+            newline="\n",
+        )
+        os.replace(tmp, self.path)
+
+    def _sweep(self, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        now = self._now()
+        kept = [e for e in entries if float(e.get("expires_at") or 0.0) > now]
+        if len(kept) != len(entries):
+            self._save(kept)
+        return kept
+
+    def append(self, entry: Mapping[str, Any]) -> Dict[str, Any]:
+        now = self._now()
+        record = dict(entry)
+        for key in ("goal", "repo_hint", "detail", "reason"):
+            if record.get(key):
+                record[key] = mask_secrets(str(record[key]))
+        record["created_at"] = now
+        record["expires_at"] = now + self.ttl_s
+        entries = self._sweep(self._load())
+        entries.append(record)
+        if len(entries) > self.max_entries:
+            entries = entries[-self.max_entries :]
+        self._save(entries)
+        return record
+
+    def entries(self) -> List[Dict[str, Any]]:
+        return self._sweep(self._load())
+
+
+def _win32_resource_probe() -> ResourceCheck:
+    """Advisory RAM/CPU saturation check (warn-and-defer, never a hard gate).
+
+    Lightweight Win32 primitives per Plan 039: ``GlobalMemoryStatusEx`` for
+    memory pressure and two ``GetSystemTimes`` samples for CPU. Probe failures
+    and non-Windows platforms report healthy — the guard must never block
+    dispatch on its own instrumentation.
+    """
+    if sys.platform != "win32":
+        return ResourceCheck(saturated=False, detail="resource_probe_unavailable")
+    try:
+        import ctypes
+
+        class _MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        statex = _MEMORYSTATUSEX()
+        statex.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(statex)):
+            return ResourceCheck(saturated=False, detail="probe_failed")
+        if statex.dwMemoryLoad >= 95:
+            return ResourceCheck(saturated=True, detail=f"ram_saturated:{statex.dwMemoryLoad}%")
+        if statex.ullAvailPhys < 512 * 1024 * 1024:
+            return ResourceCheck(saturated=True, detail="ram_saturated:under_512mb_free")
+
+        def _sample() -> Tuple[int, int, int]:
+            idle, kern, user = (
+                ctypes.c_ulonglong(),
+                ctypes.c_ulonglong(),
+                ctypes.c_ulonglong(),
+            )
+            if not ctypes.windll.kernel32.GetSystemTimes(
+                ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user)
+            ):
+                raise OSError("GetSystemTimes failed")
+            return int(idle.value), int(kern.value), int(user.value)
+
+        idle1, kern1, user1 = _sample()
+        time.sleep(0.2)
+        idle2, kern2, user2 = _sample()
+        total = (kern2 - kern1) + (user2 - user1)
+        idle = idle2 - idle1
+        if total > 0 and (total - idle) / total >= 0.90:
+            return ResourceCheck(saturated=True, detail="cpu_saturated")
+        return ResourceCheck(saturated=False)
+    except Exception:
+        return ResourceCheck(saturated=False, detail="probe_failed")
+
+
+def check_host_resources() -> ResourceCheck:
+    """Plan 039 RAM/CPU guard entry point (injectable via the router ctor)."""
+    return _win32_resource_probe()
+
+
+def _rejected(masked_transcript: str, reason: str) -> Intent:
+    return Intent(
+        kind=IntentKind.REJECTED,
+        raw_transcript_masked=masked_transcript,
+        rejection_reason=reason,
+    )
+
+
+def parse_voice_intent(
+    stt: STTResult | str,
+    *,
+    foreground_window_title: str = "",
+    workspace_id: str = "",
+    workspace_is_git: bool | None = None,
+) -> Intent:
+    """Closed-grammar PL/EN decoder: transcript -> Intent (never a spawn).
+
+    PTT acceptance is a presence gate, not a security gate — every transcript
+    is screened for prompt-injection patterns and masked before it can become
+    a goal. Control vocabulary (status/backlog/mode/harness) is a fixed
+    allowlist; anything outside it falls through to the goal text unharmed.
+    """
+    if isinstance(stt, STTResult):
+        if not stt.accepted:
+            return _rejected(mask_secrets(stt.text or ""), stt.rejected_reason or "stt_rejected")
+        text = stt.text
+        language = stt.language or "pl"
+    else:
+        text = str(stt)
+        language = "pl"
+    text = (text or "").strip()
+    if not text:
+        return _rejected("", "empty_transcript")
+    masked = mask_secrets(text)
+    if _has_injection_pattern(text):
+        return _rejected(masked, "injection_detected")
+    lowered = " " + _WS_RE.sub(" ", masked.lower()) + " "
+
+    if any(phrase in lowered for phrase in _STATUS_QUERY_PHRASES):
+        return Intent(
+            kind=IntentKind.STATUS_QUERY,
+            raw_transcript_masked=masked,
+            language=language,
+        )
+    backlog = any(phrase in lowered for phrase in _BACKLOG_PHRASES)
+
+    if _PROVIDER_SUBSPEC_RE.search(lowered):
+        return _rejected(masked, "provider_subspec_forbidden")
+    if "antigravity" in lowered:
+        return _rejected(masked, "antigravity_not_supported")
+
+    harness = "botex"
+    for word, name in _HARNESS_WORDS.items():
+        if f" {word} " in lowered:
+            harness = name
+            break
+
+    candidates = {mapped for phrase, mapped in _MODE_WORDS.items() if f" {phrase} " in lowered}
+    invalid = candidates - set(ALLOWED_VOICE_MODE_MAP)
+    if invalid:
+        return _rejected(masked, f"mode_not_allowed:{sorted(invalid)[0]}")
+    if not candidates:
+        mode = "readonly"
+    elif "edit" in candidates:
+        mode = "edit"
+    elif "plan" in candidates:
+        mode = "plan"
+    else:
+        mode = "readonly"
+
+    # Strip only the unambiguous control phrases; mode/harness words stay in
+    # the goal so stripping cannot mangle the instruction itself.
+    goal_text = f" {_WS_RE.sub(' ', masked)} "
+    for phrase in sorted(set(_STATUS_QUERY_PHRASES) | set(_BACKLOG_PHRASES), key=len, reverse=True):
+        goal_text = re.sub(rf"\b{re.escape(phrase)}\b", " ", goal_text, flags=re.IGNORECASE)
+    goal = _WS_RE.sub(" ", goal_text).strip() or masked
+    goal = goal[:_GOAL_MAX_CHARS]
+
+    warnings: List[str] = []
+    if mode == "edit" and workspace_is_git is False:
+        # Daemon hard-rejects edit on non-git roots (non_git_edit_unsupported);
+        # warn before submission so the OSD contract card can show it.
+        warnings.append("non_git_edit_unsupported")
+
+    draft = WorkOrderDraft(
+        order_id=_new_voice_order_id(),
+        goal=goal,
+        mode_request=mode,
+        target_harness=harness,
+        workspace_id=str(workspace_id or "").strip(),
+        repo_hint=_sanitize_repo_hint(foreground_window_title),
+        hold=backlog or mode == "edit",
+        warnings=tuple(warnings),
+    )
+    kind = IntentKind.BACKLOG if backlog else IntentKind.WORK_ORDER
+    return Intent(kind=kind, raw_transcript_masked=masked, language=language, draft=draft)
+
+
+def _pick_workspace_id(workspaces: Tuple[Dict[str, Any], ...]) -> str:
+    fallback = ""
+    for ws in workspaces:
+        if not isinstance(ws, dict):
+            continue
+        ws_id = str(ws.get("workspace_id") or "").strip()
+        if not ws_id:
+            continue
+        if str(ws.get("state") or "") == "enrolled":
+            return ws_id
+        if not fallback:
+            fallback = ws_id
+    return fallback
+
+
+class VoiceIntentRouter:
+    """Binds parsed intents to the loopback daemon with fail-stop degradation:
+    daemon offline or host saturation defers to the masked local queue, a
+    legacy daemon fails closed, and nothing ever dispatches from the router
+    process itself."""
+
+    def __init__(
+        self,
+        *,
+        swarm_home: Optional[Path] = None,
+        transport: Optional[LoopbackTransport] = None,
+        resource_probe: Optional[ResourceProbe] = None,
+        now: Callable[[], float] = time.time,
+        deferred_queue: Optional[LocalDeferredQueue] = None,
+        max_concurrent_voice_spawns: int = MAX_CONCURRENT_VOICE_SPAWNS,
+        loopback_timeout_s: float = LOOPBACK_TIMEOUT_S,
+    ) -> None:
+        self._swarm_home = Path(swarm_home) if swarm_home is not None else default_swarm_home()
+        self._injected_transport = transport
+        self._resource_probe = resource_probe
+        self._loopback_timeout_s = float(loopback_timeout_s)
+        self._max_concurrent_voice_spawns = max(1, int(max_concurrent_voice_spawns))
+        self._spawn_lock = threading.Lock()
+        self._in_flight_spawns: set[str] = set()
+        self._deferred_queue = deferred_queue or LocalDeferredQueue(
+            self._swarm_home / DEFERRED_QUEUE_FILENAME, now=now
+        )
+
+    def _transport(self, info: LoopbackDaemonInfo) -> LoopbackTransport:
+        if self._injected_transport is not None:
+            return self._injected_transport
+        return _urllib_transport(info.port, info.token, self._loopback_timeout_s)
+
+    def probe_daemon(self) -> DaemonProbe:
+        info = discover_edge_daemon(self._swarm_home)
+        if info is None:
+            return DaemonProbe(status="daemon_offline", detail="edge_daemon.json_missing")
+        try:
+            status, body = self._transport(info)("GET", "/workspaces", None, {})
+        except Exception:
+            return DaemonProbe(status="daemon_offline", detail="loopback_unreachable", info=info)
+        if status == 404:
+            # Single-workspace legacy loopback serves only /status and /control;
+            # it cannot take /orders at all — fail closed with the fix hint.
+            return DaemonProbe(status="legacy_daemon", detail=LEGACY_DAEMON_HINT, info=info)
+        if status != 200 or not bool(body.get("ok")):
+            return DaemonProbe(
+                status="daemon_error",
+                detail=mask_secrets(str(body.get("error") or f"http_{status}")),
+                info=info,
+            )
+        workspaces = tuple(w for w in (body.get("workspaces") or []) if isinstance(w, dict))
+        return DaemonProbe(status="ok", workspaces=workspaces, info=info)
+
+    def _default_workspace_id(self) -> str:
+        probe = self.probe_daemon()
+        if probe.status != "ok":
+            return ""
+        return _pick_workspace_id(probe.workspaces)
+
+    def _defer_local(
+        self,
+        draft: WorkOrderDraft,
+        order_id: str,
+        mode: str,
+        harness: str,
+        hold: bool,
+        reason: str,
+        outcome_status: str,
+    ) -> DispatchOutcome:
+        self._deferred_queue.append(
+            {
+                "kind": "voice_deferred",
+                "order_id": order_id,
+                "workspace_id": draft.workspace_id,
+                "goal": draft.goal,
+                "mode_request": mode,
+                "target_harness": harness,
+                "repo_hint": draft.repo_hint,
+                "hold": hold,
+                "reason": reason,
+            }
+        )
+        return DispatchOutcome(
+            outcome_status, order_id=order_id, detail=reason, queued_locally=True
+        )
+
+    @staticmethod
+    def _map_response(
+        hold: bool, order_id: str, status: int, resp: Dict[str, Any]
+    ) -> DispatchOutcome:
+        ok = bool(resp.get("ok"))
+        if hold:
+            resp_status = str(resp.get("status") or "").strip().lower()
+            if ok and status == 200 and resp_status == "queued":
+                return DispatchOutcome("queued", order_id=order_id, http_status=200)
+            if ok and status == 202 and resp_status == "buffered_offline":
+                return DispatchOutcome("buffered_offline", order_id=order_id, http_status=202)
+            # A daemon that ignores `hold` would locally dispatch the order;
+            # without an explicit held-submit ack we never claim submission.
+            detail = mask_secrets(str(resp.get("error") or resp.get("status") or f"http_{status}"))
+            return DispatchOutcome("error", order_id=order_id, http_status=status, detail=detail)
+        if ok and status == 200:
+            return DispatchOutcome(
+                "dispatched",
+                order_id=order_id,
+                http_status=200,
+                duplicate=bool(resp.get("duplicate")),
+            )
+        detail = mask_secrets(str(resp.get("error") or f"http_{status}"))
+        return DispatchOutcome("error", order_id=order_id, http_status=status, detail=detail)
+
+    def dispatch_draft(self, draft: WorkOrderDraft) -> DispatchOutcome:
+        mode = str(draft.mode_request or "").strip().lower()
+        # Strict allowlist regardless of workspace local_admin (Plan 039 §4).
+        if mode not in ALLOWED_VOICE_MODE_MAP:
+            return DispatchOutcome("rejected", detail=f"mode_not_allowed:{mode or 'missing'}")
+        harness = str(draft.target_harness or "botex").strip().lower()
+        if ":" in harness:
+            return DispatchOutcome("rejected", detail="provider_subspec_forbidden")
+        if harness not in SUPPORTED_HARNESSES:
+            reason = (
+                "antigravity_not_supported"
+                if harness.startswith("antigravity")
+                else "unsupported_harness"
+            )
+            return DispatchOutcome("rejected", detail=reason)
+        order_id = (
+            draft.order_id
+            if VOICE_ORDER_ID_RE.match(draft.order_id or "")
+            else _new_voice_order_id()
+        )
+        # Submission != execution: edit is always held, even on a hand-built draft.
+        hold = bool(draft.hold) or mode == "edit"
+
+        check = (self._resource_probe or _win32_resource_probe)()
+        if check.saturated:
+            return self._defer_local(
+                draft,
+                order_id,
+                mode,
+                harness,
+                hold,
+                f"resource_saturated:{check.detail}",
+                "deferred_local",
+            )
+
+        probe = self.probe_daemon()
+        if probe.status == "daemon_offline":
+            return self._defer_local(
+                draft,
+                order_id,
+                mode,
+                harness,
+                hold,
+                f"daemon_offline:{probe.detail}",
+                "daemon_offline",
+            )
+        if probe.status != "ok" or probe.info is None:
+            # Legacy daemon / broken auth: fail closed — replaying cannot fix
+            # either condition, so nothing is queued.
+            return DispatchOutcome(probe.status, order_id=order_id, detail=probe.detail)
+
+        workspace_id = str(draft.workspace_id or "").strip()
+        if not workspace_id:
+            workspace_id = _pick_workspace_id(probe.workspaces)
+        if not workspace_id:
+            return DispatchOutcome("error", order_id=order_id, detail="missing_workspace_id")
+
+        body: Dict[str, Any] = {
+            "order_id": order_id,
+            "workspace_id": workspace_id,
+            "goal": draft.goal,
+            "mode_request": mode,
+            "target_harness": harness,
+            "repo_hint": draft.repo_hint,
+            "hold": hold,
+        }
+        if draft.bot_slug:
+            body["bot_slug"] = draft.bot_slug
+        headers = {
+            "X-Loopback-Token": probe.info.token,
+            "Idempotency-Key": draft.idempotency_key or order_id,
+        }
+
+        spawn_registered = False
+        if not hold:
+            with self._spawn_lock:
+                if len(self._in_flight_spawns) >= self._max_concurrent_voice_spawns:
+                    return self._defer_local(
+                        draft, order_id, mode, harness, hold, "voice_spawn_busy", "deferred_local"
+                    )
+                self._in_flight_spawns.add(order_id)
+                spawn_registered = True
+        try:
+            try:
+                status, resp = self._transport(probe.info)("POST", "/orders", body, headers)
+            except Exception:
+                return self._defer_local(
+                    draft,
+                    order_id,
+                    mode,
+                    harness,
+                    hold,
+                    "daemon_offline:loopback_unreachable",
+                    "daemon_offline",
+                )
+            return self._map_response(hold, order_id, status, resp)
+        finally:
+            if spawn_registered:
+                with self._spawn_lock:
+                    self._in_flight_spawns.discard(order_id)
+
+    def _local_status_bits(self) -> str:
+        briefs_dir = Path(
+            os.environ.get("BOTEX_SWARM_BRIEFS_DIR") or self._swarm_home / "bot_briefs"
+        )
+        try:
+            brief_files = sorted(briefs_dir.glob("*.md"))
+        except OSError:
+            brief_files = []
+        slugs: List[str] = []
+        for path in brief_files[:5]:
+            slug = path.stem
+            try:
+                match = _BRIEF_SLUG_RE.search(path.read_text(encoding="utf-8", errors="replace"))
+                if match:
+                    slug = match.group(1).strip()
+            except OSError:
+                pass
+            slugs.append(slug)
+        active_orders = 0
+        try:
+            data = json.loads((self._swarm_home / "active_orders.json").read_text(encoding="utf-8"))
+            orders = data.get("orders", data) if isinstance(data, dict) else {}
+            if isinstance(orders, dict):
+                active_orders = sum(
+                    1
+                    for v in orders.values()
+                    if isinstance(v, dict) and not v.get("terminal_status")
+                )
+        except (OSError, ValueError):
+            pass
+        bits: List[str] = []
+        if slugs:
+            bits.append(f"Bots briefed: {len(brief_files)} ({', '.join(slugs)}).")
+        else:
+            bits.append("No local bot briefs.")
+        bits.append(f"Active local orders: {active_orders}.")
+        return " ".join(bits)
+
+    def answer_status_query(self) -> str:
+        """Compose a status answer from loopback reads and local files only.
+
+        Cloud-wide/bot-personal-backlog reads stay out of v1 scope (Plan 039):
+        no cloud credential exists on this path at any point.
+        """
+        parts: List[str] = []
+        info = discover_edge_daemon(self._swarm_home)
+        if info is None:
+            parts.append("Daemon offline (edge_daemon.json missing).")
+        else:
+            try:
+                transport = self._transport(info)
+                status, body = transport("GET", "/status", None, {})
+                if status == 200 and bool(body.get("ok")):
+                    parts.append(
+                        f"Daemon running, pid {body.get('pid')}, device {body.get('device_id')}."
+                    )
+                    if bool(body.get("draining")):
+                        parts.append("Daemon is draining.")
+                else:
+                    parts.append("Daemon reachable but not healthy.")
+                ws_status, ws_body = transport("GET", "/workspaces", None, {})
+                if ws_status == 200 and bool(ws_body.get("ok")):
+                    labels = [
+                        str(w.get("label") or w.get("workspace_id") or "?")
+                        for w in (ws_body.get("workspaces") or [])
+                        if isinstance(w, dict)
+                    ]
+                    parts.append(f"Workspaces: {', '.join(labels) or 'none'}.")
+                h_status, h_body = transport("GET", "/harnesses", None, {})
+                if h_status == 200 and bool(h_body.get("ok")):
+                    names = [
+                        str(h.get("harness_id") or "?")
+                        for h in (h_body.get("harnesses") or [])
+                        if isinstance(h, dict)
+                    ]
+                    parts.append(f"Harnesses: {', '.join(names) or 'none'}.")
+            except Exception:
+                parts.append("Daemon offline (loopback unreachable).")
+        parts.append(self._local_status_bits())
+        return mask_secrets(" ".join(parts))
+
+    def process(
+        self,
+        stt: STTResult | str,
+        *,
+        foreground_window_title: str = "",
+        workspace_id: str = "",
+        workspace_is_git: bool | None = None,
+    ) -> Tuple[Intent, DispatchOutcome]:
+        ws_id = str(workspace_id or "").strip() or self._default_workspace_id()
+        intent = parse_voice_intent(
+            stt,
+            foreground_window_title=foreground_window_title,
+            workspace_id=ws_id,
+            workspace_is_git=workspace_is_git,
+        )
+        if intent.kind == IntentKind.REJECTED:
+            return intent, DispatchOutcome("rejected", detail=intent.rejection_reason)
+        if intent.kind == IntentKind.STATUS_QUERY:
+            answer = self.answer_status_query()
+            return replace(intent, status_answer=answer), DispatchOutcome("answered")
+        draft = intent.draft
+        if draft is None:  # defensive: WORK_ORDER/BACKLOG always carry a draft
+            return intent, DispatchOutcome("error", detail="missing_draft")
+        outcome = self.dispatch_draft(draft)
+        if outcome.order_id and outcome.order_id != draft.order_id:
+            intent = replace(intent, draft=replace(draft, order_id=outcome.order_id))
+        return intent, outcome
+
+
+__all__ = [
+    "DEFERRED_QUEUE_FILENAME",
+    "DEFERRED_QUEUE_MAX_ENTRIES",
+    "DEFERRED_QUEUE_TTL_S",
+    "DaemonProbe",
+    "DispatchOutcome",
+    "LEGACY_DAEMON_HINT",
+    "LocalDeferredQueue",
+    "LoopbackDaemonInfo",
+    "LoopbackTransport",
+    "MAX_CONCURRENT_VOICE_SPAWNS",
+    "ResourceCheck",
+    "ResourceProbe",
+    "VOICE_ORDER_ID_PREFIX",
+    "VOICE_ORDER_ID_RE",
+    "VoiceIntentRouter",
+    "check_host_resources",
+    "discover_edge_daemon",
+    "parse_voice_intent",
+    "_win32_resource_probe",
+]

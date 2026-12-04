@@ -3057,3 +3057,89 @@ def test_swarm_order_dispatch_rest_gates_ack_and_nack(client, monkeypatch, tmp_p
     finally:
         server_cloud._EDGE_SESSIONS.pop("host_d1:ws_other", None)
         server_cloud._EDGE_SESSIONS.pop("host_d1:ws_d1", None)
+
+
+# ---------------------------------------------------------------------------
+# Personal backlog REST API
+# ---------------------------------------------------------------------------
+
+
+def test_backlog_api_auth_crud_owner_scope_masking_and_origin(client, monkeypatch, tmp_path):
+    from botex.core import swarm_store
+
+    db_file = tmp_path / "backlog_api.db"
+    monkeypatch.setattr(swarm_store, "_swarm_store_db_path", lambda: db_file)
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "backlog-secret-token")
+    auth = {"Authorization": "Bearer backlog-secret-token"}
+    owner_headers = {**auth, "X-Agent-Id": "devin", "X-Host": "host-a"}
+    other_headers = {**auth, "X-Agent-Id": "devin", "X-Host": "host-b"}
+
+    assert client.get("/api/backlog").status_code == 401
+
+    secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyzabcdefghijklmn"
+    hostile = client.post(
+        "/api/backlog",
+        headers={**owner_headers, "Origin": "https://evil.example"},
+        json={"item_id": "backlog-api-1"},
+    )
+    assert hostile.status_code == 403
+
+    created = client.post(
+        "/api/backlog",
+        headers=owner_headers,
+        json={
+            "item_id": "backlog-api-1",
+            "workspace_id": "ws-a",
+            "repo_hint": "repo-a",
+            "transcript_masked": f"remember {secret}",
+            "parsed_work_order": {"goal": "inspect", "mode_request": "readonly", "token": secret},
+        },
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["ok"] is True
+    assert body["host_origin"] == "devin@host-a"
+    assert body["status"] == "pending"
+    assert secret not in body["transcript_masked"]
+    assert secret not in body["parsed_work_order_json"]
+
+    duplicate = client.post(
+        "/api/backlog", headers=owner_headers, json={"item_id": "backlog-api-1"}
+    )
+    assert duplicate.status_code == 409
+    invalid = client.post(
+        "/api/backlog",
+        headers=owner_headers,
+        json={"item_id": "backlog-api-bad", "status": "running"},
+    )
+    assert invalid.status_code == 400
+
+    foreign_create = client.post(
+        "/api/backlog", headers=other_headers, json={"item_id": "backlog-api-2"}
+    )
+    assert foreign_create.status_code == 201
+    listed = client.get("/api/backlog", headers=owner_headers)
+    assert listed.status_code == 200
+    assert [item["item_id"] for item in listed.json()["items"]] == ["backlog-api-1"]
+    cross_list = client.get("/api/backlog?host_origin=devin@host-b", headers=owner_headers)
+    assert cross_list.status_code == 403
+
+    cross_patch = client.patch(
+        "/api/backlog/backlog-api-1", headers=other_headers, json={"status": "deferred"}
+    )
+    assert cross_patch.status_code == 404
+    patched = client.patch(
+        "/api/backlog/backlog-api-1",
+        headers=owner_headers,
+        json={"status": "deferred", "transcript": "updated transcript"},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["status"] == "deferred"
+    assert patched.json()["transcript_masked"] == "updated transcript"
+
+    cross_delete = client.delete("/api/backlog/backlog-api-1", headers=other_headers)
+    assert cross_delete.status_code == 404
+    deleted = client.delete("/api/backlog/backlog-api-1", headers=owner_headers)
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+    assert client.delete("/api/backlog/backlog-api-1", headers=owner_headers).status_code == 404
