@@ -30,6 +30,8 @@ const props = defineProps<{
   placeNode: (n: GraphNode) => NodePlacement
   /** Nodes outside the selected cluster — rendered invisible. */
   hiddenIds: ReadonlySet<string>
+  /** Low-signal nodes kept visible but visually muted (orphans/deprecated). */
+  mutedIds: ReadonlySet<string>
   /** Node search matches — everything else dims; empty/absent = inactive. */
   searchMatchIds: ReadonlySet<string> | null
   /** Node focused by click — spotlight + persistent label. */
@@ -58,7 +60,7 @@ type NodeAttrs = {
   fixed?: boolean
 }
 type EdgeAttrs = { kind: string; weight: number; baseColor: string; truthColor: string; truthDashSize: number }
-type CustomNodeState = { isFocused: boolean; isDimmed: boolean; isSearchMatch: boolean; isHubLabel: boolean }
+type CustomNodeState = { isFocused: boolean; isDimmed: boolean; isMuted: boolean; isSearchMatch: boolean; isHubLabel: boolean }
 type CustomEdgeState = { isDimmed: boolean; isTruthEdge: boolean }
 type Renderer = Sigma<NodeAttrs, EdgeAttrs, Attributes, CustomNodeState, CustomEdgeState>
 const LAYOUT_RUN_MS = 3200
@@ -79,6 +81,7 @@ let needsFraming = false
 // Currently applied visual state (diffed against targets, not rewritten wholesale)
 const appliedHiddenNodes = new Set<string>()
 const appliedDimmedNodes = new Set<string>()
+const appliedMutedNodes = new Set<string>()
 const appliedMatchNodes = new Set<string>()
 const appliedHubNodes = new Set<string>()
 const appliedHiddenEdges = new Set<string>()
@@ -460,6 +463,7 @@ function syncGraph() {
     positionCache.clear()
     appliedHiddenNodes.clear()
     appliedDimmedNodes.clear()
+    appliedMutedNodes.clear()
     appliedMatchNodes.clear()
     appliedHubNodes.clear()
     appliedHiddenEdges.clear()
@@ -557,6 +561,8 @@ function applyVisualState() {
   if (!renderer || !graph) return
   const hidden = new Set<string>()
   for (const id of props.hiddenIds) if (graph.hasNode(id)) hidden.add(id)
+  const muted = new Set<string>()
+  for (const id of props.mutedIds) if (graph.hasNode(id) && !hidden.has(id)) muted.add(id)
   const matches = props.searchMatchIds
   const searchActive = !!matches && matches.size > 0
   const alive = (id: string | null) => !!id && graph!.hasNode(id) && !hidden.has(id)
@@ -642,6 +648,12 @@ function applyVisualState() {
     (id) => graph!.hasNode(id),
   )
   diffApply(
+    appliedMutedNodes,
+    muted,
+    (ids, v) => renderer!.setNodesState(ids, { isMuted: v }),
+    (id) => graph!.hasNode(id),
+  )
+  diffApply(
     appliedMatchNodes,
     matchSet,
     (ids, v) => renderer!.setNodesState(ids, { isSearchMatch: v }),
@@ -702,7 +714,7 @@ function initRenderer() {
     solidExtremities: true,
   })
   renderer = new Sigma<NodeAttrs, EdgeAttrs, Attributes, CustomNodeState, CustomEdgeState>(graph, el, {
-    customNodeState: { isFocused: false, isDimmed: false, isSearchMatch: false, isHubLabel: false },
+    customNodeState: { isFocused: false, isDimmed: false, isMuted: false, isSearchMatch: false, isHubLabel: false },
     customEdgeState: { isDimmed: false, isTruthEdge: false },
     primitives: {
       depthLayers: ['edges', 'topEdges', 'nodes', 'topNodes'],
@@ -801,6 +813,10 @@ function initRenderer() {
             backdropShadowColor: 'rgba(251, 191, 36, 0.45)',
             backdropShadowBlur: 10,
           },
+        },
+        {
+          whenState: 'isMuted',
+          then: { opacity: 0.45 },
         },
         {
           whenState: 'isDimmed',
@@ -923,7 +939,7 @@ watch(
   () => syncGraph(),
 )
 watch(
-  () => [props.hiddenIds, props.searchMatchIds, props.focusedId],
+  () => [props.hiddenIds, props.mutedIds, props.searchMatchIds, props.focusedId],
   () => applyVisualState(),
 )
 function zoomBy(factor: number) {

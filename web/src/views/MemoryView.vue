@@ -187,6 +187,7 @@
         :edges="filteredGraphEdges"
         :health="graphHealth"
         :dataset-key="activeScope"
+        :chrome-suppressed="Boolean(memoryStore.graphError)"
         :provenance="graphProvenance"
         @select-node="handleSelectGraphNode"
       />
