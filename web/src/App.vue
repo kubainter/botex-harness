@@ -3,6 +3,7 @@
     <a
       href="#main-content"
       class="skip-link px-4 py-2.5 rounded-lg bg-sky-600 text-white text-sm font-semibold shadow-lg"
+      @click="onSkipToContent"
     >{{ lang === 'pl' ? 'Przejdź do treści' : 'Skip to main content' }}</a>
     <!-- Tablet / Desktop Sidebar -->
     <aside
@@ -279,7 +280,7 @@
       </div>
 
       <!-- Dynamic Views -->
-      <div class="flex-1 overflow-hidden relative">
+      <div id="main-content" tabindex="-1" class="flex-1 overflow-hidden relative">
         <Transition name="view-fade" mode="out-in">
           <div :key="currentView" class="h-full min-h-0">
             <ChatView
@@ -492,6 +493,17 @@ const viewIds = new Set(navItems.map((item) => item.id))
 function viewFromHash(): string {
   const hash = window.location.hash.replace(/^#/, '')
   return viewIds.has(hash) ? hash : 'chat'
+}
+
+// The skip link must never write #main-content into the location hash: the hash
+// router would treat it as an unknown route and fall back to the chat view,
+// ejecting keyboard users out of the view they were reading.
+function onSkipToContent(e: MouseEvent) {
+  e.preventDefault()
+  const el = document.getElementById('main-content')
+  if (!el) return
+  el.focus()
+  el.scrollIntoView()
 }
 
 // Initialized straight from the URL hash so deep links render the target view
