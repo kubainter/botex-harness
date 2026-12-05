@@ -62,11 +62,17 @@
             {{ lang }}
           </button>
           <div
-            class="w-2.5 h-2.5 rounded-full"
-            :class="authStore.isServerHealthy ? 'bg-emerald-400' : 'bg-rose-500 animate-pulse'"
+            class="flex items-center gap-1.5"
             :title="authStore.isServerHealthy ? t('app.online') : t('app.offline')"
             role="status"
           >
+            <span
+              class="w-2.5 h-2.5 rounded-full"
+              :class="authStore.isServerHealthy ? 'bg-emerald-400' : 'bg-rose-500'"
+              aria-hidden="true"
+            />
+            <!-- Visible non-color signal: color-only status fails color-blind users -->
+            <span v-if="!authStore.isServerHealthy" class="text-xs font-medium text-rose-300">{{ t('app.offline') }}</span>
             <span class="sr-only">{{ authStore.isServerHealthy ? t('app.online') : t('app.offline') }}</span>
           </div>
         </div>
@@ -214,9 +220,11 @@
             <ShieldAlertIcon class="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
             <span aria-hidden="true">{{ approvalsCount }}</span>
           </button>
+          <!-- Mobile header dot stays compact: the offline banner directly below
+               is the visible non-color signal on this surface. -->
           <div
             class="w-2.5 h-2.5 rounded-full shrink-0 ml-0.5"
-            :class="authStore.isServerHealthy ? 'bg-emerald-400' : 'bg-rose-500 animate-pulse'"
+            :class="authStore.isServerHealthy ? 'bg-emerald-400' : 'bg-rose-500'"
             :title="authStore.isServerHealthy ? t('app.online') : t('app.offline')"
             role="status"
           >
@@ -392,7 +400,10 @@
               @click="currentView = item.id; showMobileMore = false"
             >
               <component :is="item.icon" class="w-4 h-4 shrink-0 text-sky-400" aria-hidden="true" />
-              <span class="truncate">{{ t(item.labelKey) }}</span>
+              <span class="truncate">
+                {{ t(item.labelKey) }}
+                <span v-if="item.id === 'truth' && navBadgeCount(item) > 0" class="block text-[10px] font-normal text-amber-300/80">{{ t('nav.truth.pending') }}</span>
+              </span>
               <span
                 v-if="navBadgeCount(item) > 0"
                 class="ml-auto min-w-5 h-5 px-1 bg-amber-500 text-botex-950 text-xs font-mono font-bold rounded-full flex items-center justify-center shrink-0"
@@ -574,6 +585,7 @@ async function checkForAppUpdate() {
 function navAriaLabel(item: (typeof navItems)[number]): string {
   let label = t(item.labelKey)
   if (item.id === 'approvals' && approvalsCount.value > 0) label += ` (${approvalsCount.value})`
+  else if (item.id === 'truth' && truthCount.value > 0) label += ` — ${truthCount.value} ${t('nav.truth.pending')}`
   else if (item.id === 'wallet' && isBudgetLow.value) label += ` — ${t('app.budget.low')}`
   return label
 }

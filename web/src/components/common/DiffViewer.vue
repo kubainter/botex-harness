@@ -15,7 +15,7 @@
           @click="copyContent"
         >
           <CopyIcon class="w-3 h-3" aria-hidden="true" />
-          <span>{{ copied ? 'Copied!' : 'Copy' }}</span>
+          <span>{{ copied ? t('hosts.copied') : t('hosts.copy') }}</span>
         </button>
       </div>
     </div>
@@ -57,6 +57,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Copy as CopyIcon } from 'lucide-vue-next'
+import { useI18n } from '../../i18n'
+
+const { t } = useI18n()
 
 const props = withDefaults(
   defineProps<{

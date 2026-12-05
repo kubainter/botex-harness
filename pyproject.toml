@@ -18,6 +18,9 @@ dependencies = [
     "mcp>=2.0",
     "typing_extensions>=4.0",
     "fastapi>=0.100",
+    # fastapi>=0.164 telemetry middleware breaks with otel 1.46.0
+    # (get_logger signature) - cap until a compatible fastapi ships.
+    "opentelemetry-api>=1.44,<1.46",
     "uvicorn>=0.20",
     "websockets>=12.0",
     "sse-starlette>=2.0",
@@ -33,8 +36,8 @@ dependencies = [
 
 [project.optional-dependencies]
 cli = ["rich>=13.0"]
-dev = ["ruff>=0.1.0", "pytest>=7.0", "opentelemetry-sdk>=1.20"]
-otel = ["opentelemetry-sdk>=1.20", "opentelemetry-exporter-otlp-proto-http>=1.20"]
+dev = ["ruff>=0.1.0", "pytest>=7.0", "opentelemetry-sdk>=1.20,<1.46"]
+otel = ["opentelemetry-sdk>=1.20,<1.46", "opentelemetry-exporter-otlp-proto-http>=1.20"]
 perf = ["uvloop>=0.19; sys_platform != 'win32'"]
 voice = ["faster-whisper>=1.0", "sounddevice>=0.4.6", "numpy>=1.26"]
 

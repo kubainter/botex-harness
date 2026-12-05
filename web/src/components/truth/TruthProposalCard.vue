@@ -89,7 +89,7 @@
         v-for="src in proposal.sources"
         :key="src"
         type="button"
-        class="min-h-[28px] px-1.5 py-0.5 rounded bg-botex-950 border border-botex-800 text-xs font-mono text-cyan-300 hover:border-cyan-700 hover:text-cyan-200 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+        class="min-h-[44px] lg:min-h-[32px] px-2 py-1 rounded bg-botex-950 border border-botex-800 text-xs font-mono text-cyan-300 hover:border-cyan-700 hover:text-cyan-200 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
         :title="t('truth.inspectSource')"
         :aria-label="t('truth.inspectSourceOf').replace('{id}', src)"
         @click="emit('inspect', src)"

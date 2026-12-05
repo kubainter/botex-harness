@@ -12,11 +12,11 @@
         </p>
       </div>
       <div class="flex items-center gap-2 flex-wrap">
-        <span class="text-xs font-mono text-slate-300 bg-botex-900 border border-botex-800 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+        <span class="text-xs text-slate-300 bg-botex-900 border border-botex-800 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
           <RadioIcon class="w-3.5 h-3.5" :class="healthyHostCount ? 'text-emerald-400' : 'text-slate-500'" aria-hidden="true" />
           {{ fleetCountLabel }}
         </span>
-        <span class="text-xs font-mono text-slate-300 bg-botex-900 border border-botex-800 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+        <span class="text-xs text-slate-300 bg-botex-900 border border-botex-800 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
           <KeyIcon class="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
           {{ swarm.activeLeasesCount }} {{ tn('hosts.pl.lease', swarm.activeLeasesCount) }}
         </span>
@@ -70,7 +70,7 @@
                 </Badge>
                 <Badge v-if="host.can_delegate" variant="info">{{ t('hosts.delegable') }}</Badge>
               </div>
-              <p v-if="host.workspace_ids.length" class="text-xs font-mono text-slate-400 mt-1 truncate">
+              <p v-if="host.workspace_ids.length" class="text-xs text-slate-400 mt-1 truncate">
                 {{ t('hosts.workspace') }}:
                 <span class="text-slate-300">{{ host.workspace_ids.join(', ') }}</span>
               </p>
@@ -98,17 +98,34 @@
 
           <!-- Capability pills -->
           <div v-if="deviceCapabilityPills(host).length" class="flex flex-wrap gap-1.5">
-            <span
-              v-for="pill in deviceCapabilityPills(host)"
-              :key="pill.label"
-              class="inline-flex items-center px-2 py-0.5 rounded-full text-xs tracking-wide border"
-              :class="pill.on
-                ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
-                : 'bg-botex-950 text-slate-300 border-botex-700'"
-              :title="pill.title"
-            >
-              {{ pill.label }}
-            </span>
+            <template v-for="pill in deviceCapabilityPills(host)" :key="pill.label">
+              <button
+                v-if="pill.skillNames"
+                type="button"
+                class="inline-flex items-center min-h-[32px] px-2 py-0.5 rounded-full text-xs tracking-wide border bg-botex-950 text-slate-300 border-botex-700 hover:border-cyan-700 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+                :aria-expanded="expandedSkillHosts.has(host.device_id)"
+                @click="toggleSkillList(host.device_id)"
+              >
+                {{ pill.label }}
+              </button>
+              <span
+                v-else
+                class="inline-flex items-center px-2 py-0.5 rounded-full text-xs tracking-wide border"
+                :class="pill.on
+                  ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
+                  : 'bg-botex-950 text-slate-300 border-botex-700'"
+                :title="pill.title"
+              >
+                {{ pill.label }}
+              </span>
+            </template>
+          </div>
+          <!-- Skill names reachable without hover: touch/keyboard toggle above -->
+          <div
+            v-if="expandedSkillHosts.has(host.device_id) && hostSkillNames(host)"
+            class="mt-1.5 text-xs text-slate-300 border-l-2 border-cyan-800 pl-2"
+          >
+            {{ hostSkillNames(host) }}
           </div>
         </div>
 
@@ -120,7 +137,7 @@
             class="w-full min-h-[44px] px-4 py-2 flex items-center justify-between gap-2 text-left hover:bg-botex-800/40 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/60"
             @click="toggleHostDetails(host.device_id, 'workspaces')"
           >
-            <span class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider font-mono text-slate-300">
+            <span class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
               <LayersIcon class="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
               {{ t('hosts.workspaces.title') }}
               <span v-if="workspaceCounts(host.device_id)" class="font-normal normal-case tracking-normal text-slate-400">
@@ -151,7 +168,14 @@
               v-if="!swarm.loadingWorkspacesHost.has(host.device_id) && !hostWorkspaces(host.device_id).length"
               class="py-3 text-center text-xs text-slate-400"
             >
-              {{ t('hosts.workspaces.empty') }}
+              <!-- Offline hosts cannot report inventory at all; that is different
+                   operationally from a host that reported zero items. -->
+              <template v-if="!host.healthy">
+                {{ t('hosts.inventory.offline').replace('{time}', formatRelativeMs(host.last_seen_at)) }}
+              </template>
+              <template v-else>
+                {{ t('hosts.workspaces.empty') }}
+              </template>
             </div>
             <div
               v-for="ws in hostWorkspaces(host.device_id)"
@@ -204,7 +228,7 @@
             class="w-full min-h-[44px] px-4 py-2 flex items-center justify-between gap-2 text-left hover:bg-botex-800/40 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/60"
             @click="toggleHostDetails(host.device_id, 'harnesses')"
           >
-            <span class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider font-mono text-slate-300">
+            <span class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
               <CpuIcon class="w-3.5 h-3.5" aria-hidden="true" />
               {{ t('hosts.harnesses.title') }}
               <span v-if="harnessCounts(host.device_id)" class="font-normal normal-case tracking-normal text-slate-400">
@@ -235,7 +259,12 @@
               v-if="!swarm.loadingHarnessHost.has(host.device_id) && !(swarm.harnessesByHost[host.device_id] || []).length"
               class="py-3 text-center text-xs text-slate-400"
             >
-              {{ t('hosts.harnesses.empty') }}
+              <template v-if="!host.healthy">
+                {{ t('hosts.inventory.offline').replace('{time}', formatRelativeMs(host.last_seen_at)) }}
+              </template>
+              <template v-else>
+                {{ t('hosts.harnesses.empty') }}
+              </template>
             </div>
             <div
               v-for="harness in swarm.harnessesByHost[host.device_id] || []"
@@ -244,7 +273,7 @@
             >
               <div class="flex items-center justify-between gap-2">
                 <span class="flex items-center gap-2 min-w-0">
-                  <span class="h-2 w-2 shrink-0 rounded-full" :class="harnessDotClass(harness.status)" :title="harness.status" />
+                  <span class="h-2 w-2 shrink-0 rounded-full" :class="harnessDotClass(harness.status)" :title="harnessStatusLabel(harness.status)" />
                   <span class="font-mono text-xs font-semibold text-slate-100 truncate">{{ harness.harness_id }}</span>
                 </span>
                 <span class="flex items-center gap-2 shrink-0">
@@ -254,7 +283,7 @@
               </div>
 
               <!-- Per-harness limits telemetry -->
-              <div class="flex flex-wrap items-center justify-between gap-2 rounded bg-botex-900/70 border border-botex-800/80 px-2.5 py-1.5 text-xs font-mono">
+              <div class="flex flex-wrap items-center justify-between gap-2 rounded bg-botex-900/70 border border-botex-800/80 px-2.5 py-1.5 text-xs">
                 <div class="flex flex-wrap items-center gap-2 min-w-0">
                   <GaugeIcon class="w-3.5 h-3.5 shrink-0 text-cyan-400" aria-hidden="true" />
                   <span class="text-slate-400">{{ t('hosts.limits.label') }}:</span>
@@ -296,7 +325,7 @@
 
         <!-- Active leases on this host -->
         <div v-if="(swarm.leasesByHost[host.device_id] || []).length" class="border-t border-botex-800 px-4 py-3 space-y-1.5">
-          <div class="text-xs font-semibold uppercase tracking-wider font-mono text-slate-300 flex items-center gap-1.5">
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
             <KeyIcon class="w-3 h-3 text-amber-400" aria-hidden="true" />
             {{ t('hosts.active.leases') }}
           </div>
@@ -354,7 +383,7 @@
         {{ apiErrorMessage(swarm.tokenError, t) }}
       </div>
 
-      <div v-if="swarm.edgeTokens.length" class="rounded-xl border border-botex-800 bg-botex-900 overflow-x-auto">
+      <div v-if="swarm.edgeTokens.length" class="hidden md:block rounded-xl border border-botex-800 bg-botex-900 overflow-x-auto">
         <table class="w-full text-xs font-mono">
           <thead>
             <tr class="text-left text-xs uppercase tracking-wider text-slate-300 border-b border-botex-800">
@@ -371,14 +400,15 @@
           <tbody>
             <tr v-for="tok in swarm.edgeTokens" :key="tok.jti" class="border-b border-botex-800/60 last:border-0">
               <td class="px-4 py-2.5 text-slate-100">{{ tok.label || '—' }}</td>
-              <td class="px-4 py-2.5 text-slate-300 break-all max-w-[160px]">{{ tok.device_id }}</td>
-              <td class="px-4 py-2.5 text-slate-300 break-all max-w-[160px]">{{ tok.workspace_id }}</td>
-              <td class="px-4 py-2.5 text-slate-400 max-w-[220px] truncate" :title="tok.scopes.join(', ')">
+              <td class="px-4 py-2.5 font-mono text-slate-300 break-all max-w-[160px]">{{ tok.device_id }}</td>
+              <td class="px-4 py-2.5 font-mono text-slate-300 break-all max-w-[160px]">{{ tok.workspace_id }}</td>
+              <td class="px-4 py-2.5 font-mono text-slate-400 max-w-[220px] truncate" :title="tok.scopes.join(', ')">
                 {{ tok.scopes.join(', ') }}
               </td>
               <td class="px-4 py-2.5 text-slate-400 whitespace-nowrap">{{ formatEpoch(tok.issued_at) }}</td>
               <td class="px-4 py-2.5 whitespace-nowrap" :class="tok.revoked ? 'text-slate-600' : leaseCountdownClass(tok.expires_at)">
                 {{ tok.revoked ? '—' : formatCountdown(tok.expires_at) }}
+                <span v-if="!tok.revoked" class="block text-[10px] font-normal text-slate-500 whitespace-nowrap">{{ formatEpoch(tok.expires_at) }}</span>
               </td>
               <td class="px-4 py-2.5">
                 <Badge :variant="tokenStatusVariant(tok)">{{ tokenStatusLabel(tok) }}</Badge>
@@ -406,6 +436,66 @@
           </tbody>
         </table>
       </div>
+
+      <!-- Mobile token cards: the 8-column table hides scopes and actions behind
+           horizontal scroll, and scopes are the security boundary being reviewed. -->
+      <div v-if="swarm.edgeTokens.length" class="md:hidden space-y-3">
+        <article
+          v-for="tok in swarm.edgeTokens"
+          :key="tok.jti"
+          class="rounded-xl border border-botex-800 bg-botex-900 p-3.5 space-y-2.5"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm font-semibold text-slate-100 truncate">{{ tok.label || '—' }}</span>
+            <Badge :variant="tokenStatusVariant(tok)">{{ tokenStatusLabel(tok) }}</Badge>
+          </div>
+          <dl class="space-y-1 text-xs">
+            <div class="flex items-center gap-2">
+              <dt class="uppercase tracking-wide text-slate-400 shrink-0">{{ t('hosts.device') }}</dt>
+              <dd class="font-mono text-slate-200 break-all">{{ tok.device_id }}</dd>
+            </div>
+            <div class="flex items-center gap-2">
+              <dt class="uppercase tracking-wide text-slate-400 shrink-0">{{ t('hosts.workspace.2') }}</dt>
+              <dd class="font-mono text-slate-200 break-all">{{ tok.workspace_id }}</dd>
+            </div>
+            <div class="flex items-center gap-2">
+              <dt class="uppercase tracking-wide text-slate-400 shrink-0">{{ t('hosts.issued') }}</dt>
+              <dd class="text-slate-300">{{ formatEpoch(tok.issued_at) }}</dd>
+            </div>
+            <div class="flex items-center gap-2">
+              <dt class="uppercase tracking-wide text-slate-400 shrink-0">{{ t('hosts.expires') }}</dt>
+              <dd :class="tok.revoked ? 'text-slate-600' : leaseCountdownClass(tok.expires_at)">
+                {{ tok.revoked ? '—' : formatCountdown(tok.expires_at) }}
+              </dd>
+            </div>
+          </dl>
+          <div class="flex flex-wrap gap-1.5">
+            <span
+              v-for="scope in tok.scopes"
+              :key="scope"
+              class="font-mono text-xs text-cyan-300 bg-botex-950 border border-botex-800 rounded px-1.5 py-0.5 break-all"
+            >
+              {{ scope }}
+            </span>
+          </div>
+          <div v-if="!tok.revoked" class="flex items-center gap-2 pt-1 border-t border-botex-800/60">
+            <button
+              type="button"
+              class="min-h-[44px] px-3 rounded-lg bg-botex-950 border border-botex-700 text-xs font-medium text-slate-200 hover:border-sky-500/60 transition"
+              @click="confirmAction = { kind: 'upgrade', token: tok }"
+            >
+              {{ t('hosts.upgrade') }}
+            </button>
+            <button
+              type="button"
+              class="min-h-[44px] px-3 rounded-lg bg-rose-950/60 border border-rose-700/60 text-xs font-medium text-rose-200 hover:bg-rose-900/70 transition"
+              @click="confirmAction = { kind: 'revoke', token: tok }"
+            >
+              {{ t('hosts.revoke') }}
+            </button>
+          </div>
+        </article>
+      </div>
       <div v-else-if="!swarm.loadingTokens" class="rounded-xl border border-botex-800 bg-botex-900/40 px-4 py-3 text-xs text-slate-400">
         {{ t('hosts.tokens.empty') }}
       </div>
@@ -420,19 +510,44 @@
         <div class="space-y-3 text-xs">
           <label class="block space-y-1">
             <span class="text-slate-300">{{ t('hosts.device.id') }}</span>
+            <!-- Inventory suggestions via datalist: free text stays possible because
+                 tokens can target devices that have not connected yet, but typing
+                 opaque ids from memory is the error-prone default path. -->
             <input
+              ref="deviceInput"
               v-model="tokenForm.device_id"
               type="text"
-              class="w-full rounded-lg bg-botex-950 border border-botex-800 px-3 py-2 text-slate-100 font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+              list="token-device-options"
+              :aria-invalid="!!tokenFieldErrors.device_id || undefined"
+              aria-describedby="token-device-error"
+              class="w-full rounded-lg bg-botex-950 border px-3 py-2 text-slate-100 font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+              :class="tokenFieldErrors.device_id ? 'border-rose-600' : 'border-botex-800'"
             />
+            <datalist id="token-device-options">
+              <option v-for="h in groupedHosts" :key="h.device_id" :value="h.device_id" />
+            </datalist>
+            <p v-if="tokenFieldErrors.device_id" id="token-device-error" role="alert" class="text-rose-300">
+              {{ tokenFieldErrors.device_id }}
+            </p>
           </label>
           <label class="block space-y-1">
             <span class="text-slate-300">{{ t('hosts.workspace.id') }}</span>
             <input
+              ref="workspaceInput"
               v-model="tokenForm.workspace_id"
               type="text"
-              class="w-full rounded-lg bg-botex-950 border border-botex-800 px-3 py-2 text-slate-100 font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+              list="token-workspace-options"
+              :aria-invalid="!!tokenFieldErrors.workspace_id || undefined"
+              aria-describedby="token-workspace-error"
+              class="w-full rounded-lg bg-botex-950 border px-3 py-2 text-slate-100 font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+              :class="tokenFieldErrors.workspace_id ? 'border-rose-600' : 'border-botex-800'"
             />
+            <datalist id="token-workspace-options">
+              <option v-for="ws in workspaceOptionsForDevice" :key="ws" :value="ws" />
+            </datalist>
+            <p v-if="tokenFieldErrors.workspace_id" id="token-workspace-error" role="alert" class="text-rose-300">
+              {{ tokenFieldErrors.workspace_id }}
+            </p>
           </label>
           <label class="block space-y-1">
             <span class="text-slate-300">{{ t('hosts.label.optional') }}</span>
@@ -598,7 +713,9 @@ const groupedHosts = computed<GroupedHost[]>(() => {
       existing.sessions.push(dev)
     }
   }
-  return Array.from(byHost.values())
+  // Unhealthy first: an operations console surfaces risk before healthy inventory,
+  // stable within each group so the list doesn't jump around on refresh.
+  return Array.from(byHost.values()).sort((a, b) => Number(a.healthy) - Number(b.healthy))
 })
 
 const healthyHostCount = computed(() => groupedHosts.value.filter((h) => h.healthy).length)
@@ -647,7 +764,7 @@ function workspaceCounts(hostId: string): string {
   const list = swarm.workspacesByHost[hostId]
   if (!list || !list.length) return ''
   const connectedCount = list.filter((w) => w.connected).length
-  return `${list.length} · ${connectedCount} ${t('hosts.online')}`
+  return `${connectedCount}/${list.length} ${t('hosts.online')}`
 }
 
 function workspaceStateVariant(state: string): 'success' | 'warning' | 'danger' | 'default' {
@@ -676,7 +793,7 @@ function workspaceStateLabel(state: string): string {
   }
 }
 
-type Pill = { label: string; on?: boolean; title?: string }
+type Pill = { label: string; on?: boolean; title?: string; skillNames?: string }
 
 function capabilityPills(caps: Record<string, unknown>): Pill[] {
   const out: Pill[] = []
@@ -710,7 +827,8 @@ function deviceCapabilityPills(host: GroupedHost): Pill[] {
     const names = Array.from(skillSet.keys()).join(', ')
     pills.push({
       label: `${t('hosts.pill.delegation')}: ${skillSet.size} ${tn('hosts.pl.skill', skillSet.size)}`,
-      title: names || undefined
+      title: names || undefined,
+      skillNames: names || undefined
     })
   }
   const repCaps = host.sessions[0]?.capabilities
@@ -950,6 +1068,23 @@ function leaseCountdownClass(expiresAt: number): string {
   return 'text-emerald-300'
 }
 
+// Delegation skill names are otherwise hover-only; toggle state per host.
+const expandedSkillHosts = ref<Set<string>>(new Set())
+function toggleSkillList(deviceId: string) {
+  const next = new Set(expandedSkillHosts.value)
+  if (next.has(deviceId)) next.delete(deviceId)
+  else next.add(deviceId)
+  expandedSkillHosts.value = next
+}
+function hostSkillNames(host: GroupedHost): string {
+  const names = new Set<string>()
+  for (const s of host.sessions) {
+    const d = s.capabilities?.delegation
+    if (d?.enabled) for (const sk of d.skills || []) names.add(sk.name)
+  }
+  return Array.from(names).join(', ')
+}
+
 // --- Access tokens ----------------------------------------------------------
 
 const TOKEN_SCOPE_KEYS = ['task_pull', 'result_push', 'delegate_local'] as const
@@ -987,8 +1122,21 @@ const confirmLabel = computed(() =>
 
 function openTokenCreate(): void {
   tokenFormError.value = null
+  tokenFieldErrors.value = {}
   showTokenCreate.value = true
 }
+
+// Field-attached validation: errors render next to their input with
+// aria-describedby, and focus moves to the first invalid control.
+const deviceInput = ref<HTMLInputElement | null>(null)
+const workspaceInput = ref<HTMLInputElement | null>(null)
+const tokenFieldErrors = ref<{ device_id?: string; workspace_id?: string }>({})
+
+const workspaceOptionsForDevice = computed(() => {
+  const device = tokenForm.value.device_id.trim()
+  const host = groupedHosts.value.find((h) => h.device_id === device)
+  return host ? host.workspace_ids : []
+})
 
 function buildTokenBody(): {
   device_id: string
@@ -1000,12 +1148,19 @@ function buildTokenBody(): {
   const device = tokenForm.value.device_id.trim()
   const ws = tokenForm.value.workspace_id.trim()
   const idHint = t('hosts.token.idHint')
+  tokenFieldErrors.value = {}
+  tokenFormError.value = null
+  let firstInvalid: HTMLInputElement | null = null
   if (!device || !isOpaqueWorkspaceId(device)) {
-    tokenFormError.value = `${t('hosts.token.invalidDevice')} ${idHint}`
-    return null
+    tokenFieldErrors.value.device_id = `${t('hosts.token.invalidDevice')} ${idHint}`
+    firstInvalid = deviceInput.value
   }
   if (!ws || !isOpaqueWorkspaceId(ws)) {
-    tokenFormError.value = `${t('hosts.token.invalidWorkspace')} ${idHint}`
+    tokenFieldErrors.value.workspace_id = `${t('hosts.token.invalidWorkspace')} ${idHint}`
+    if (!firstInvalid) firstInvalid = workspaceInput.value
+  }
+  if (firstInvalid) {
+    firstInvalid.focus()
     return null
   }
   const scopes = TOKEN_SCOPE_KEYS.filter((k) => tokenForm.value.scopes[k]).map((k) => `${k}:${ws}`)
