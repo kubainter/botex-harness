@@ -37,8 +37,8 @@ def db_path(tmp_path):
 
 def test_schema_version_and_tables(db_path):
     conn = swarm_store.get_swarm_store_conn(db_path)
-    assert swarm_store.SWARM_SCHEMA_VERSION == 6
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 6
+    assert swarm_store.SWARM_SCHEMA_VERSION == 7
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 7
     assert conn.execute("PRAGMA journal_mode;").fetchone()[0].lower() == "wal"
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
     assert {
@@ -53,6 +53,7 @@ def test_schema_version_and_tables(db_path):
         "work_orders",
         "work_order_events",
         "workspace_freezes",
+        "bot_personal_backlog",
     } <= tables
 
 
@@ -60,7 +61,7 @@ def test_migrate_swarm_store_idempotent(db_path):
     conn = swarm_store.get_swarm_store_conn(db_path)
     swarm_store.migrate_swarm_store(conn)
     swarm_store.migrate_swarm_store(conn)
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 6
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 7
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
     assert {
         "bots_registry",
@@ -74,6 +75,7 @@ def test_migrate_swarm_store_idempotent(db_path):
         "work_orders",
         "work_order_events",
         "workspace_freezes",
+        "bot_personal_backlog",
     } <= tables
 
 
@@ -82,7 +84,7 @@ def test_migrate_swarm_store_standalone_conn(tmp_path):
     try:
         assert conn.execute("PRAGMA user_version;").fetchone()[0] == 0
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 7
     finally:
         conn.close()
 
@@ -109,7 +111,7 @@ def test_migrate_swarm_store_v2_to_v3_preserves_rows(tmp_path):
         conn.commit()
 
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 7
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
         assert "host_harness_inventory" in tables
         assert {"channels", "channel_messages"} <= tables
@@ -142,7 +144,7 @@ def test_migrate_swarm_store_v1_to_v2_preserves_rows(tmp_path):
         conn.commit()
 
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 7
     finally:
         conn.close()
 
@@ -956,7 +958,7 @@ def test_migrate_swarm_store_v3_to_v4_preserves_rows(tmp_path):
         assert "channels" not in tables_before and "channel_messages" not in tables_before
 
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 7
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
         assert {"channels", "channel_messages"} <= tables
         idx = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index';")}
@@ -1222,7 +1224,7 @@ def test_migrate_swarm_store_v4_to_v5_idempotent(tmp_path):
         assert "limits_json" not in pre_cols
 
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 7
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
         assert {"host_workspaces", "work_order_events"} <= tables
         post_cols = {
@@ -1233,7 +1235,7 @@ def test_migrate_swarm_store_v4_to_v5_idempotent(tmp_path):
 
         # Idempotent: a second run must not re-ALTER or fail.
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 7
     finally:
         conn.close()
 
@@ -1256,7 +1258,7 @@ def test_migrate_swarm_store_v5_skips_existing_limits_column(tmp_path):
         )
         conn.commit()
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 7
     finally:
         conn.close()
     swarm_store.close_swarm_store_dbs()
@@ -1520,3 +1522,117 @@ def test_workspace_freezes_crud_idempotent_and_masked(tmp_path):
     assert [r["workspace_key"] for r in swarm_store.list_workspace_freezes(db_path=db_path)] == [
         "edge:dev1/ws2"
     ]
+
+
+# ---------------------------------------------------------------------------
+# Bot personal backlog
+# ---------------------------------------------------------------------------
+
+
+def test_backlog_crud_masking_filters_and_ttl(db_path):
+    future = datetime.fromtimestamp(time.time() + 3600, timezone.utc).isoformat()
+    expired = datetime.fromtimestamp(time.time() - 10, timezone.utc).isoformat()
+    secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyzabcdefghijklmn"
+    created = swarm_store.create_backlog_item(
+        {
+            "item_id": "backlog-1",
+            "host_origin": "devin@host-a",
+            "workspace_id": "ws-a",
+            "repo_hint": "repo-a",
+            "transcript_masked": f"please use {secret}",
+            "parsed_work_order": {"goal": "edit repo", "mode_request": "edit", "token": secret},
+            "expires_at": future,
+        },
+        db_path=db_path,
+    )
+    assert created["ok"] is True
+    assert created["status"] == "pending"
+    assert secret not in created["transcript_masked"]
+    assert secret not in created["parsed_work_order_json"]
+    assert created["parsed_work_order"]["goal"] == "edit repo"
+
+    duplicate = swarm_store.create_backlog_item(
+        {"item_id": "backlog-1", "host_origin": "devin@host-a"}, db_path=db_path
+    )
+    assert duplicate["ok"] is False and duplicate["error"] == "ITEM_EXISTS"
+    assert (
+        swarm_store.create_backlog_item(
+            {"item_id": "bad status", "host_origin": "devin@host-a"}, db_path=db_path
+        )["error"]
+        == "INVALID_ITEM_ID"
+    )
+    assert (
+        swarm_store.create_backlog_item(
+            {"item_id": "backlog-bad-status", "host_origin": "devin@host-a", "status": "running"},
+            db_path=db_path,
+        )["error"]
+        == "INVALID_STATUS"
+    )
+
+    swarm_store.create_backlog_item(
+        {
+            "item_id": "backlog-2",
+            "host_origin": "devin@host-b",
+            "workspace_id": "ws-b",
+            "status": "deferred",
+            "expires_at": future,
+        },
+        db_path=db_path,
+    )
+    swarm_store.create_backlog_item(
+        {
+            "item_id": "backlog-expired",
+            "host_origin": "devin@host-a",
+            "workspace_id": "ws-a",
+            "expires_at": expired,
+        },
+        db_path=db_path,
+    )
+
+    owned = swarm_store.list_backlog_items(host_origin="devin@host-a", db_path=db_path)
+    assert [item["item_id"] for item in owned] == ["backlog-1"]
+    assert swarm_store.get_backlog_item("backlog-expired", db_path=db_path) is None
+    swarm_store.create_backlog_item(
+        {
+            "item_id": "backlog-expired-2",
+            "host_origin": "devin@host-a",
+            "expires_at": expired,
+        },
+        db_path=db_path,
+    )
+    assert swarm_store.sweep_expired_backlog_items(db_path=db_path) == 1
+    assert swarm_store.get_backlog_item("backlog-expired-2", db_path=db_path) is None
+
+    patched = swarm_store.update_backlog_item(
+        "backlog-1",
+        {"status": "dispatched", "parsed_work_order": {"goal": "new goal"}},
+        db_path=db_path,
+    )
+    assert patched["ok"] is True
+    assert patched["status"] == "dispatched"
+    assert patched["parsed_work_order"] == {"goal": "new goal"}
+    assert (
+        swarm_store.update_backlog_item("backlog-1", {"status": "bad"}, db_path=db_path)["error"]
+        == "INVALID_STATUS"
+    )
+    assert (
+        swarm_store.update_backlog_item("missing", {"status": "pending"}, db_path=db_path)["error"]
+        == "ITEM_NOT_FOUND"
+    )
+
+    deleted = swarm_store.delete_backlog_item("backlog-1", db_path=db_path)
+    assert deleted == {"ok": True, "deleted": True, "item_id": "backlog-1"}
+    assert (
+        swarm_store.delete_backlog_item("backlog-1", db_path=db_path)["error"] == "ITEM_NOT_FOUND"
+    )
+
+
+def test_backlog_migration_from_v6_preserves_workspace_freezes(db_path):
+    conn = swarm_store.get_swarm_store_conn(db_path)
+    conn.execute("PRAGMA user_version = 6;")
+    conn.commit()
+    swarm_store.migrate_swarm_store(conn)
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 7
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
+    assert "workspace_freezes" in tables
+    assert "bot_personal_backlog" in tables

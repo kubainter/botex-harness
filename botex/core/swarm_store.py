@@ -70,6 +70,12 @@ __all__ = [
     "update_work_order_status",
     "list_expired_work_orders",
     "list_stale_queued_orders",
+    "create_backlog_item",
+    "list_backlog_items",
+    "get_backlog_item",
+    "update_backlog_item",
+    "delete_backlog_item",
+    "sweep_expired_backlog_items",
     "record_work_order_event",
     "list_work_order_events",
     "list_active_brief_payloads",
@@ -84,7 +90,7 @@ __all__ = [
     "unfreeze_workspace",
 ]
 
-SWARM_SCHEMA_VERSION = 6
+SWARM_SCHEMA_VERSION = 7
 
 
 # server/skills stay lazy-imported: core must not hard-depend on upper layers
@@ -279,6 +285,22 @@ CREATE TABLE IF NOT EXISTS workspace_freezes (
 );
 """
 
+_SCHEMA_V7_SQL = """
+CREATE TABLE IF NOT EXISTS bot_personal_backlog (
+    item_id TEXT PRIMARY KEY,
+    host_origin TEXT NOT NULL DEFAULT '',
+    workspace_id TEXT NOT NULL DEFAULT '',
+    repo_hint TEXT NOT NULL DEFAULT '',
+    transcript_masked TEXT NOT NULL DEFAULT '',
+    parsed_work_order_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bot_personal_backlog_owner
+    ON bot_personal_backlog(host_origin, status, expires_at);
+"""
+
 
 def migrate_swarm_store(conn: sqlite3.Connection) -> None:
     """Apply in-place schema migrations gated by ``PRAGMA user_version``; idempotent."""
@@ -324,6 +346,10 @@ def migrate_swarm_store(conn: sqlite3.Connection) -> None:
     if current < 6:
         conn.executescript(_SCHEMA_V6_SQL)
         conn.execute("PRAGMA user_version = 6;")
+        conn.commit()
+    if current < 7:
+        conn.executescript(_SCHEMA_V7_SQL)
+        conn.execute("PRAGMA user_version = 7;")
         conn.commit()
 
 
@@ -1641,6 +1667,325 @@ def list_work_order_events(
         item["data"] = _parse_capabilities(item.get("data_json"))
         out.append(item)
     return out
+
+
+# ============================================================================
+# Bot personal backlog (TTL-bounded, owner-scoped voice/PWA drafts)
+# ============================================================================
+
+_VALID_BACKLOG_STATUSES: Dict[str, str] = {
+    "pending": "pending",
+    "deferred": "deferred",
+    "dispatched": "dispatched",
+    "dismissed": "dismissed",
+}
+_BACKLOG_UPDATE_COLUMNS: Dict[str, str] = {
+    "workspace_id": "workspace_id",
+    "repo_hint": "repo_hint",
+    "transcript_masked": "transcript_masked",
+    "parsed_work_order_json": "parsed_work_order_json",
+    "status": "status",
+    "expires_at": "expires_at",
+}
+_MAX_BACKLOG_REPO_HINT_CHARS = 512
+_MAX_BACKLOG_TRANSCRIPT_CHARS = 8000
+_MAX_BACKLOG_PAYLOAD_CHARS = 8192
+_BACKLOG_DEFAULT_TTL_S = 7 * 24 * 3600
+
+
+def _normalize_backlog_ts(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if text.endswith("Z"):
+        text = f"{text[:-1]}+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return ""
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
+def _backlog_masked_text(value: Any, max_chars: int) -> str:
+    return coerce_text(mask_secrets(str(value or ""))).strip()[:max_chars]
+
+
+_BACKLOG_CREDENTIAL_KEYS = frozenset(
+    {
+        "api_key",
+        "apikey",
+        "auth",
+        "authorization",
+        "client_secret",
+        "key",
+        "password",
+        "secret",
+        "token",
+        "access_token",
+    }
+)
+
+
+def _backlog_mask_json_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return mask_secrets(value)
+    if isinstance(value, Mapping):
+        out: Dict[str, Any] = {}
+        for key, child in value.items():
+            key_text = mask_secrets(str(key))
+            if key_text.strip().lower() in _BACKLOG_CREDENTIAL_KEYS:
+                continue
+            out[key_text] = _backlog_mask_json_value(child)
+        return out
+    if isinstance(value, list):
+        return [_backlog_mask_json_value(v) for v in value]
+    if isinstance(value, tuple):
+        return [_backlog_mask_json_value(v) for v in value]
+    return value
+
+
+def _backlog_payload_json(value: Any) -> Optional[str]:
+    if value is None or value == "":
+        return "{}"
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(value, Mapping):
+        return None
+    try:
+        dumped = json.dumps(_backlog_mask_json_value(dict(value)), ensure_ascii=False)
+    except (TypeError, ValueError):
+        return None
+    masked = coerce_text(mask_secrets(dumped))
+    if len(masked) > _MAX_BACKLOG_PAYLOAD_CHARS:
+        return None
+    try:
+        json.loads(masked)
+    except (TypeError, ValueError):
+        return None
+    return masked
+
+
+def _backlog_row_dict(row: sqlite3.Row) -> dict:
+    item = dict(row)
+    try:
+        parsed = json.loads(str(item.get("parsed_work_order_json") or "{}"))
+    except (TypeError, ValueError):
+        parsed = {}
+    item["parsed_work_order"] = parsed if isinstance(parsed, dict) else {}
+    return item
+
+
+def create_backlog_item(item_dict: dict, db_path: Optional[Path] = None) -> dict:
+    """Persist a TTL-bounded personal backlog item; refuses duplicate ``item_id``."""
+    d = item_dict if isinstance(item_dict, Mapping) else {}
+    raw_id = str(d.get("item_id") or "").strip() or f"bl-{uuid.uuid4().hex}"
+    clean_id = sanitize_identifier(raw_id)
+    if not clean_id or clean_id != raw_id:
+        return {"ok": False, "error": "INVALID_ITEM_ID"}
+    clean_origin = sanitize_origin_claim(str(d.get("host_origin") or ""))
+    if not clean_origin:
+        return {"ok": False, "error": "INVALID_HOST_ORIGIN"}
+    status_key = str(d.get("status") or "pending").strip().lower()
+    clean_status = _VALID_BACKLOG_STATUSES.get(status_key)
+    if clean_status is None:
+        return {"ok": False, "error": "INVALID_STATUS"}
+    payload_json = _backlog_payload_json(
+        d.get("parsed_work_order_json", d.get("parsed_work_order"))
+    )
+    if payload_json is None:
+        return {"ok": False, "error": "INVALID_PAYLOAD"}
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+    raw_expires = d.get("expires_at")
+    if raw_expires is not None and str(raw_expires).strip():
+        expires_iso = _normalize_backlog_ts(raw_expires)
+        if not expires_iso:
+            return {"ok": False, "error": "INVALID_EXPIRES_AT"}
+    else:
+        expires_iso = datetime.fromtimestamp(
+            now_dt.timestamp() + _BACKLOG_DEFAULT_TTL_S, tz=timezone.utc
+        ).isoformat()
+    row_values = {
+        "item_id": clean_id,
+        "host_origin": clean_origin,
+        "workspace_id": sanitize_identifier(str(d.get("workspace_id") or "")),
+        "repo_hint": _backlog_masked_text(d.get("repo_hint"), _MAX_BACKLOG_REPO_HINT_CHARS),
+        "transcript_masked": _backlog_masked_text(
+            d.get("transcript_masked", d.get("transcript")), _MAX_BACKLOG_TRANSCRIPT_CHARS
+        ),
+        "parsed_work_order_json": payload_json,
+        "status": clean_status,
+        "created_at": now_iso,
+        "expires_at": expires_iso,
+    }
+    conn = get_swarm_store_conn(db_path)
+    with _SWARM_LOCK, conn:
+        exists = conn.execute(
+            "SELECT 1 FROM bot_personal_backlog WHERE item_id = ?;", (clean_id,)
+        ).fetchone()
+        if exists is not None:
+            return {"ok": False, "error": "ITEM_EXISTS", "item_id": clean_id}
+        conn.execute(
+            "INSERT INTO bot_personal_backlog"
+            " (item_id, host_origin, workspace_id, repo_hint, transcript_masked,"
+            "  parsed_work_order_json, status, created_at, expires_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
+            (
+                clean_id,
+                clean_origin,
+                row_values["workspace_id"],
+                row_values["repo_hint"],
+                row_values["transcript_masked"],
+                payload_json,
+                clean_status,
+                now_iso,
+                expires_iso,
+            ),
+        )
+    return {"ok": True, **row_values, "parsed_work_order": json.loads(payload_json)}
+
+
+def list_backlog_items(
+    *,
+    host_origin: str = "",
+    workspace_id: str = "",
+    status: str = "",
+    limit: int = 100,
+    db_path: Optional[Path] = None,
+) -> list[dict]:
+    """List non-expired backlog items, optionally filtered by owner/workspace/status."""
+    sweep_expired_backlog_items(db_path=db_path)
+    sql = (
+        "SELECT item_id, host_origin, workspace_id, repo_hint, transcript_masked,"
+        " parsed_work_order_json, status, created_at, expires_at"
+        " FROM bot_personal_backlog"
+    )
+    clauses: List[str] = []
+    params: List[Any] = []
+    if host_origin and str(host_origin).strip():
+        clauses.append("host_origin = ?")
+        params.append(sanitize_origin_claim(str(host_origin)))
+    if workspace_id and str(workspace_id).strip():
+        clauses.append("workspace_id = ?")
+        params.append(sanitize_identifier(str(workspace_id)))
+    if status and str(status).strip():
+        clean_status = _VALID_BACKLOG_STATUSES.get(str(status).strip().lower())
+        if clean_status is None:
+            return []
+        clauses.append("status = ?")
+        params.append(clean_status)
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY created_at DESC, item_id ASC LIMIT ?;"
+    params.append(max(1, min(_coerce_int(limit, 100), 500)))
+    conn = get_swarm_store_conn(db_path)
+    return [_backlog_row_dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def get_backlog_item(item_id: str, db_path: Optional[Path] = None) -> Optional[dict]:
+    """Return one backlog row with parsed work-order JSON, or None."""
+    clean_id = sanitize_identifier(str(item_id or ""))
+    if not clean_id:
+        return None
+    conn = get_swarm_store_conn(db_path)
+    row = conn.execute(
+        "SELECT item_id, host_origin, workspace_id, repo_hint, transcript_masked,"
+        " parsed_work_order_json, status, created_at, expires_at"
+        " FROM bot_personal_backlog WHERE item_id = ?;",
+        (clean_id,),
+    ).fetchone()
+    return _backlog_row_dict(row) if row is not None else None
+
+
+def update_backlog_item(
+    item_id: str,
+    updates: dict,
+    db_path: Optional[Path] = None,
+) -> dict:
+    """Patch mutable backlog fields using a static column allowlist."""
+    clean_id = sanitize_identifier(str(item_id or ""))
+    if not clean_id:
+        return {"ok": False, "error": "INVALID_ITEM_ID"}
+    if not isinstance(updates, Mapping):
+        return {"ok": False, "error": "INVALID_PAYLOAD"}
+    values: Dict[str, Any] = {}
+    for key, column in _BACKLOG_UPDATE_COLUMNS.items():
+        if key not in updates:
+            continue
+        raw = updates[key]
+        if column == "status":
+            clean_status = _VALID_BACKLOG_STATUSES.get(str(raw or "").strip().lower())
+            if clean_status is None:
+                return {"ok": False, "error": "INVALID_STATUS"}
+            values[column] = clean_status
+        elif column == "workspace_id":
+            values[column] = sanitize_identifier(str(raw or ""))
+        elif column == "repo_hint":
+            values[column] = _backlog_masked_text(raw, _MAX_BACKLOG_REPO_HINT_CHARS)
+        elif column == "transcript_masked":
+            values[column] = _backlog_masked_text(raw, _MAX_BACKLOG_TRANSCRIPT_CHARS)
+        elif column == "parsed_work_order_json":
+            payload_json = _backlog_payload_json(raw)
+            if payload_json is None:
+                return {"ok": False, "error": "INVALID_PAYLOAD"}
+            values[column] = payload_json
+        elif column == "expires_at":
+            expires_iso = _normalize_backlog_ts(raw)
+            if not expires_iso:
+                return {"ok": False, "error": "INVALID_EXPIRES_AT"}
+            values[column] = expires_iso
+    if "parsed_work_order" in updates and "parsed_work_order_json" not in updates:
+        payload_json = _backlog_payload_json(updates.get("parsed_work_order"))
+        if payload_json is None:
+            return {"ok": False, "error": "INVALID_PAYLOAD"}
+        values["parsed_work_order_json"] = payload_json
+    if not values:
+        return {"ok": False, "error": "NO_FIELDS"}
+    assignments = ", ".join(f"{_BACKLOG_UPDATE_COLUMNS[k]} = ?" for k in values)
+    conn = get_swarm_store_conn(db_path)
+    with _SWARM_LOCK, conn:
+        cur = conn.execute(
+            f"UPDATE bot_personal_backlog SET {assignments} WHERE item_id = ?;",
+            (*values.values(), clean_id),
+        )
+        if cur.rowcount <= 0:
+            return {"ok": False, "error": "ITEM_NOT_FOUND", "item_id": clean_id}
+    row = get_backlog_item(clean_id, db_path=db_path)
+    return {"ok": True, **(row or {"item_id": clean_id})}
+
+
+def delete_backlog_item(item_id: str, db_path: Optional[Path] = None) -> dict:
+    """Delete a backlog item; reports ITEM_NOT_FOUND instead of raising."""
+    clean_id = sanitize_identifier(str(item_id or ""))
+    if not clean_id:
+        return {"ok": False, "error": "INVALID_ITEM_ID"}
+    conn = get_swarm_store_conn(db_path)
+    with _SWARM_LOCK, conn:
+        cur = conn.execute("DELETE FROM bot_personal_backlog WHERE item_id = ?;", (clean_id,))
+        if cur.rowcount <= 0:
+            return {"ok": False, "error": "ITEM_NOT_FOUND", "item_id": clean_id}
+    return {"ok": True, "deleted": True, "item_id": clean_id}
+
+
+def sweep_expired_backlog_items(
+    now: Optional[datetime] = None,
+    db_path: Optional[Path] = None,
+) -> int:
+    """Delete rows whose normalized ``expires_at`` instant has passed; returns count."""
+    if isinstance(now, datetime):
+        now_dt = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+        now_iso = now_dt.astimezone(timezone.utc).isoformat()
+    else:
+        now_iso = datetime.now(timezone.utc).isoformat()
+    conn = get_swarm_store_conn(db_path)
+    with _SWARM_LOCK, conn:
+        cur = conn.execute("DELETE FROM bot_personal_backlog WHERE expires_at <= ?;", (now_iso,))
+    return max(0, int(cur.rowcount or 0))
 
 
 # ============================================================================
