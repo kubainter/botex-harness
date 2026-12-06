@@ -4602,6 +4602,125 @@ async def _run_swarm_order_triage(order_id: str) -> Dict[str, Any]:
     }
 
 
+_REDISPATCH_LOCKS: Dict[str, asyncio.Lock] = {}
+_REDISPATCH_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _redispatch_config() -> tuple[float, int]:
+    ttl_hours = 24.0
+    max_count = 3
+    try:
+        cfg = botex_server.load_config() if hasattr(botex_server, "load_config") else {}
+        if isinstance(cfg, dict):
+            swarm_cfg = cfg.get("swarm")
+            if isinstance(swarm_cfg, dict):
+                if swarm_cfg.get("redispatch_ttl_hours") is not None:
+                    ttl_hours = float(swarm_cfg["redispatch_ttl_hours"])
+                if swarm_cfg.get("redispatch_max_per_reconnect") is not None:
+                    max_count = int(swarm_cfg["redispatch_max_per_reconnect"])
+    except Exception:
+        pass
+    return max(0.0, ttl_hours), max(0, max_count)
+
+
+async def _redispatch_queued_orders_for_session(
+    host_id: str,
+    workspace_id: str,
+) -> Dict[str, Any]:
+    """Serialized, rate-limited auto-redispatch of opt-in QUEUED orders on host reconnect."""
+    session_key = f"{host_id}:{workspace_id}"
+    lock = _REDISPATCH_LOCKS.setdefault(session_key, asyncio.Lock())
+    dispatched: List[str] = []
+    stopped_reason = ""
+    async with lock:
+        ttl_hours, max_count = _redispatch_config()
+        if max_count <= 0:
+            return {
+                "ok": True,
+                "host_id": host_id,
+                "workspace_id": workspace_id,
+                "dispatched": dispatched,
+                "stopped_reason": "disabled_by_cap",
+            }
+        queued_orders = await asyncio.to_thread(list_work_orders, status="QUEUED")
+        candidates = work_orders.select_redispatch_candidates(
+            queued_orders,
+            host_id,
+            {workspace_id},
+            ttl_hours=ttl_hours,
+            max_count=max_count,
+        )
+        for cand in candidates:
+            sess = _EDGE_SESSIONS.get(session_key)
+            if sess is None or not sess.is_live():
+                stopped_reason = "host_offline"
+                break
+            order_id = str(cand.get("order_id") or "").strip()
+            if not order_id:
+                continue
+            harness_id = (
+                str(cand.get("target_harness") or cand.get("harness_id") or "botex").strip()
+                or "botex"
+            )
+            if harness_id.lower() == "auto":
+                harness_id = "botex"
+            try:
+                await dispatch_swarm_order_endpoint(
+                    order_id,
+                    SwarmOrderDispatchRequest(
+                        host_id=host_id,
+                        workspace_id=workspace_id,
+                        harness_id=harness_id,
+                    ),
+                )
+                dispatched.append(order_id)
+            except HTTPException as exc:
+                detail_str = coerce_text(mask_secrets(str(exc.detail)))
+                if (
+                    exc.status_code == status.HTTP_409_CONFLICT
+                    and "illegal_transition" in detail_str
+                ):
+                    # Another caller (e.g. manual /dispatch) already transitioned this order.
+                    continue
+                stopped_reason = detail_str or f"http_{exc.status_code}"
+                logger.info(
+                    "Reconnect redispatch stopped for %s on order %s: %s",
+                    session_key,
+                    order_id,
+                    stopped_reason,
+                )
+                break
+            except Exception as exc:
+                stopped_reason = coerce_text(mask_secrets(str(exc)))
+                logger.warning(
+                    "Reconnect redispatch error for %s on order %s: %s",
+                    session_key,
+                    order_id,
+                    stopped_reason,
+                )
+                break
+    return {
+        "ok": True,
+        "host_id": host_id,
+        "workspace_id": workspace_id,
+        "dispatched": dispatched,
+        "stopped_reason": stopped_reason,
+    }
+
+
+def _schedule_reconnect_redispatch(
+    host_id: str,
+    workspace_id: str,
+) -> Optional[asyncio.Task[Any]]:
+    try:
+        task = asyncio.create_task(_redispatch_queued_orders_for_session(host_id, workspace_id))
+    except RuntimeError:
+        return None
+    _REDISPATCH_TASKS.add(task)
+    task.add_done_callback(_REDISPATCH_TASKS.discard)
+    return task
+
+
 @app.post("/api/swarm/orders/{order_id}/triage")
 async def triage_swarm_order_endpoint(order_id: str) -> Dict[str, Any]:
     """Deterministically match a WorkOrder to a specialized bot and apply dispatch policy."""
@@ -7029,6 +7148,7 @@ async def edge_bridge_websocket(websocket: WebSocket) -> None:
             await prev.websocket.close(code=1000, reason="Superseded")
     _EDGE_SESSIONS[session.session_key] = session
     session.start_qos_sender()
+    _schedule_reconnect_redispatch(session.device_id, session.workspace_id)
 
     try:
         hello_harnesses = hello.get("harnesses")

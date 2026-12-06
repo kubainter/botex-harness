@@ -3375,3 +3375,105 @@ def test_swarm_order_triage_readonly_auto_dispatch_calls_dispatch_path(
     assert body["triage"]["decision"] == "auto_dispatch"
     assert body["triage"]["dispatched"] is True
     assert dispatched_calls == [("ord-ro-auto-1", "host-1", "ws-1", "botex")]
+
+
+# ---------------------------------------------------------------------------
+# Plan 067: Auto-redispatch QUEUED WorkOrders on host reconnect
+# ---------------------------------------------------------------------------
+
+
+def test_reconnect_redispatch_dispatches_opt_in_and_stops_on_nack(tmp_path, monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    import botex.core.swarm_store as _ss
+
+    monkeypatch.setattr(_ss, "_swarm_store_db_path", lambda: tmp_path / "swarm_067.db")
+
+    for oid, opt_in in [
+        ("ord-067-skip", False),
+        ("ord-067-1", True),
+        ("ord-067-2", True),
+        ("ord-067-3", True),
+    ]:
+        payload = {
+            "order_id": oid,
+            "host_id": "host-r1",
+            "workspace_id": "ws-r1",
+            "status": "QUEUED",
+            "goal": f"Task {oid}",
+            "target_harness": "botex",
+        }
+        if opt_in:
+            payload["auto_dispatch_on_reconnect"] = True
+        assert _ss.create_work_order(payload)["ok"] is True
+
+    fake_sess = SimpleNamespace(is_live=lambda: True)
+    monkeypatch.setitem(server_cloud._EDGE_SESSIONS, "host-r1:ws-r1", fake_sess)
+
+    calls = []
+
+    async def _fake_dispatch(order_id: str, body):
+        calls.append(order_id)
+        if order_id == "ord-067-2":
+            raise HTTPException(status_code=409, detail="DISPATCH_REJECTED")
+        return {"ok": True, "order_id": order_id, "status": "RUNNING"}
+
+    monkeypatch.setattr(server_cloud, "dispatch_swarm_order_endpoint", _fake_dispatch)
+
+    res = asyncio.run(server_cloud._redispatch_queued_orders_for_session("host-r1", "ws-r1"))
+    assert res["ok"] is True
+    assert res["dispatched"] == ["ord-067-1"]
+    assert "DISPATCH_REJECTED" in res["stopped_reason"]
+    assert calls == ["ord-067-1", "ord-067-2"]
+
+
+def test_reconnect_redispatch_flapping_and_manual_race_idempotent(tmp_path, monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    import botex.core.swarm_store as _ss
+
+    monkeypatch.setattr(_ss, "_swarm_store_db_path", lambda: tmp_path / "swarm_067_flap.db")
+    assert (
+        _ss.create_work_order(
+            {
+                "order_id": "ord-067-flap-1",
+                "host_id": "host-f1",
+                "workspace_id": "ws-f1",
+                "status": "QUEUED",
+                "goal": "Flap test",
+                "target_harness": "botex",
+                "auto_dispatch_on_reconnect": True,
+            }
+        )["ok"]
+        is True
+    )
+
+    fake_sess = SimpleNamespace(is_live=lambda: True)
+    monkeypatch.setitem(server_cloud._EDGE_SESSIONS, "host-f1:ws-f1", fake_sess)
+
+    dispatched_once = set()
+
+    async def _racing_dispatch(order_id: str, body):
+        if order_id in dispatched_once:
+            raise HTTPException(status_code=409, detail={"reason": "illegal_transition"})
+        dispatched_once.add(order_id)
+        _ss.update_work_order_status(order_id, "RUNNING", reason="dispatched")
+        return {"ok": True, "order_id": order_id, "status": "RUNNING"}
+
+    monkeypatch.setattr(server_cloud, "dispatch_swarm_order_endpoint", _racing_dispatch)
+
+    async def _run_concurrent():
+        return await asyncio.gather(
+            server_cloud._redispatch_queued_orders_for_session("host-f1", "ws-f1"),
+            server_cloud._redispatch_queued_orders_for_session("host-f1", "ws-f1"),
+        )
+
+    r1, r2 = asyncio.run(_run_concurrent())
+    total_dispatched = r1["dispatched"] + r2["dispatched"]
+    assert total_dispatched == ["ord-067-flap-1"]
