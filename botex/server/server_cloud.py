@@ -94,6 +94,11 @@ from botex.config import (
     workspace_unmappable_result,
 )
 from botex.core import work_orders
+from botex.core.bot_router import (
+    AUTO_DISPATCH_ALLOWED_MODES,
+    auto_dispatch_decision,
+    triage_order,
+)
 from botex.core.context_guard import read_scratchpad
 from botex.core.device_tokens import (
     DeviceTokenRecord,
@@ -111,6 +116,7 @@ from botex.core.swarm_store import (
     get_backlog_item,
     get_bot,
     get_bot_brief,
+    get_bot_specializations,
     get_channel,
     get_swarm_store_conn,
     get_work_order,
@@ -3761,6 +3767,7 @@ class SwarmOrderCreateRequest(BaseModel):
     status: str = Field(default="QUEUED", max_length=32)
     host_id: str = Field(default="", max_length=128)
     fencing_token: str = Field(default="", max_length=256)
+    auto_triage: bool = Field(default=False)
     payload: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -4423,6 +4430,188 @@ async def create_swarm_order_endpoint(body: SwarmOrderCreateRequest) -> Dict[str
             "order": res,
         },
     )
+    if body.auto_triage and str(res.get("status") or "").upper() == "QUEUED":
+        try:
+            triage_res = await _run_swarm_order_triage(clean_order)
+            res = dict(res)
+            res["triage"] = triage_res
+            if triage_res.get("bot_slug"):
+                res["bot_slug"] = triage_res["bot_slug"]
+        except Exception as exc:
+            res = dict(res)
+            res["triage_error"] = coerce_text(mask_secrets(str(exc)))
+    return botex_server.mask_secrets_recursive(res)
+
+
+def _triage_and_assign_order_sync(
+    order_id: str,
+    *,
+    allow_unleased_auto: bool = False,
+) -> Dict[str, Any]:
+    order = get_work_order(order_id)
+    if order is None:
+        return {"ok": False, "error": "not_found", "order_id": order_id}
+
+    conn = get_swarm_store_conn()
+    triage = triage_order(conn, order_id)
+    best_slug = str(triage.get("best") or "").strip()
+    resolved_harness = str(triage.get("resolved_harness") or "").strip()
+    bot_spec = get_bot_specializations(conn, best_slug) if best_slug else {}
+    mode_request = str(order.get("mode_request") or "edit").strip().lower()
+    decision = auto_dispatch_decision(
+        triage,
+        mode_request,
+        bot_spec,
+        allow_unleased_auto=allow_unleased_auto,
+    )
+    action = str(decision.get("action") or "skip")
+    reason = str(decision.get("reason") or "")
+
+    if best_slug and action in ("auto_dispatch", "assign_hold"):
+        with _SWARM_LOCK:
+            if conn.in_transaction:
+                conn.rollback()
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                row = conn.execute(
+                    "SELECT payload_json FROM work_orders WHERE order_id = ?;",
+                    (order_id,),
+                ).fetchone()
+                payload: Dict[str, Any] = {}
+                if row is not None and row["payload_json"]:
+                    try:
+                        parsed = json.loads(str(row["payload_json"]))
+                        if isinstance(parsed, dict):
+                            payload = parsed
+                    except json.JSONDecodeError:
+                        payload = {}
+                payload["bot_slug"] = best_slug
+                existing_harness = str(payload.get("target_harness") or "").strip().lower()
+                if resolved_harness and (not existing_harness or existing_harness == "auto"):
+                    payload["target_harness"] = resolved_harness
+                masked_payload = botex_server.mask_secrets_recursive(payload)
+                conn.execute(
+                    "UPDATE work_orders SET bot_slug = ?, payload_json = ? WHERE order_id = ?;",
+                    (
+                        best_slug,
+                        coerce_text(json.dumps(masked_payload, ensure_ascii=False)),
+                        order_id,
+                    ),
+                )
+                conn.commit()
+            except BaseException:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
+        record_work_order_event(
+            order_id,
+            workspace_id=str(order.get("workspace_id") or ""),
+            seq=int(order.get("epoch") or 0),
+            kind="triage",
+            data={"bot_slug": best_slug, "action": action, "reason": reason},
+        )
+
+    updated_order = get_work_order(order_id) or order
+    return {
+        "ok": True,
+        "order_id": order_id,
+        "bot_slug": str(updated_order.get("bot_slug") or best_slug),
+        "matches": triage.get("matches", []),
+        "decision": action,
+        "reason": reason,
+        "resolved_harness": resolved_harness,
+        "order": updated_order,
+    }
+
+
+async def _run_swarm_order_triage(order_id: str) -> Dict[str, Any]:
+    allow_unleased = False
+    try:
+        cfg = botex_server.load_config() if hasattr(botex_server, "load_config") else {}
+        if isinstance(cfg, dict):
+            br_cfg = cfg.get("bot_router")
+            if isinstance(br_cfg, dict):
+                allow_unleased = bool(br_cfg.get("allow_unleased_auto", False))
+    except Exception:
+        allow_unleased = False
+
+    res = await asyncio.to_thread(
+        _triage_and_assign_order_sync,
+        order_id,
+        allow_unleased_auto=allow_unleased,
+    )
+    if not res.get("ok"):
+        if res.get("error") == "not_found":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"WorkOrder '{order_id}' not found.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=res.get("error") or "triage_failed",
+        )
+
+    order = res.get("order") if isinstance(res.get("order"), dict) else {}
+    _broadcast_swarm_event(
+        "work_order_update",
+        {
+            "order_id": order_id,
+            "status": order.get("status"),
+            "epoch": order.get("epoch"),
+            "bot_slug": res.get("bot_slug"),
+            "order": order,
+        },
+    )
+
+    mode_request = str(order.get("mode_request") or "edit").strip().lower()
+    if res.get("decision") == "auto_dispatch" and mode_request in AUTO_DISPATCH_ALLOWED_MODES:
+        host_id = str(order.get("host_id") or "").strip()
+        workspace_id = str(order.get("workspace_id") or "").strip()
+        harness_id = str(
+            res.get("resolved_harness") or order.get("target_harness") or "botex"
+        ).strip()
+        if host_id and workspace_id and harness_id:
+            try:
+                dispatch_res = await dispatch_swarm_order_endpoint(
+                    order_id,
+                    SwarmOrderDispatchRequest(
+                        host_id=host_id,
+                        workspace_id=workspace_id,
+                        harness_id=harness_id,
+                    ),
+                )
+                res["dispatched"] = True
+                res["dispatch_result"] = dispatch_res
+            except HTTPException as exc:
+                res["dispatched"] = False
+                res["dispatch_error"] = coerce_text(mask_secrets(str(exc.detail)))
+        else:
+            res["dispatched"] = False
+            res["dispatch_error"] = "missing_host_or_workspace"
+
+    return {
+        "ok": True,
+        "order_id": res["order_id"],
+        "bot_slug": res["bot_slug"],
+        "matches": res["matches"],
+        "decision": res["decision"],
+        "reason": res["reason"],
+        "resolved_harness": res.get("resolved_harness", ""),
+        "dispatched": bool(res.get("dispatched", False)),
+        **({"dispatch_error": res["dispatch_error"]} if "dispatch_error" in res else {}),
+    }
+
+
+@app.post("/api/swarm/orders/{order_id}/triage")
+async def triage_swarm_order_endpoint(order_id: str) -> Dict[str, Any]:
+    """Deterministically match a WorkOrder to a specialized bot and apply dispatch policy."""
+    clean_order = sanitize_identifier(order_id)
+    if not clean_order or clean_order != str(order_id).strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid order_id format.",
+        )
+    res = await _run_swarm_order_triage(clean_order)
     return botex_server.mask_secrets_recursive(res)
 
 
