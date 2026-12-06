@@ -266,3 +266,10 @@ The host daemon extends the typed Control Lane (Section 5) with:
 - `work_order_event` (host → Cloud): lifecycle status events for dispatched orders, surfaced to `/api/chat/ws` clients as `work_order_update` broadcasts after secret masking.
 
 The daemon's loopback IPC listens on `127.0.0.1` only (never external interfaces), requires a bearer token on every control call (`probe_edge_daemon_loopback` rejects anonymous or wrong-token callers), and keeps the existing strict frame allowlist — arbitrary commands are always rejected.
+
+### Register-only `hold` mode & offline store-and-forward spool (`botex ears`)
+
+Local thin clients such as `botex ears` (Windows 11 voice assistant) never store Cloud credentials and submit mutating intents via `POST /orders` on the daemon loopback with `"hold": true` (or `"dispatch": "queue"`):
+
+- **Cloud online (`200 OK`, `status: "QUEUED"`, `held: true`):** the daemon runs idempotency, workspace realpath validation, and unconditional `paid_ceiling_violations`, registers the order in Cloud as `QUEUED`, and skips local execution (`handle_control_frame` is never called). Mutating modes (`edit`) are permitted on this path strictly because nothing executes locally; Cloud `/dispatch` remains the human-in-loop gate.
+- **Cloud WSS offline (`202 Accepted`, `status: "buffered_offline"`, `held: true`):** when Cloud registration is temporarily unreachable (`registration_unavailable`), the daemon persists the secret-masked payload to a bounded atomic JSONL spool (`~/.ai/.swarm/pending_loopback_orders.jsonl`, max 200 entries, 24h TTL) and automatically replays registration to Cloud `QUEUED` on the next `hello_ack` reconnect (re-checking `paid_ceiling_violations` before replay and dropping entries on Cloud `ok` or permanent rejection).

@@ -103,15 +103,19 @@ from botex.core.device_tokens import (
 from botex.core.swarm_store import (
     _SWARM_LOCK,
     SWARM_SCHEMA_VERSION,
+    create_backlog_item,
     create_channel,
     create_work_order,
+    delete_backlog_item,
     get_active_leases,
+    get_backlog_item,
     get_bot,
     get_bot_brief,
     get_channel,
     get_swarm_store_conn,
     get_work_order,
     list_active_brief_payloads,
+    list_backlog_items,
     list_bots,
     list_bots_due_for_brief_review,
     list_channel_messages,
@@ -126,6 +130,8 @@ from botex.core.swarm_store import (
     record_work_order_event,
     register_bot,
     resume_bot,
+    sweep_expired_backlog_items,
+    update_backlog_item,
     update_work_order_status,
     upsert_bot_brief,
     upsert_host_harnesses,
@@ -3778,6 +3784,37 @@ class SwarmOrderReconcileRequest(BaseModel):
     include_all: bool = False
 
 
+_BACKLOG_STATUS_MAP: Dict[str, str] = {
+    "pending": "pending",
+    "deferred": "deferred",
+    "dispatched": "dispatched",
+    "dismissed": "dismissed",
+}
+
+
+class BacklogItemCreateRequest(BaseModel):
+    item_id: str = Field(default="", max_length=128)
+    workspace_id: str = Field(default="", max_length=160)
+    repo_hint: str = Field(default="", max_length=512)
+    transcript_masked: str = Field(default="", max_length=8000)
+    transcript: str = Field(default="", max_length=8000)
+    parsed_work_order: Dict[str, Any] = Field(default_factory=dict)
+    parsed_work_order_json: Optional[str] = Field(default=None, max_length=8192)
+    status: str = Field(default="pending", max_length=32)
+    expires_at: Optional[str] = Field(default=None, max_length=80)
+
+
+class BacklogItemPatchRequest(BaseModel):
+    workspace_id: Optional[str] = Field(default=None, max_length=160)
+    repo_hint: Optional[str] = Field(default=None, max_length=512)
+    transcript_masked: Optional[str] = Field(default=None, max_length=8000)
+    transcript: Optional[str] = Field(default=None, max_length=8000)
+    parsed_work_order: Optional[Dict[str, Any]] = None
+    parsed_work_order_json: Optional[str] = Field(default=None, max_length=8192)
+    status: Optional[str] = Field(default=None, max_length=32)
+    expires_at: Optional[str] = Field(default=None, max_length=80)
+
+
 async def dispatch_edge_control_frame(
     host_id: str,
     action: str,
@@ -4199,6 +4236,140 @@ def _finalize_dispatched_work_order_sync(
         "order": updated_order,
         "lease": lease_res,
     }
+
+
+def _raise_backlog_mutation_error(res: Dict[str, Any]) -> None:
+    error = str(res.get("error") or "mutation_failed")
+    if error == "ITEM_EXISTS":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"ok": False, "error": "item_exists"},
+        )
+    if error == "ITEM_NOT_FOUND":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"ok": False, "error": "item_not_found"},
+        )
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail={"ok": False, "error": error.lower()},
+    )
+
+
+async def _owned_backlog_item_or_404(item_id: str, owner: str) -> Dict[str, Any]:
+    item = await asyncio.to_thread(get_backlog_item, item_id)
+    if item is None or str(item.get("host_origin") or "") != owner:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"ok": False, "error": "item_not_found"},
+        )
+    return item
+
+
+@app.get("/api/backlog")
+async def list_backlog_endpoint(
+    request: Request,
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    workspace_id: Optional[str] = Query(default=None),
+    host_origin: Optional[str] = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> Dict[str, Any]:
+    owner = _request_origin(request)
+    requested_owner = owner
+    if host_origin is not None and str(host_origin).strip():
+        requested_owner = sanitize_origin_claim(str(host_origin))
+        if requested_owner != owner:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"ok": False, "error": "forbidden_owner_scope"},
+            )
+    if status_filter is not None and str(status_filter).strip():
+        if _BACKLOG_STATUS_MAP.get(str(status_filter).strip().lower()) is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"ok": False, "error": "invalid_status"},
+            )
+    await asyncio.to_thread(sweep_expired_backlog_items)
+    items = await asyncio.to_thread(
+        list_backlog_items,
+        host_origin=requested_owner,
+        workspace_id=str(workspace_id or ""),
+        status=str(status_filter or ""),
+        limit=limit,
+    )
+    return botex_server.mask_secrets_recursive({"ok": True, "items": items, "count": len(items)})
+
+
+@app.post("/api/backlog", status_code=status.HTTP_201_CREATED)
+async def create_backlog_endpoint(
+    body: BacklogItemCreateRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    owner = _request_origin(request)
+    status_key = str(body.status or "pending").strip().lower()
+    clean_status = _BACKLOG_STATUS_MAP.get(status_key)
+    if clean_status is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"ok": False, "error": "invalid_status"},
+        )
+    payload: Any = body.parsed_work_order
+    if not payload and body.parsed_work_order_json is not None:
+        payload = body.parsed_work_order_json
+    transcript = body.transcript_masked or body.transcript
+    res = await asyncio.to_thread(
+        create_backlog_item,
+        {
+            "item_id": body.item_id,
+            "host_origin": owner,
+            "workspace_id": body.workspace_id,
+            "repo_hint": body.repo_hint,
+            "transcript_masked": transcript,
+            "parsed_work_order_json": payload,
+            "status": clean_status,
+            "expires_at": body.expires_at,
+        },
+    )
+    if not res.get("ok"):
+        _raise_backlog_mutation_error(res)
+    return botex_server.mask_secrets_recursive(res)
+
+
+@app.patch("/api/backlog/{item_id}")
+async def patch_backlog_endpoint(
+    item_id: str,
+    body: BacklogItemPatchRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    owner = _request_origin(request)
+    await _owned_backlog_item_or_404(item_id, owner)
+    updates = body.model_dump(exclude_unset=True)
+    if "transcript" in updates and "transcript_masked" not in updates:
+        updates["transcript_masked"] = updates.pop("transcript")
+    else:
+        updates.pop("transcript", None)
+    if "status" in updates:
+        clean_status = _BACKLOG_STATUS_MAP.get(str(updates.get("status") or "").strip().lower())
+        if clean_status is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"ok": False, "error": "invalid_status"},
+            )
+        updates["status"] = clean_status
+    res = await asyncio.to_thread(update_backlog_item, item_id, updates)
+    if not res.get("ok"):
+        _raise_backlog_mutation_error(res)
+    return botex_server.mask_secrets_recursive(res)
+
+
+@app.delete("/api/backlog/{item_id}")
+async def delete_backlog_endpoint(item_id: str, request: Request) -> Dict[str, Any]:
+    owner = _request_origin(request)
+    await _owned_backlog_item_or_404(item_id, owner)
+    res = await asyncio.to_thread(delete_backlog_item, item_id)
+    if not res.get("ok"):
+        _raise_backlog_mutation_error(res)
+    return botex_server.mask_secrets_recursive(res)
 
 
 @app.get("/api/swarm/orders")

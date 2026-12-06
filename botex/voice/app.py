@@ -1,0 +1,377 @@
+"""Main controller and `--doctor` probe for `botex ears` (Windows 11 voice assistant)."""
+
+from __future__ import annotations
+
+import ctypes
+import shutil
+import sys
+import threading
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional
+
+from botex.edge.runner import default_swarm_home
+from botex.voice import check_voice_environment, require_voice_environment
+from botex.voice.capture import MicrophoneRecorder
+from botex.voice.intent_router import (
+    DispatchOutcome,
+    VoiceIntentRouter,
+    check_host_resources,
+    discover_edge_daemon,
+)
+from botex.voice.osd_tk import TransientOSD
+from botex.voice.stt import STTConfig, WhisperSTT
+from botex.voice.tray_win32 import Win32TrayController
+from botex.voice.triggers import HotkeyTrigger
+from botex.voice.tts_win32 import Win32SapiTTS
+from botex.voice.types import (
+    ActivationMode,
+    Intent,
+    IntentKind,
+    OSDContractCard,
+    STTResult,
+    TriggerEvent,
+    TriggerKind,
+    TriggerSource,
+    TTSProtocol,
+    VoiceEventName,
+)
+
+
+def get_foreground_window_title() -> str:
+    """Read active Win32 foreground window title without stealing focus."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return ""
+        length = int(user32.GetWindowTextLengthW(hwnd))
+        if length <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(min(length + 1, 256))
+        user32.GetWindowTextW(hwnd, buf, len(buf))
+        return str(buf.value or "").strip()
+    except Exception:
+        return ""
+
+
+def _read_local_bot_slugs(swarm_home: Optional[Path] = None) -> list[str]:
+    home = Path(swarm_home) if swarm_home is not None else default_swarm_home()
+    briefs_dir = home / "bot_briefs"
+    if not briefs_dir.is_dir():
+        return []
+    return sorted(p.stem for p in briefs_dir.glob("*.md") if p.is_file())
+
+
+class BotexEarsApp:
+    """Coordinates trigger -> capture -> STT -> intent router -> OSD/TTS/Tray."""
+
+    def __init__(
+        self,
+        *,
+        trigger: Optional[TriggerSource] = None,
+        recorder: Optional[MicrophoneRecorder] = None,
+        stt: Optional[WhisperSTT] = None,
+        router: Optional[VoiceIntentRouter] = None,
+        osd: Optional[TransientOSD] = None,
+        tts: Optional[TTSProtocol] = None,
+        tray: Optional[Win32TrayController] = None,
+        foreground_title_fn: Callable[[], str] = get_foreground_window_title,
+        workspace_id: str = "",
+        workspace_is_git: Optional[bool] = None,
+        swarm_home: Optional[Path] = None,
+    ) -> None:
+        self.swarm_home = Path(swarm_home) if swarm_home is not None else default_swarm_home()
+        self.trigger: TriggerSource = trigger or HotkeyTrigger()
+        self.recorder = recorder or MicrophoneRecorder()
+        self.stt = stt or WhisperSTT(bot_slugs=_read_local_bot_slugs(self.swarm_home))
+        self.router = router or VoiceIntentRouter(swarm_home=self.swarm_home)
+        self.osd = osd or TransientOSD(on_cancel=self.cancel_active)
+        self.tts: Optional[TTSProtocol] = tts
+        self.tray = tray or Win32TrayController(
+            on_mode_change=self.set_mode,
+            on_daemon_status=self.refresh_daemon_status,
+            on_quit=self.stop,
+        )
+        self._foreground_title_fn = foreground_title_fn
+        self._workspace_id = workspace_id
+        self._workspace_is_git = workspace_is_git
+        self._mode = ActivationMode.PTT
+        self._lock = threading.Lock()
+        self._stopped = threading.Event()
+        self.last_intent: Optional[Intent] = None
+        self.last_outcome: Optional[DispatchOutcome] = None
+
+    @property
+    def mode(self) -> ActivationMode:
+        with self._lock:
+            return self._mode
+
+    def set_mode(self, mode: ActivationMode) -> None:
+        with self._lock:
+            self._mode = mode
+        if mode == ActivationMode.MUTED and self.tts is not None:
+            self.tts.cancel()
+
+    def refresh_daemon_status(self) -> bool:
+        probe = self.router.probe_daemon()
+        connected = probe.status == "ok"
+        self.tray.set_daemon_connected(connected)
+        return connected
+
+    def cancel_active(self) -> None:
+        if self.recorder.is_recording:
+            self.recorder.stop()
+        if self.tts is not None:
+            self.tts.cancel()
+        self.osd.post_hide()
+
+    def handle_trigger_event(self, event: TriggerEvent) -> Optional[DispatchOutcome]:
+        """Handle a trigger event synchronously (usable directly in headless E2E tests)."""
+        if event.kind == TriggerKind.CANCEL:
+            self.cancel_active()
+            return None
+        if self.mode == ActivationMode.MUTED:
+            return None
+
+        if event.kind == TriggerKind.PTT_PRESS:
+            if self.tts is not None:
+                self.tts.cancel()
+            self.osd.post_card(
+                OSDContractCard(
+                    state=VoiceEventName.LISTENING,
+                    title="BoteX Ears — Listening",
+                    body="Release hotkey to transcribe...",
+                )
+            )
+            self.recorder.start()
+            return None
+
+        if event.kind == TriggerKind.PTT_RELEASE:
+            samples = self.recorder.stop()
+            self.osd.post_card(
+                OSDContractCard(
+                    state=VoiceEventName.PROCESSING,
+                    title="BoteX Ears — Processing",
+                    body="Running local STT & intent routing...",
+                )
+            )
+            stt_res = self.stt.transcribe(samples)
+            return self.process_stt_result(stt_res)
+
+        return None
+
+    def process_stt_result(self, stt_res: STTResult) -> DispatchOutcome:
+        if not stt_res.accepted:
+            reason = stt_res.rejected_reason or "empty_transcript"
+            self.osd.post_card(
+                OSDContractCard(
+                    state=VoiceEventName.ERROR,
+                    title="BoteX Ears — Ignored",
+                    body=f"Speech rejected ({reason})",
+                )
+            )
+            outcome = DispatchOutcome(status="rejected", detail=reason)
+            self.last_outcome = outcome
+            return outcome
+
+        fg_title = self._foreground_title_fn()
+        intent, outcome = self.router.process(
+            stt_res,
+            foreground_window_title=fg_title,
+            workspace_id=self._workspace_id,
+            workspace_is_git=self._workspace_is_git,
+        )
+        self.last_intent = intent
+        self.last_outcome = outcome
+        self._present_outcome(intent, outcome)
+        return outcome
+
+    def _present_outcome(self, intent: Intent, outcome: DispatchOutcome) -> None:
+        if intent.kind == IntentKind.STATUS_QUERY:
+            answer = intent.status_answer or outcome.detail or "Status ready"
+            self.osd.post_card(
+                OSDContractCard(
+                    state=VoiceEventName.DISPATCHED,
+                    title="BoteX Swarm Status",
+                    body=answer,
+                )
+            )
+            if self.tts is not None:
+                self.tts.speak(answer)
+            return
+
+        draft = intent.draft
+        repo = draft.repo_hint if draft else ""
+        target = draft.target_harness if draft else "botex"
+        mode = draft.mode_request if draft else ""
+
+        if outcome.status == "dispatched":
+            self.osd.post_card(
+                OSDContractCard(
+                    state=VoiceEventName.DISPATCHED,
+                    title="Dispatched",
+                    body=outcome.detail or f"Order {outcome.order_id} started",
+                    repo_hint=repo,
+                    target_label=target,
+                    mode_label=mode,
+                    order_id=outcome.order_id,
+                )
+            )
+            if self.tts is not None:
+                self.tts.speak(f"Zlecenie {mode or 'readonly'} wysłane do {target}.")
+        elif outcome.status == "queued":
+            self.osd.post_card(
+                OSDContractCard(
+                    state=VoiceEventName.QUEUED,
+                    title="Submitted (Cloud QUEUED)",
+                    body="Awaiting dispatch approval in PWA/swarm",
+                    repo_hint=repo,
+                    target_label=target,
+                    mode_label=mode,
+                    order_id=outcome.order_id,
+                )
+            )
+            if self.tts is not None:
+                self.tts.speak("Zlecenie zapisane w kolejce chmury do zatwierdzenia.")
+        elif outcome.status == "buffered_offline":
+            self.osd.post_card(
+                OSDContractCard(
+                    state=VoiceEventName.BUFFERED_OFFLINE,
+                    title="Saved Locally (Cloud Offline)",
+                    body="Will register to Cloud QUEUED on reconnect",
+                    repo_hint=repo,
+                    target_label=target,
+                    mode_label=mode,
+                    order_id=outcome.order_id,
+                )
+            )
+            if self.tts is not None:
+                self.tts.speak("Zapisano lokalnie. Wyślę po powrocie połączenia z chmurą.")
+        else:
+            msg = intent.rejection_reason or outcome.detail or outcome.status
+            self.osd.post_card(
+                OSDContractCard(
+                    state=VoiceEventName.ERROR,
+                    title="BoteX Ears — Blocked",
+                    body=msg,
+                    repo_hint=repo,
+                    target_label=target,
+                    mode_label=mode,
+                )
+            )
+            if self.tts is not None:
+                self.tts.speak(f"Zlecenie odrzucone: {msg}")
+
+    def run(self) -> None:
+        require_voice_environment(require_win32=True)
+        self._stopped.clear()
+        self.refresh_daemon_status()
+        self.trigger.register_handlers(on_trigger=self.handle_trigger_event)
+        self.tray.start()
+        self.trigger.start()
+        try:
+            self.osd.run_mainloop()
+        finally:
+            self.stop()
+
+    def stop(self) -> None:
+        if self._stopped.is_set():
+            return
+        self._stopped.set()
+        try:
+            self.trigger.stop()
+        except Exception:
+            pass
+        try:
+            self.tray.stop()
+        except Exception:
+            pass
+        if self.tts is not None:
+            try:
+                self.tts.shutdown()
+            except Exception:
+                pass
+        self.osd.post_shutdown()
+
+
+def run_doctor(
+    *,
+    swarm_home: Optional[Path] = None,
+    require_win32: bool = True,
+    router: Optional[VoiceIntentRouter] = None,
+) -> Dict[str, Any]:
+    """Run non-destructive environment & loopback probes (never leaks `loopback_token`)."""
+    home = Path(swarm_home) if swarm_home is not None else default_swarm_home()
+    env_probe = check_voice_environment(require_win32=require_win32)
+    daemon_info = discover_edge_daemon(home)
+    active_router = router or VoiceIntentRouter(swarm_home=home)
+    daemon_probe = active_router.probe_daemon()
+    resources = check_host_resources()
+    powershell_path = shutil.which("powershell.exe") or shutil.which("powershell") or ""
+    bot_slugs = _read_local_bot_slugs(home)
+
+    probes = {
+        "platform": {"ok": bool(env_probe["platform_ok"]), "value": env_probe["platform"]},
+        "voice_extras": {
+            "ok": not bool(env_probe["missing_modules"]),
+            "missing": list(env_probe["missing_modules"]),
+            "hint": env_probe["install_hint"],
+        },
+        "edge_daemon_file": {
+            "ok": daemon_info is not None,
+            "port": daemon_info.port if daemon_info is not None else None,
+        },
+        "edge_daemon_loopback": {
+            "ok": daemon_probe.status == "ok",
+            "status": daemon_probe.status,
+            "detail": daemon_probe.detail,
+        },
+        "sapi5_powershell": {"ok": bool(powershell_path), "available": bool(powershell_path)},
+        "resources": {
+            "ok": not resources.saturated,
+            "saturated": resources.saturated,
+            "detail": resources.detail,
+        },
+        "bot_briefs_cached": {"ok": True, "count": len(bot_slugs)},
+    }
+    all_ok = (
+        probes["platform"]["ok"]
+        and probes["voice_extras"]["ok"]
+        and probes["edge_daemon_loopback"]["ok"]
+        and probes["sapi5_powershell"]["ok"]
+    )
+    return {"ok": all_ok, "probes": probes}
+
+
+def cli_ears(argv: list[str]) -> int:
+    """CLI entrypoint for `botex ears [--doctor] [--model tiny|base|small] [--no-tts]`."""
+    if "--doctor" in argv:
+        report = run_doctor(require_win32=(sys.platform == "win32"))
+        for name, info in report["probes"].items():
+            mark = "PASS" if info.get("ok") else "FAIL"
+            print(f"[{mark}] {name}: {info}")
+        return 0 if report["ok"] else 1
+
+    model_size = "small"
+    if "--model" in argv:
+        idx = argv.index("--model")
+        if idx + 1 < len(argv):
+            model_size = argv[idx + 1]
+    use_tts = "--no-tts" not in argv
+
+    require_voice_environment(require_win32=True)
+    tts = Win32SapiTTS(enabled=use_tts) if use_tts else None
+    stt = WhisperSTT(config=STTConfig(model_size=model_size))
+    app = BotexEarsApp(stt=stt, tts=tts)
+    app.run()
+    return 0
+
+
+__all__ = [
+    "BotexEarsApp",
+    "cli_ears",
+    "get_foreground_window_title",
+    "run_doctor",
+]

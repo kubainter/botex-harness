@@ -883,6 +883,71 @@ class EdgeOutboxBuffer:
         return out
 
 
+_PENDING_LOOPBACK_SPOOL_MAX_ENTRIES = 200
+_PENDING_LOOPBACK_SPOOL_TTL_S = 24 * 3600
+
+
+def _pending_loopback_spool(swarm_home: Path) -> EdgeOutboxBuffer:
+    return EdgeOutboxBuffer(
+        swarm_home / "pending_loopback_orders.jsonl",
+        max_lines=_PENDING_LOOPBACK_SPOOL_MAX_ENTRIES,
+    )
+
+
+def _pending_loopback_expired(entry: Dict[str, Any], now_ts: float) -> bool:
+    try:
+        buffered_at = float(entry.get("buffered_at") or 0.0)
+    except (TypeError, ValueError):
+        return True
+    return buffered_at <= 0.0 or (now_ts - buffered_at) >= _PENDING_LOOPBACK_SPOOL_TTL_S
+
+
+def _read_pending_loopback_orders(swarm_home: Path) -> List[Dict[str, Any]]:
+    buf = _pending_loopback_spool(swarm_home)
+    now_ts = time.time()
+    entries: List[Dict[str, Any]] = []
+    changed = False
+    for entry in buf.pending():
+        valid = (
+            entry.get("type") == "pending_loopback_order"
+            and isinstance(entry.get("payload"), dict)
+            and str(entry.get("order_id") or "").strip()
+            and str(entry.get("workspace_id") or "").strip()
+            and not _pending_loopback_expired(entry, now_ts)
+        )
+        if valid:
+            entries.append(entry)
+        else:
+            changed = True
+    if len(entries) > _PENDING_LOOPBACK_SPOOL_MAX_ENTRIES:
+        entries = entries[-_PENDING_LOOPBACK_SPOOL_MAX_ENTRIES:]
+        changed = True
+    if changed:
+        buf.rewrite(entries)
+    return entries
+
+
+def _spool_pending_loopback_order(swarm_home: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
+    masked_payload = _mask_recursive(dict(payload))
+    order_id = str(masked_payload.get("order_id") or "").strip()
+    workspace_id = str(masked_payload.get("workspace_id") or "").strip()
+    entry = {
+        "type": "pending_loopback_order",
+        "order_id": order_id,
+        "workspace_id": workspace_id,
+        "buffered_at": time.time(),
+        "payload": masked_payload,
+    }
+    entries = [
+        existing
+        for existing in _read_pending_loopback_orders(swarm_home)
+        if str(existing.get("order_id") or "") != order_id
+    ]
+    entries.append(entry)
+    _pending_loopback_spool(swarm_home).rewrite(entries[-_PENDING_LOOPBACK_SPOOL_MAX_ENTRIES:])
+    return entry
+
+
 # ---------------------------------------------------------------------------
 # F5: OS process create-time (PID-reuse protection)
 # ---------------------------------------------------------------------------
@@ -2993,39 +3058,74 @@ class EdgeWorkspaceAgent(EdgeRunner):
         digest = hashlib.sha256(f"{self.workspace_id}:{self._daemon_salt}".encode("utf-8")).digest()
         return float(int.from_bytes(digest[:4], "big") % 10)
 
+    async def _replay_pending_loopback_orders(self) -> None:
+        from botex.edge.adapters import paid_ceiling_violations
+
+        swarm_home = (
+            Path(self._swarm_home) if self._swarm_home is not None else default_swarm_home()
+        )
+        entries = _read_pending_loopback_orders(swarm_home)
+        mine = [
+            entry for entry in entries if str(entry.get("workspace_id") or "") == self.workspace_id
+        ]
+        if not mine:
+            return
+        others = [
+            entry for entry in entries if str(entry.get("workspace_id") or "") != self.workspace_id
+        ]
+        kept: List[Dict[str, Any]] = []
+        for idx, entry in enumerate(mine):
+            payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
+            if paid_ceiling_violations(payload, payload):
+                _LOG.warning(
+                    "dropping spooled order %s: paid_ceiling_violation on replay",
+                    payload.get("order_id"),
+                )
+                continue
+            try:
+                reg_res = await self.register_work_order_with_cloud(dict(payload))
+            except Exception:
+                reg_res = {"ok": False, "error": "registration_unavailable"}
+            err_code = str(reg_res.get("error") or reg_res.get("reason") or "")
+            if not reg_res.get("ok") and err_code == "registration_unavailable":
+                kept.extend(mine[idx:])
+                break
+        if len(kept) != len(mine):
+            _pending_loopback_spool(swarm_home).rewrite(others + kept)
+
     async def _post_hello_ack(self, ws: Any) -> None:
         """Replay durable outbox events in ``(order_id, seq)`` order on reconnect."""
         buf = self._outbox_buffer
-        if buf is None:
-            return
-        pending = buf.pending()
-        if not pending:
-            return
+        if buf is not None:
+            pending = buf.pending()
+            if pending:
 
-        def _seq(frame: Dict[str, Any]) -> Tuple[str, int]:
-            try:
-                return (str(frame.get("order_id") or ""), int(frame.get("seq") or 0))
-            except (TypeError, ValueError):
-                return (str(frame.get("order_id") or ""), 0)
+                def _seq(frame: Dict[str, Any]) -> Tuple[str, int]:
+                    try:
+                        return (str(frame.get("order_id") or ""), int(frame.get("seq") or 0))
+                    except (TypeError, ValueError):
+                        return (str(frame.get("order_id") or ""), 0)
 
-        mine = sorted(
-            (f for f in pending if str(f.get("workspace_id") or "") == self.workspace_id),
-            key=_seq,
-        )
-        others = [f for f in pending if str(f.get("workspace_id") or "") != self.workspace_id]
-        if not mine:
-            return
-        unsent: List[Dict[str, Any]] = []
-        sent_any = False
-        for idx, frame in enumerate(mine):
-            try:
-                await self._send_json(ws, frame, priority=QOS_PRIORITY_CONTROL)
-                sent_any = True
-            except Exception:
-                unsent = mine[idx:]
-                break
-        if sent_any or not unsent:
-            buf.rewrite(others + unsent)
+                mine = sorted(
+                    (f for f in pending if str(f.get("workspace_id") or "") == self.workspace_id),
+                    key=_seq,
+                )
+                others = [
+                    f for f in pending if str(f.get("workspace_id") or "") != self.workspace_id
+                ]
+                if mine:
+                    unsent: List[Dict[str, Any]] = []
+                    sent_any = False
+                    for idx, frame in enumerate(mine):
+                        try:
+                            await self._send_json(ws, frame, priority=QOS_PRIORITY_CONTROL)
+                            sent_any = True
+                        except Exception:
+                            unsent = mine[idx:]
+                            break
+                    if sent_any or not unsent:
+                        buf.rewrite(others + unsent)
+        await self._replay_pending_loopback_orders()
 
     def stop(self) -> None:
         self._draining = True
@@ -3509,7 +3609,7 @@ class EdgeHostDaemon:
     ) -> None:
         try:
             from botex.edge.adapters import normalize_mode_request, paid_ceiling_violations
-            from botex.edge.workspaces import get_workspace
+            from botex.edge.workspaces import get_workspace, validate_workspace_root_realpath
         except ImportError:
             await _write_loopback_http_response(
                 writer, 500, {"ok": False, "error": "workspaces_module_unavailable"}
@@ -3552,11 +3652,36 @@ class EdgeHostDaemon:
         if raw_mode is None:
             raw_mode = body_obj.get("mode")
         mode, mode_err = normalize_mode_request(raw_mode, default="readonly")
+        dispatch_hint = str(order.get("dispatch") or body_obj.get("dispatch") or "").strip().lower()
+        hold_requested = bool(order.get("hold") is True or body_obj.get("hold") is True) or (
+            dispatch_hint == "queue"
+        )
         # F7: non-local_admin workspaces stay at the $0 / branch-only ceiling.
         # Mutating modes for non-admin workspaces must come from the
         # authenticated cloud register_work_order path; a caller-supplied
         # confirmation envelope is not daemon-verifiable proof (CWE-807).
-        if not bool(ws_entry.get("local_admin")):
+        if hold_requested:
+            if mode_err is not None:
+                await _write_loopback_http_response(
+                    writer, 400, {"ok": False, "error": "invalid_mode_request"}
+                )
+                return
+            try:
+                validate_workspace_root_realpath(ws_entry.get("root") or "")
+            except (OSError, TypeError, ValueError):
+                await _write_loopback_http_response(
+                    writer, 403, {"ok": False, "error": "workspace_root_invalid"}
+                )
+                return
+            violations = paid_ceiling_violations(order, body_obj)
+            if violations:
+                await _write_loopback_http_response(
+                    writer,
+                    403,
+                    {"ok": False, "error": "paid_ceiling_exceeded", "violations": violations},
+                )
+                return
+        elif not bool(ws_entry.get("local_admin")):
             if mode_err is not None or mode not in _ORDERS_ALLOWED_MODES:
                 await _write_loopback_http_response(
                     writer, 403, {"ok": False, "error": "mode_exceeds_ceiling"}
@@ -3607,6 +3732,16 @@ class EdgeHostDaemon:
         reg_res = await agent.register_work_order_with_cloud(reg_payload)
         if not reg_res.get("ok"):
             err_code = str(reg_res.get("error") or "registration_unavailable")
+            if hold_requested and err_code == "registration_unavailable":
+                _spool_pending_loopback_order(self._swarm_home, reg_payload)
+                reply = {
+                    "ok": True,
+                    "order_id": order_id,
+                    "status": "buffered_offline",
+                    "held": True,
+                }
+                await _write_loopback_http_response(writer, 202, reply)
+                return
             http_status = (
                 503
                 if err_code == "registration_unavailable"
@@ -3615,6 +3750,12 @@ class EdgeHostDaemon:
             await _write_loopback_http_response(
                 writer, http_status, {"ok": False, "error": err_code}
             )
+            return
+        if hold_requested:
+            reply = {"ok": True, "order_id": order_id, "status": "QUEUED", "held": True}
+            if effective_idem:
+                orders_store.set_idempotency(effective_idem, order_id, reply)
+            await _write_loopback_http_response(writer, 200, reply)
             return
         try:
             fencing_epoch = int(body_obj.get("fencing_epoch") or order.get("epoch") or 0)
