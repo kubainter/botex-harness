@@ -1459,6 +1459,93 @@ def _botex_dispatch_provider(sub_provider: str) -> tuple[Optional[str], Optional
     return _BOTEX_DEFAULT_PROVIDER, None
 
 
+_DEFAULT_PERSONA_BUDGET_TOKENS = 512
+_MAX_PERSONA_CHARS = 2048
+
+
+def _has_injection_pattern(text: str) -> bool:
+    try:
+        from botex.skills.skills import has_injection_pattern
+    except ImportError:
+        try:
+            from skills import has_injection_pattern  # type: ignore
+        except ImportError:
+            return False
+    try:
+        return bool(has_injection_pattern(text))
+    except Exception:
+        return False
+
+
+def _resolve_bot_persona(
+    order: Any, *, briefs_dir: Optional[Path] = None
+) -> tuple[Optional[str], Optional[Dict[str, Any]]]:
+    """Load, mask, and bound a local bot brief for ``order.bot_slug``."""
+    raw_slug = _order_field(order, "bot_slug", "")
+    slug = str(raw_slug or "").strip()
+    if not slug:
+        return None, None
+
+    clean_slug = sanitize_identifier(slug)
+    if not clean_slug or clean_slug != slug:
+        return None, {
+            "slug": clean_slug,
+            "injected": False,
+            "chars": 0,
+            "reason": "invalid_slug",
+        }
+
+    try:
+        from botex.edge.runner import read_local_bot_briefs
+
+        entries = read_local_bot_briefs(briefs_dir=briefs_dir)
+    except Exception:
+        return None, {
+            "slug": clean_slug,
+            "injected": False,
+            "chars": 0,
+            "reason": "read_error",
+        }
+
+    match = next((e for e in entries if e.get("slug") == clean_slug), None)
+    raw_content = str((match or {}).get("content") or "").strip()
+    if not raw_content:
+        return None, {
+            "slug": clean_slug,
+            "injected": False,
+            "chars": 0,
+            "reason": "missing_brief",
+        }
+
+    if _has_injection_pattern(raw_content):
+        return None, {
+            "slug": clean_slug,
+            "injected": False,
+            "chars": 0,
+            "reason": "injection_flag",
+        }
+
+    masked = str(mask_secrets(raw_content)).strip()
+    if not masked:
+        return None, {
+            "slug": clean_slug,
+            "injected": False,
+            "chars": 0,
+            "reason": "missing_brief",
+        }
+
+    budget_tokens = _coerce_int(
+        _order_field(order, "brief_budget_tokens", _DEFAULT_PERSONA_BUDGET_TOKENS),
+        _DEFAULT_PERSONA_BUDGET_TOKENS,
+    )
+    if budget_tokens <= 0:
+        budget_tokens = _DEFAULT_PERSONA_BUDGET_TOKENS
+    char_cap = min(budget_tokens * 4, _MAX_PERSONA_CHARS)
+    excerpt = masked[:char_cap]
+    block = f"[Bot persona — {clean_slug}]\n{excerpt}\n[/Bot persona]"
+    return block, {"slug": clean_slug, "injected": True, "chars": len(excerpt)}
+
+
 def translate_work_order(
     order: Any,
     target_harness: str,
@@ -1466,6 +1553,7 @@ def translate_work_order(
     checkpoint_ref: str = "",
     blind_alley_note: str = "",
     mode_default: str = "edit",
+    briefs_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Translate ``order`` into a fresh-epoch dispatch spec for ``target_harness``.
 
@@ -1551,6 +1639,10 @@ def translate_work_order(
     if verify_kind != "none" and verify_command:
         prompt_lines.append(f"Required verification: {verify_command}")
 
+    persona_block, persona_meta = _resolve_bot_persona(order, briefs_dir=briefs_dir)
+    if persona_block is not None:
+        prompt_lines.insert(0, persona_block)
+
     result: Dict[str, Any] = {
         "ok": True,
         "status": "READY",
@@ -1575,6 +1667,8 @@ def translate_work_order(
         "blind_alley_note": masked_note,
         "anti_spiral_reset": anti_spiral,
     }
+    if persona_meta is not None:
+        result["persona"] = persona_meta
     if harness == "botex":
         provider, prov_err = _botex_dispatch_provider(sub_provider)
         if prov_err is not None:

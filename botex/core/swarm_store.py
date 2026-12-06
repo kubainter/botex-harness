@@ -55,6 +55,8 @@ __all__ = [
     "resume_bot",
     "get_bot_brief",
     "upsert_bot_brief",
+    "get_bot_specializations",
+    "update_bot_specializations",
     "record_bot_domain_turn",
     "get_bot_turn_counter",
     "list_bots_due_for_brief_review",
@@ -90,7 +92,7 @@ __all__ = [
     "unfreeze_workspace",
 ]
 
-SWARM_SCHEMA_VERSION = 7
+SWARM_SCHEMA_VERSION = 8
 
 
 # server/skills stay lazy-imported: core must not hard-depend on upper layers
@@ -176,7 +178,8 @@ CREATE TABLE IF NOT EXISTS bots_registry (
     status TEXT DEFAULT 'active',
     brief_budget_tokens INTEGER DEFAULT 250,
     created_at TEXT,
-    updated_at TEXT
+    updated_at TEXT,
+    specializations_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS bot_briefs (
     slug TEXT PRIMARY KEY,
@@ -350,6 +353,18 @@ def migrate_swarm_store(conn: sqlite3.Connection) -> None:
     if current < 7:
         conn.executescript(_SCHEMA_V7_SQL)
         conn.execute("PRAGMA user_version = 7;")
+        conn.commit()
+    if current < 8:
+        bot_cols = {
+            str(r["name"] if isinstance(r, sqlite3.Row) else r[1])
+            for r in conn.execute("PRAGMA table_info(bots_registry);").fetchall()
+        }
+        if "specializations_json" not in bot_cols:
+            conn.execute(
+                "ALTER TABLE bots_registry"
+                " ADD COLUMN specializations_json TEXT NOT NULL DEFAULT '{}';"
+            )
+        conn.execute("PRAGMA user_version = 8;")
         conn.commit()
 
 
@@ -598,6 +613,113 @@ def pause_bot(slug: str, db_path: Optional[Path] = None) -> dict:
 def resume_bot(slug: str, db_path: Optional[Path] = None) -> dict:
     """Release a paused/dormant bot back to ``active``."""
     return set_bot_status(slug, "active", db_path=db_path)
+
+
+# ============================================================================
+# Bot specializations (routing hints, schema v8)
+# ============================================================================
+
+_SPEC_NOTES_KEY = "notes"
+_SPEC_IDENTIFIER_LIST_KEYS = ("skills", "harness_prefs", "can_modes", "auto_dispatch_modes")
+_SPEC_LIST_KEYS = _SPEC_IDENTIFIER_LIST_KEYS + ("domains",)
+_MAX_SPEC_TOKEN_CHARS = 64
+_MAX_SPEC_LIST_ENTRIES = 16
+_MAX_SPEC_NOTES_CHARS = 500
+# Domain tokens keep path-ish references (repo subtrees, plan dirs): alnum + /._-
+_SPEC_DOMAIN_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-")
+
+
+def _sanitize_spec_domain_token(token: str) -> str:
+    cleaned = token.strip()
+    if not cleaned or len(cleaned) > _MAX_SPEC_TOKEN_CHARS:
+        return ""
+    return cleaned if _SPEC_DOMAIN_CHARS.issuperset(cleaned) else ""
+
+
+def _validate_spec_token_list(key: str, values: Any) -> List[str]:
+    if not isinstance(values, (list, tuple)):
+        raise ValueError(f"SPECIALIZATIONS_NOT_A_LIST:{key}")
+    if len(values) > _MAX_SPEC_LIST_ENTRIES:
+        raise ValueError(f"SPECIALIZATIONS_TOO_MANY_ENTRIES:{key}")
+    cleaned_tokens: List[str] = []
+    for entry in values:
+        token = entry.strip() if isinstance(entry, str) else ""
+        if key == "domains":
+            cleaned = _sanitize_spec_domain_token(token)
+        else:
+            cleaned = sanitize_identifier(token) if token else ""
+            if len(cleaned) > _MAX_SPEC_TOKEN_CHARS:
+                cleaned = ""
+        if not cleaned:
+            raise ValueError(f"SPECIALIZATIONS_INVALID_TOKEN:{key}")
+        cleaned_tokens.append(cleaned)
+    return cleaned_tokens
+
+
+def _validate_bot_specializations(spec: Any) -> Dict[str, Any]:
+    """Validate operator-authored routing hints; any violation raises ValueError."""
+    if spec is None:
+        return {}
+    if not isinstance(spec, Mapping):
+        raise ValueError("SPECIALIZATIONS_NOT_OBJECT")
+    cleaned: Dict[str, Any] = {}
+    for raw_key, value in spec.items():
+        key = raw_key if isinstance(raw_key, str) else ""
+        if key == _SPEC_NOTES_KEY:
+            # mask first, trim after — a pre-trim can cut a secret below pattern thresholds
+            cleaned[key] = coerce_text(mask_secrets(str(value or "")))[:_MAX_SPEC_NOTES_CHARS]
+        elif key in _SPEC_LIST_KEYS:
+            cleaned[key] = _validate_spec_token_list(key, value)
+        else:
+            raise ValueError("UNKNOWN_SPECIALIZATION_KEY")
+    return cleaned
+
+
+def _parse_bot_specializations(raw: Any) -> Dict[str, Any]:
+    try:
+        parsed = json.loads(str(raw or "{}"))
+    except (ValueError, TypeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def get_bot_specializations(conn: sqlite3.Connection, slug: str) -> Dict[str, Any]:
+    """Return the stored specializations dict for ``slug`` ({} when absent)."""
+    clean_slug = sanitize_identifier(str(slug or ""))
+    if not clean_slug:
+        return {}
+    row = conn.execute(
+        "SELECT specializations_json FROM bots_registry WHERE slug = ?;",
+        (clean_slug,),
+    ).fetchone()
+    if row is None:
+        return {}
+    return _parse_bot_specializations(row[0])
+
+
+def update_bot_specializations(
+    conn: sqlite3.Connection,
+    slug: str,
+    spec_dict: Any,
+) -> Dict[str, Any]:
+    """Validate and persist specializations for a registered bot; returns the cleaned dict."""
+    clean_slug = sanitize_identifier(str(slug or ""))
+    if not clean_slug:
+        raise ValueError("INVALID_SLUG")
+    cleaned = _validate_bot_specializations(spec_dict)
+    spec_json = coerce_text(json.dumps(cleaned, ensure_ascii=False, sort_keys=True))
+    with _SWARM_LOCK, conn:
+        registered = conn.execute(
+            "SELECT 1 FROM bots_registry WHERE slug = ?;",
+            (clean_slug,),
+        ).fetchone()
+        if registered is None:
+            raise ValueError("BOT_NOT_REGISTERED")
+        conn.execute(
+            "UPDATE bots_registry SET specializations_json = ?, updated_at = ? WHERE slug = ?;",
+            (spec_json, _utc_now_iso(), clean_slug),
+        )
+    return cleaned
 
 
 # ============================================================================

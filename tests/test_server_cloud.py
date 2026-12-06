@@ -3143,3 +3143,235 @@ def test_backlog_api_auth_crud_owner_scope_masking_and_origin(client, monkeypatc
     assert deleted.status_code == 200
     assert deleted.json()["deleted"] is True
     assert client.delete("/api/backlog/backlog-api-1", headers=owner_headers).status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Plan 068: Tethered Bot Work Routing & Triage
+# ---------------------------------------------------------------------------
+
+
+def test_swarm_order_triage_endpoint_assigns_bot_and_is_idempotent(tmp_path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from botex.core.swarm_store import (
+        get_swarm_store_conn,
+        register_bot,
+        update_bot_specializations,
+        upsert_host_harnesses,
+    )
+
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "triage-secret-token")
+    import botex.core.swarm_store as _ss
+
+    monkeypatch.setattr(_ss, "_swarm_store_db_path", lambda: tmp_path / "swarm.db")
+
+    register_bot("docs-updater", namespace="swarm", role_desc="Update markdown docs")
+    conn = get_swarm_store_conn()
+    update_bot_specializations(
+        conn,
+        "docs-updater",
+        {
+            "skills": ["docs", "markdown", "readme"],
+            "domains": ["docs/"],
+            "harness_prefs": ["zcode", "botex"],
+            "can_modes": ["readonly", "plan", "edit"],
+            "auto_dispatch_modes": ["readonly"],
+        },
+    )
+    upsert_host_harnesses(
+        "host-1",
+        [{"harness_id": "zcode", "transport": "stdio", "status": "online"}],
+    )
+
+    client = TestClient(server_cloud.app)
+    headers = {"Authorization": "Bearer triage-secret-token"}
+
+    assert client.post("/api/swarm/orders/ord-triage-1/triage").status_code == 401
+
+    created = client.post(
+        "/api/swarm/orders",
+        headers=headers,
+        json={
+            "order_id": "ord-triage-1",
+            "host_id": "host-1",
+            "payload": {
+                "goal": "Update docs in docs/readme",
+                "mode_request": "edit",
+                "scope": ["docs/"],
+                "target_harness": "auto",
+            },
+        },
+    )
+    assert created.status_code == 201, created.text
+
+    res1 = client.post("/api/swarm/orders/ord-triage-1/triage", headers=headers)
+    assert res1.status_code == 200, res1.text
+    body1 = res1.json()
+    assert body1["ok"] is True
+    assert body1["bot_slug"] == "docs-updater"
+    assert body1["decision"] == "assign_hold"
+    assert body1["dispatched"] is False
+    assert body1["resolved_harness"] == "zcode"
+
+    # Idempotent repeat call
+    res2 = client.post("/api/swarm/orders/ord-triage-1/triage", headers=headers)
+    assert res2.status_code == 200
+    assert res2.json()["bot_slug"] == "docs-updater"
+
+    # Persisted and visible in GET
+    listed = client.get("/api/swarm/orders?bot_slug=docs-updater", headers=headers)
+    assert listed.status_code == 200
+    assert any(o["order_id"] == "ord-triage-1" for o in listed.json().get("orders", []))
+
+
+def test_swarm_order_auto_triage_on_create_and_mutating_never_auto_dispatches(
+    tmp_path, monkeypatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from botex.core.swarm_store import (
+        get_swarm_store_conn,
+        register_bot,
+        update_bot_specializations,
+        upsert_host_lease,
+    )
+
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "triage-secret-token")
+    import botex.core.swarm_store as _ss
+
+    monkeypatch.setattr(_ss, "_swarm_store_db_path", lambda: tmp_path / "swarm.db")
+
+    register_bot("sec-auditor", namespace="swarm", role_desc="Security audit specialist")
+    conn = get_swarm_store_conn()
+    update_bot_specializations(
+        conn,
+        "sec-auditor",
+        {
+            "skills": ["security", "audit"],
+            "domains": ["botex/"],
+            "harness_prefs": ["botex"],
+            "can_modes": ["readonly", "edit", "destructive"],
+            "auto_dispatch_modes": ["readonly", "edit", "destructive"],
+        },
+    )
+    upsert_host_lease("sec-auditor", "host-1", "botex/", "lease", fencing_token=1)
+
+    client = TestClient(server_cloud.app)
+    headers = {"Authorization": "Bearer triage-secret-token"}
+
+    created = client.post(
+        "/api/swarm/orders",
+        headers=headers,
+        json={
+            "order_id": "ord-mut-1",
+            "host_id": "host-1",
+            "auto_triage": True,
+            "payload": {
+                "goal": "Run security audit and edit botex/",
+                "mode_request": "edit",
+                "scope": ["botex/"],
+            },
+        },
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["bot_slug"] == "sec-auditor"
+    assert body["status"] == "QUEUED"
+    assert body["triage"]["decision"] == "assign_hold"
+    assert body["triage"]["dispatched"] is False
+
+
+def test_swarm_order_auto_triage_failure_does_not_break_create(tmp_path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "triage-secret-token")
+    import botex.core.swarm_store as _ss
+
+    monkeypatch.setattr(_ss, "_swarm_store_db_path", lambda: tmp_path / "swarm.db")
+
+    async def _boom(order_id: str):
+        raise RuntimeError("simulated triage failure")
+
+    monkeypatch.setattr(server_cloud, "_run_swarm_order_triage", _boom)
+
+    client = TestClient(server_cloud.app)
+    headers = {"Authorization": "Bearer triage-secret-token"}
+
+    created = client.post(
+        "/api/swarm/orders",
+        headers=headers,
+        json={
+            "order_id": "ord-triage-err-1",
+            "auto_triage": True,
+            "payload": {"goal": "Check tests", "mode_request": "readonly"},
+        },
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["ok"] is True
+    assert "simulated triage failure" in body.get("triage_error", "")
+
+
+def test_swarm_order_triage_readonly_auto_dispatch_calls_dispatch_path(
+    tmp_path, monkeypatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from botex.core.swarm_store import (
+        get_swarm_store_conn,
+        register_bot,
+        update_bot_specializations,
+        upsert_host_lease,
+    )
+
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "triage-secret-token")
+    import botex.core.swarm_store as _ss
+
+    monkeypatch.setattr(_ss, "_swarm_store_db_path", lambda: tmp_path / "swarm.db")
+
+    register_bot("test-checker", namespace="swarm", role_desc="Test coverage verifier")
+    conn = get_swarm_store_conn()
+    update_bot_specializations(
+        conn,
+        "test-checker",
+        {
+            "skills": ["tests", "coverage"],
+            "domains": ["tests/"],
+            "harness_prefs": ["botex"],
+            "can_modes": ["readonly"],
+            "auto_dispatch_modes": ["readonly"],
+        },
+    )
+    upsert_host_lease("test-checker", "host-1", "tests/", "lease", fencing_token=1)
+
+    dispatched_calls = []
+
+    async def _fake_dispatch(order_id: str, body):
+        dispatched_calls.append((order_id, body.host_id, body.workspace_id, body.harness_id))
+        return {"ok": True, "order_id": order_id, "status": "RUNNING"}
+
+    monkeypatch.setattr(server_cloud, "dispatch_swarm_order_endpoint", _fake_dispatch)
+
+    client = TestClient(server_cloud.app)
+    headers = {"Authorization": "Bearer triage-secret-token"}
+
+    created = client.post(
+        "/api/swarm/orders",
+        headers=headers,
+        json={
+            "order_id": "ord-ro-auto-1",
+            "host_id": "host-1",
+            "auto_triage": True,
+            "payload": {
+                "goal": "Check tests coverage in tests/",
+                "mode_request": "readonly",
+                "workspace_id": "ws-1",
+                "scope": ["tests/"],
+            },
+        },
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["triage"]["decision"] == "auto_dispatch"
+    assert body["triage"]["dispatched"] is True
+    assert dispatched_calls == [("ord-ro-auto-1", "host-1", "ws-1", "botex")]
