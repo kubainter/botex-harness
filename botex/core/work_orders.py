@@ -29,8 +29,9 @@ import os
 import re
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 try:
     from botex.tools.security import coerce_text, mask_secrets
@@ -59,6 +60,7 @@ __all__ = [
     "can_transition",
     "compute_failure_signature",
     "is_lease_frozen",
+    "select_redispatch_candidates",
 ]
 
 
@@ -155,6 +157,100 @@ def is_lease_frozen(order: Any) -> bool:
     if status is None and isinstance(order, Mapping):
         status = order.get("status")
     return _norm_status(status) == WorkOrderStatus.PAUSED
+
+
+def _parse_iso8601_utc(value: Any) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        text = str(value or "").strip()
+        if not text:
+            return None
+        if text.endswith(("Z", "z")):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def select_redispatch_candidates(
+    orders: Iterable[Mapping[str, Any]],
+    host_id: str,
+    workspace_ids: Iterable[str],
+    *,
+    ttl_hours: float = 24.0,
+    max_count: int = 3,
+    now: Optional[datetime] = None,
+) -> list[dict]:
+    """Select opt-in QUEUED orders eligible for reconnect redispatch."""
+    target_host = str(host_id or "").strip()
+    if not target_host:
+        return []
+    if isinstance(workspace_ids, str):
+        raw_workspace_ids: Iterable[Any] = (workspace_ids,)
+    else:
+        raw_workspace_ids = workspace_ids or ()
+    try:
+        workspaces = {
+            str(ws).strip() for ws in raw_workspace_ids if ws is not None and str(ws).strip()
+        }
+    except TypeError:
+        return []
+    if not workspaces:
+        return []
+    try:
+        ttl = float(ttl_hours)
+    except (TypeError, ValueError):
+        ttl = 24.0
+    try:
+        cap = max(0, int(max_count))
+    except (TypeError, ValueError):
+        cap = 0
+    if cap <= 0:
+        return []
+    if isinstance(now, datetime):
+        now_utc = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+        now_utc = now_utc.astimezone(timezone.utc)
+    else:
+        now_utc = datetime.now(timezone.utc)
+
+    eligible: List[Tuple[datetime, str, dict]] = []
+    for order in orders or ():
+        if not isinstance(order, Mapping):
+            continue
+        if _norm_status(order.get("status")) != WorkOrderStatus.QUEUED:
+            continue
+        order_host = str(order.get("host_id") or "").strip()
+        if not order_host or order_host != target_host:
+            continue
+        order_workspace = str(order.get("workspace_id") or "").strip()
+        if not order_workspace:
+            order_workspace = str(order.get("workspace") or "").strip()
+        if order_workspace not in workspaces:
+            continue
+        payload = order.get("payload")
+        opted_in = order.get("auto_dispatch_on_reconnect") is True or (
+            isinstance(payload, Mapping) and payload.get("auto_dispatch_on_reconnect") is True
+        )
+        if not opted_in:
+            continue
+        created_at = _parse_iso8601_utc(order.get("created_at"))
+        if created_at is None:
+            continue
+        if ttl > 0.0:
+            age_hours = (now_utc - created_at).total_seconds() / 3600.0
+            if age_hours > ttl:
+                continue
+        order_id = str(order.get("order_id") or "").strip()
+        stored = order if isinstance(order, dict) else dict(order)
+        eligible.append((created_at, order_id, stored))
+
+    eligible.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in eligible[:cap]]
 
 
 _VERIFY_KINDS: Dict[str, str] = {
