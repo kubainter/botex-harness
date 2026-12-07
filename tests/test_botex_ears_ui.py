@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
 import time
 
 from botex.voice.osd_tk import (
     GWL_EXSTYLE,
     OSD_EXSTYLE_FLAGS,
+    OSD_STATE_ACCENTS,
     OSD_SWP_FLAGS,
     OSDStateMachine,
     TransientOSD,
@@ -16,6 +18,7 @@ from botex.voice.osd_tk import (
     WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST,
     apply_noactivate_exstyle,
+    resolve_toplevel_hwnd,
 )
 from botex.voice.tray_win32 import (
     MENU_ID_DAEMON_STATUS,
@@ -226,3 +229,147 @@ def test_tray_controller_menu_toggles_and_tooltips() -> None:
 
     assert backend.added is True
     assert backend.removed is True
+
+
+def test_resolve_toplevel_hwnd_prefers_wm_frame_then_get_parent() -> None:
+    class _RootFrame:
+        def wm_frame(self) -> str:
+            return "0x2000"
+
+        def winfo_id(self) -> int:
+            return 1000
+
+    assert resolve_toplevel_hwnd(_RootFrame()) == 0x2000
+
+    class _RootChildOnly:
+        def wm_frame(self) -> str:
+            return "0x0"
+
+        def winfo_id(self) -> int:
+            return 1000
+
+    class _User32Parent:
+        def GetParent(self, hwnd: int) -> int:
+            return 9000 if hwnd == 1000 else 0
+
+    assert resolve_toplevel_hwnd(_RootChildOnly(), user32=_User32Parent()) == 9000
+
+    class _User32NoParent:
+        def GetParent(self, hwnd: int) -> int:
+            del hwnd
+            return 0
+
+    assert resolve_toplevel_hwnd(_RootChildOnly(), user32=_User32NoParent()) == 1000
+
+
+def test_osd_drain_once_logs_rejected_transition(caplog) -> None:
+    osd = TransientOSD()
+    with caplog.at_level(logging.WARNING, logger="botex.voice.osd_tk"):
+        osd.post_card(OSDContractCard(state=VoiceEventName.DISPATCHED, title="premature"))
+        osd.drain_once(renderer=lambda _c: None)
+    assert any("Rejected invalid OSD transition" in r.message for r in caplog.records)
+    assert osd.machine.state == VoiceEventName.HIDDEN
+
+
+def test_osd_render_auto_hide_show_actions_accent_and_badge() -> None:
+    class _FakeVar:
+        def __init__(self) -> None:
+            self.value = ""
+
+        def set(self, v: str) -> None:
+            self.value = v
+
+    class _FakeCanvas:
+        def __init__(self) -> None:
+            self.configs: list[tuple] = []
+
+        def itemconfig(self, item, **kwargs) -> None:
+            self.configs.append((item, kwargs))
+
+    class _FakeBtnRow:
+        def __init__(self) -> None:
+            self.packed = False
+            self.pack_calls = 0
+            self.forget_calls = 0
+
+        def pack(self, **_kwargs) -> None:
+            self.packed = True
+            self.pack_calls += 1
+
+        def pack_forget(self) -> None:
+            self.packed = False
+            self.forget_calls += 1
+
+    class _FakeRoot:
+        def __init__(self) -> None:
+            self.visible = False
+            self.after_calls: list[tuple[int, object]] = []
+            self.cancelled: list[str] = []
+            self._seq = 0
+
+        def withdraw(self) -> None:
+            self.visible = False
+
+        def deiconify(self) -> None:
+            self.visible = True
+
+        def after(self, ms: int, fn):
+            self._seq += 1
+            token = f"after-{self._seq}"
+            self.after_calls.append((ms, fn))
+            return token
+
+        def after_cancel(self, token: str) -> None:
+            self.cancelled.append(token)
+
+    osd = TransientOSD(auto_hide_ms=3200, backend_label="piper")
+    root = _FakeRoot()
+    canvas = _FakeCanvas()
+    btn_row = _FakeBtnRow()
+    osd._root = root
+    osd._title_var = _FakeVar()
+    osd._body_var = _FakeVar()
+    osd._meta_var = _FakeVar()
+    osd._badge_var = _FakeVar()
+    osd._accent_canvas = canvas
+    osd._accent_dot = "dot-1"
+    osd._btn_row = btn_row
+    osd._btn_row_visible = False
+
+    osd.post_card(OSDContractCard(state=VoiceEventName.LISTENING, title="Listening"))
+    osd.post_card(OSDContractCard(state=VoiceEventName.PROCESSING, title="Processing"))
+    osd.post_card(
+        OSDContractCard(
+            state=VoiceEventName.CONTRACT,
+            title="Confirm order",
+            body="Run tests",
+            show_actions=True,
+        )
+    )
+    osd.drain_once()
+    assert root.visible is True
+    assert btn_row.packed is True
+    assert osd._badge_var.value == "PIPER"
+    assert canvas.configs[-1][1]["fill"] == OSD_STATE_ACCENTS[VoiceEventName.CONTRACT]
+    assert root.after_calls == []
+
+    osd.set_backend_label("sapi5")
+    osd.post_card(
+        OSDContractCard(
+            state=VoiceEventName.DISPATCHED,
+            title="Sent",
+            body="Order queued",
+            show_actions=False,
+        )
+    )
+    osd.drain_once()
+    assert btn_row.packed is False
+    assert osd._badge_var.value == "SAPI5"
+    assert len(root.after_calls) == 1
+    assert root.after_calls[0][0] == 3200
+
+    # Firing auto-hide callback hides window cleanly
+    root.after_calls[0][1]()
+    osd.drain_once()
+    assert root.visible is False
+    assert osd.machine.state == VoiceEventName.HIDDEN

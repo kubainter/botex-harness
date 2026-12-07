@@ -130,11 +130,13 @@ class HotkeyTrigger:
         min_hold_s: float = MIN_PTT_HOLD_S,
         release_poll_interval_s: float = 0.02,
         max_hold_s: float = 30.0,
+        register_confirm: bool = False,
         win32_api: Optional[Win32HotkeyAPI] = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._ptt = ptt_binding
         self._confirm = confirm_binding
+        self._register_confirm = bool(register_confirm)
         self._cancel = cancel_binding
         self._min_hold_s = max(0.0, float(min_hold_s))
         self._poll_interval_s = max(0.005, float(release_poll_interval_s))
@@ -206,7 +208,12 @@ class HotkeyTrigger:
         try:
             api = self._get_api()
             self._loop_tid = api.get_current_thread_id()
-            for binding in (self._ptt, self._confirm, self._cancel):
+            bindings = (
+                (self._ptt, self._confirm, self._cancel)
+                if self._register_confirm
+                else (self._ptt, self._cancel)
+            )
+            for binding in bindings:
                 ok, err = api.register_hotkey(binding.hotkey_id, binding.modifiers, binding.vk_code)
                 if not ok:
                     if err == ERROR_HOTKEY_ALREADY_REGISTERED:
