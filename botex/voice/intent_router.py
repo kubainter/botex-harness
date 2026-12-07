@@ -61,6 +61,9 @@ LEGACY_DAEMON_HINT = (
     "enroll a workspace / run `botex edge --edge-daemon`"
 )
 LOOPBACK_TIMEOUT_S = 3.0
+ASSISTANT_CHAT_TIMEOUT_S = 30.0
+CONVERSATION_SESSION_TTL_S = 600.0
+OFFLINE_CONVERSATION_REPLY_PL = "Jestem offline, tryb rozmowy niedostępny."
 
 _GOAL_MAX_CHARS = 400
 _REPO_HINT_MAX_CHARS = 64
@@ -442,15 +445,28 @@ def parse_voice_intent(
         return _rejected(masked, "antigravity_not_supported")
 
     harness = "botex"
+    explicit_external_harness = False
     for word, name in _HARNESS_WORDS.items():
         if f" {word} " in lowered:
             harness = name
+            if name != "botex":
+                explicit_external_harness = True
             break
 
     candidates = {mapped for phrase, mapped in _MODE_WORDS.items() if f" {phrase} " in lowered}
     invalid = candidates - set(ALLOWED_VOICE_MODE_MAP)
     if invalid:
         return _rejected(masked, f"mode_not_allowed:{sorted(invalid)[0]}")
+
+    # Free-form utterances without work-order control keywords route to the
+    # read-only Voice Conversation Lane (Plan 070) instead of spawning an order.
+    if not backlog and not candidates and not explicit_external_harness:
+        return Intent(
+            kind=IntentKind.CONVERSATION,
+            raw_transcript_masked=masked,
+            language=language,
+        )
+
     if not candidates:
         mode = "readonly"
     elif "edit" in candidates:
@@ -519,11 +535,19 @@ class VoiceIntentRouter:
         deferred_queue: Optional[LocalDeferredQueue] = None,
         max_concurrent_voice_spawns: int = MAX_CONCURRENT_VOICE_SPAWNS,
         loopback_timeout_s: float = LOOPBACK_TIMEOUT_S,
+        assistant_timeout_s: float = ASSISTANT_CHAT_TIMEOUT_S,
+        conversation_session_ttl_s: float = CONVERSATION_SESSION_TTL_S,
     ) -> None:
         self._swarm_home = Path(swarm_home) if swarm_home is not None else default_swarm_home()
         self._injected_transport = transport
         self._resource_probe = resource_probe
+        self._now = now
         self._loopback_timeout_s = float(loopback_timeout_s)
+        self._assistant_timeout_s = float(assistant_timeout_s)
+        self._conversation_session_ttl_s = max(1.0, float(conversation_session_ttl_s))
+        self._conversation_lock = threading.Lock()
+        self._conversation_session_id = ""
+        self._conversation_last_ts = 0.0
         self._max_concurrent_voice_spawns = max(1, int(max_concurrent_voice_spawns))
         self._spawn_lock = threading.Lock()
         self._in_flight_spawns: set[str] = set()
@@ -535,6 +559,11 @@ class VoiceIntentRouter:
         if self._injected_transport is not None:
             return self._injected_transport
         return _urllib_transport(info.port, info.token, self._loopback_timeout_s)
+
+    def _assistant_transport(self, info: LoopbackDaemonInfo) -> LoopbackTransport:
+        if self._injected_transport is not None:
+            return self._injected_transport
+        return _urllib_transport(info.port, info.token, self._assistant_timeout_s)
 
     def probe_daemon(self) -> DaemonProbe:
         info = discover_edge_daemon(self._swarm_home)
@@ -797,6 +826,97 @@ class VoiceIntentRouter:
         parts.append(self._local_status_bits())
         return mask_secrets(" ".join(parts))
 
+    def send_assistant_chat(
+        self,
+        text: str,
+        *,
+        workspace_id: str = "",
+        locale: str = "pl-PL",
+    ) -> Tuple[str, DispatchOutcome]:
+        """Forward a conversational utterance to local Edge Daemon POST /assistant/chat.
+
+        Never holds cloud credentials and never spools offline turns to
+        LocalDeferredQueue — offline returns immediately with Polish feedback.
+        """
+        masked_text = mask_secrets((text or "").strip())
+        if not masked_text:
+            return "", DispatchOutcome("rejected", detail="empty_transcript")
+
+        info = discover_edge_daemon(self._swarm_home)
+        if info is None:
+            return (
+                OFFLINE_CONVERSATION_REPLY_PL,
+                DispatchOutcome("offline", detail="edge_daemon_offline", http_status=503),
+            )
+
+        now_ts = self._now()
+        with self._conversation_lock:
+            if (
+                self._conversation_session_id
+                and (now_ts - self._conversation_last_ts) > self._conversation_session_ttl_s
+            ):
+                self._conversation_session_id = ""
+            active_session_id = self._conversation_session_id
+
+        ws_id = str(workspace_id or "").strip() or (
+            info.workspace_ids[0] if info.workspace_ids else ""
+        )
+        payload: Dict[str, Any] = {
+            "text": masked_text,
+            "locale": str(locale or "pl-PL"),
+        }
+        if active_session_id:
+            payload["session_id"] = active_session_id
+        if ws_id:
+            payload["workspace_id"] = ws_id
+
+        try:
+            status, body = self._assistant_transport(info)("POST", "/assistant/chat", payload, {})
+        except Exception:
+            return (
+                OFFLINE_CONVERSATION_REPLY_PL,
+                DispatchOutcome("offline", detail="loopback_unreachable", http_status=503),
+            )
+
+        if status == 503 or bool(body.get("offline")) or body.get("error") == "offline":
+            return (
+                OFFLINE_CONVERSATION_REPLY_PL,
+                DispatchOutcome("offline", detail="offline", http_status=status or 503),
+            )
+        if status == 404:
+            return (
+                "Lokalny demon Edge nie obsługuje jeszcze trybu rozmowy.",
+                DispatchOutcome("legacy_daemon", detail=LEGACY_DAEMON_HINT, http_status=404),
+            )
+        if status == 504:
+            return (
+                "Chmura nie odpowiedziała na czas. Spróbuj ponownie.",
+                DispatchOutcome("error", detail="assistant_timeout", http_status=504),
+            )
+        if status == 200 and bool(body.get("ok")):
+            reply = mask_secrets(str(body.get("reply") or "").strip())
+            returned_sid = str(body.get("session_id") or "").strip()
+            with self._conversation_lock:
+                if returned_sid:
+                    self._conversation_session_id = returned_sid
+                self._conversation_last_ts = self._now()
+            model_name = mask_secrets(str(body.get("model") or ""))
+            return (
+                reply or "Gotowe.",
+                DispatchOutcome("answered", detail=model_name, http_status=200),
+            )
+
+        err = mask_secrets(str(body.get("error") or body.get("detail") or f"http_{status}"))
+        return (
+            f"Nie udało się uzyskać odpowiedzi: {err}",
+            DispatchOutcome("error", detail=err, http_status=status),
+        )
+
+    def reset_conversation_session(self) -> None:
+        with self._conversation_lock:
+            self._conversation_session_id = ""
+            self._conversation_last_ts = 0.0
+
     def process(
         self,
         stt: STTResult | str,
@@ -817,6 +937,18 @@ class VoiceIntentRouter:
         if intent.kind == IntentKind.STATUS_QUERY:
             answer = self.answer_status_query()
             return replace(intent, status_answer=answer), DispatchOutcome("answered")
+        if intent.kind == IntentKind.CONVERSATION:
+            locale = (
+                "pl-PL"
+                if str(intent.language or "pl").lower().startswith("pl")
+                else intent.language
+            )
+            reply, outcome = self.send_assistant_chat(
+                intent.raw_transcript_masked,
+                workspace_id=ws_id,
+                locale=locale,
+            )
+            return replace(intent, reply_text=reply), outcome
         draft = intent.draft
         if draft is None:  # defensive: WORK_ORDER/BACKLOG always carry a draft
             return intent, DispatchOutcome("error", detail="missing_draft")
@@ -826,7 +958,29 @@ class VoiceIntentRouter:
         return intent, outcome
 
 
+def localize_status_pl(status_text: str) -> str:
+    """Convert English status readout into natural Polish for local Piper TTS."""
+    out = str(status_text or "")
+    replacements = (
+        ("Daemon offline (edge_daemon.json missing).", "Demon Edge jest offline."),
+        ("Daemon offline (loopback unreachable).", "Demon Edge jest nieosiągalny."),
+        ("Daemon reachable but not healthy.", "Demon Edge odpowiada, ale zgłasza problem."),
+        ("Daemon is draining.", "Demon jest w trakcie zamykania."),
+        ("No local bot briefs.", "Brak lokalnych briefów botów."),
+        ("Daemon running,", "Demon Edge działa,"),
+        ("Workspaces:", "Przestrzenie robocze:"),
+        ("Harnesses:", "Agenty:"),
+        ("Bots briefed:", "Liczba botów z briefem:"),
+        ("Active local orders:", "Aktywne lokalne zlecenia:"),
+    )
+    for src, dst in replacements:
+        out = out.replace(src, dst)
+    return out
+
+
 __all__ = [
+    "ASSISTANT_CHAT_TIMEOUT_S",
+    "CONVERSATION_SESSION_TTL_S",
     "DEFERRED_QUEUE_FILENAME",
     "DEFERRED_QUEUE_MAX_ENTRIES",
     "DEFERRED_QUEUE_TTL_S",
@@ -837,6 +991,7 @@ __all__ = [
     "LoopbackDaemonInfo",
     "LoopbackTransport",
     "MAX_CONCURRENT_VOICE_SPAWNS",
+    "OFFLINE_CONVERSATION_REPLY_PL",
     "ResourceCheck",
     "ResourceProbe",
     "VOICE_ORDER_ID_PREFIX",
@@ -844,6 +999,7 @@ __all__ = [
     "VoiceIntentRouter",
     "check_host_resources",
     "discover_edge_daemon",
+    "localize_status_pl",
     "parse_voice_intent",
     "_win32_resource_probe",
 ]

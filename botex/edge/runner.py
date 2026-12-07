@@ -27,6 +27,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -41,6 +42,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -193,6 +195,23 @@ _ORDERS_ALLOWED_MODES = frozenset({"readonly", "plan"})
 _ORDERS_PAID_KEYS = frozenset({"allow_expensive", "paid", "provider"})
 # Bound on per-key asyncio.Lock entries for concurrent /orders idempotency.
 _ORDERS_IDEM_LOCK_MAX = 256
+
+# Voice Conversation Lane (Plan 070): chat turns ride the Control Lane of the
+# live WSS session and are never spooled — a down tunnel fails the turn now.
+_ASSISTANT_CHAT_REQ_TYPE = "assistant_chat_req"
+_ASSISTANT_CHAT_FRAME_TYPES = frozenset(
+    {"assistant_chat_delta", "assistant_chat_done", "assistant_chat_error"}
+)
+_ASSISTANT_PROFILE = "voice_readonly"
+_ASSISTANT_DEFAULT_LOCALE = "pl-PL"
+_ASSISTANT_LOCALE_RE = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
+_ASSISTANT_CHAT_TIMEOUT_S = 25.0
+_ASSISTANT_OFFLINE_REPLY: Dict[str, Any] = {
+    "ok": False,
+    "error": "offline",
+    "offline": True,
+    "detail": "Edge WSS tunnel is disconnected; voice conversation turns are not queued offline.",
+}
 
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
@@ -1056,6 +1075,9 @@ async def _write_loopback_http_response(
         403: "Forbidden",
         404: "Not Found",
         413: "Payload Too Large",
+        502: "Bad Gateway",
+        503: "Service Unavailable",
+        504: "Gateway Timeout",
     }
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     reason = reasons.get(status_code, "OK")
@@ -1299,6 +1321,9 @@ class EdgeRunner:
         self._order_seqs: Dict[str, int] = {}
         self._order_procs: Dict[str, Any] = {}
         self._pending_cloud_acks: Dict[str, asyncio.Future[Dict[str, Any]]] = {}
+        # Daemon-owned sink for Voice Conversation Lane frames (Plan 070);
+        # ``None`` keeps the single-workspace runner inert.
+        self._assistant_frame_sink: Optional[Callable[[Any, Optional[Dict[str, Any]]], None]] = None
         self._last_argv_error: str = ""
         self._draining = False
 
@@ -2550,7 +2575,12 @@ class EdgeRunner:
                                     nack_seq,
                                     dropped,
                                 )
+                elif ftype in _ASSISTANT_CHAT_FRAME_TYPES:
+                    if self._assistant_frame_sink is not None:
+                        self._assistant_frame_sink(self, frame)
         finally:
+            if self._assistant_frame_sink is not None:
+                self._assistant_frame_sink(self, None)
             for req_id, fut in list(self._pending_cloud_acks.items()):
                 self._pending_cloud_acks.pop(req_id, None)
                 if not fut.done():
@@ -3213,6 +3243,8 @@ class EdgeHostDaemon:
         self._loopback_server: Optional[asyncio.AbstractServer] = None
         self._loopback_port_bound: Optional[int] = None
         self._orders_idem_locks: Dict[str, asyncio.Lock] = {}
+        self._pending_assistant_chats: Dict[str, Dict[str, Any]] = {}
+        self._assistant_chat_timeout_s = _ASSISTANT_CHAT_TIMEOUT_S
 
     # -- registry ------------------------------------------------------------
 
@@ -3327,7 +3359,7 @@ class EdgeHostDaemon:
 
         factory = self._agent_factory or EdgeWorkspaceAgent
         try:
-            return factory(
+            agent = factory(
                 self.server_url,
                 token=token,
                 device_id=self.device_id,
@@ -3350,6 +3382,8 @@ class EdgeHostDaemon:
                 logger=self._log,
                 **self._agent_kwargs,
             )
+            agent._assistant_frame_sink = self._on_assistant_frame
+            return agent
         except Exception as exc:
             self._log.warning("workspace %s agent init failed (%s)", ws_id, type(exc).__name__)
             return None
@@ -3425,6 +3459,7 @@ class EdgeHostDaemon:
     async def stop(self, drain_timeout_s: float = 10.0) -> None:
         """Graceful drain: refuse new dispatches, close orders, stop services."""
         self._draining = True
+        self._fail_pending_assistant_chats()
         for agent in self.agents:
             agent._draining = True
             agent.stop()
@@ -3807,6 +3842,158 @@ class EdgeHostDaemon:
             orders_store.set_idempotency(effective_idem, order_id, reply)
         await _write_loopback_http_response(writer, status, reply)
 
+    # -- Voice Conversation Lane (Plan 070) -----------------------------------
+
+    def _settle_assistant_chat(self, request_id: str, payload: Dict[str, Any]) -> None:
+        fut = (self._pending_assistant_chats.get(request_id) or {}).get("future")
+        if fut is not None and not fut.done():
+            fut.set_result(payload)
+
+    def _fail_pending_assistant_chats(self, agent: Any = None) -> None:
+        """Fail every pending voice turn (optionally one agent's) as offline."""
+        for request_id, entry in list(self._pending_assistant_chats.items()):
+            if agent is None or entry.get("agent") is agent:
+                self._settle_assistant_chat(request_id, dict(_ASSISTANT_OFFLINE_REPLY))
+
+    def _on_assistant_frame(self, agent: Any, frame: Optional[Dict[str, Any]]) -> None:
+        """Sink for Cloud ``assistant_chat_*`` frames; ``frame is None`` = WSS closed."""
+        if frame is None:
+            self._fail_pending_assistant_chats(agent)
+            return
+        request_id = str(frame.get("request_id") or "")
+        entry = self._pending_assistant_chats.get(request_id)
+        if entry is None:
+            return
+        ftype = frame.get("type")
+        if ftype == "assistant_chat_delta":
+            delta = frame.get("delta")
+            if isinstance(delta, str) and delta:
+                entry["deltas"].append(delta)
+        elif ftype == "assistant_chat_error":
+            self._settle_assistant_chat(
+                request_id,
+                {
+                    "ok": False,
+                    "error": sanitize_identifier(str(frame.get("error") or ""))
+                    or "assistant_error",
+                    "detail": mask_secrets(str(frame.get("detail") or ""))[:256],
+                },
+            )
+        else:
+            self._settle_assistant_chat(request_id, frame)
+
+    @staticmethod
+    async def _assistant_chat_roundtrip(
+        agent: Any,
+        ws: Any,
+        frame: Dict[str, Any],
+        fut: asyncio.Future[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        try:
+            await agent._send_json(ws, frame, priority=QOS_PRIORITY_CONTROL)
+        except Exception:
+            return dict(_ASSISTANT_OFFLINE_REPLY)
+        return await fut
+
+    async def _handle_loopback_assistant_chat(
+        self,
+        writer: asyncio.StreamWriter,
+        body_obj: Dict[str, Any],
+    ) -> None:
+        raw_text = body_obj.get("text")
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            await _write_loopback_http_response(writer, 400, {"ok": False, "error": "empty_text"})
+            return
+        ws_id = str(body_obj.get("workspace_id") or "").strip() or (
+            self.agents[0].workspace_id if self.agents else ""
+        )
+        agent = self._ws_agent_index.get(ws_id)
+        # Voice turns are never spooled: without a hand-shaked live session the
+        # caller gets an immediate offline answer instead of a queued replay.
+        if self._draining or agent is None or agent._ws is None or not agent._session_established:
+            await _write_loopback_http_response(writer, 503, dict(_ASSISTANT_OFFLINE_REPLY))
+            return
+        ws = agent._ws
+        raw_sid = body_obj.get("session_id")
+        session_id = sanitize_identifier(raw_sid) if isinstance(raw_sid, str) else ""
+        raw_locale = body_obj.get("locale")
+        locale = (
+            raw_locale.strip()
+            if isinstance(raw_locale, str) and _ASSISTANT_LOCALE_RE.fullmatch(raw_locale.strip())
+            else _ASSISTANT_DEFAULT_LOCALE
+        )
+        request_id = str(uuid.uuid4())
+        fut: asyncio.Future[Dict[str, Any]] = asyncio.get_running_loop().create_future()
+        entry: Dict[str, Any] = {"future": fut, "deltas": [], "agent": agent}
+        self._pending_assistant_chats[request_id] = entry
+        frame = {
+            "type": _ASSISTANT_CHAT_REQ_TYPE,
+            "request_id": request_id,
+            "workspace_id": ws_id,
+            "scope": f"assistant:{ws_id}",
+            "text": mask_secrets(raw_text.strip()),
+            "session_id": session_id,
+            "locale": locale,
+            "profile": _ASSISTANT_PROFILE,
+        }
+        t0 = time.monotonic()
+        try:
+            payload = await asyncio.wait_for(
+                self._assistant_chat_roundtrip(agent, ws, frame, fut),
+                timeout=self._assistant_chat_timeout_s,
+            )
+        except asyncio.TimeoutError:
+            await _write_loopback_http_response(
+                writer, 504, {"ok": False, "error": "assistant_timeout"}
+            )
+            return
+        finally:
+            self._pending_assistant_chats.pop(request_id, None)
+        await self._write_assistant_chat_result(writer, payload, entry, session_id, t0)
+
+    @staticmethod
+    async def _write_assistant_chat_result(
+        writer: asyncio.StreamWriter,
+        payload: Dict[str, Any],
+        entry: Dict[str, Any],
+        session_id: str,
+        t0: float,
+    ) -> None:
+        if payload.get("offline") is True:
+            await _write_loopback_http_response(writer, 503, dict(_ASSISTANT_OFFLINE_REPLY))
+            return
+        if payload.get("ok") is False:
+            await _write_loopback_http_response(
+                writer,
+                502,
+                {
+                    "ok": False,
+                    "error": payload.get("error") or "assistant_error",
+                    "detail": payload.get("detail") or "",
+                },
+            )
+            return
+        reply = payload.get("reply")
+        if not isinstance(reply, str) or not reply.strip():
+            reply = "".join(entry.get("deltas") or [])
+        cost = payload.get("cost_usd")
+        if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost):
+            cost = 0.0
+        await _write_loopback_http_response(
+            writer,
+            200,
+            {
+                "ok": True,
+                "reply": mask_secrets(reply),
+                "session_id": sanitize_identifier(payload.get("session_id")) or session_id,
+                "degraded": payload.get("degraded") is True,
+                "cost_usd": max(0.0, float(cost)),
+                "latency_ms": int((time.monotonic() - t0) * 1000),
+                "model": mask_secrets(str(payload.get("model") or ""))[:128],
+                "ephemeral": payload.get("ephemeral") is not False,
+            },
+        )
+
     async def _handle_loopback_client(
         self,
         reader: asyncio.StreamReader,
@@ -4009,6 +4196,10 @@ class EdgeHostDaemon:
                     200,
                     {"ok": True, "dispatched": False, "reason": "no_active_ws"},
                 )
+                return
+
+            if method == "POST" and path_only.startswith("/assistant/chat"):
+                await self._handle_loopback_assistant_chat(writer, body_obj)
                 return
 
             await _write_loopback_http_response(writer, 404, {"ok": False, "error": "not_found"})

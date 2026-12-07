@@ -21,6 +21,7 @@ from botex.voice.intent_router import (
     VoiceIntentRouter,
     check_host_resources,
     discover_edge_daemon,
+    localize_status_pl,
 )
 from botex.voice.osd_tk import TransientOSD
 from botex.voice.stt import STTConfig, WhisperSTT
@@ -252,11 +253,13 @@ class BotexEarsApp:
                 )
             )
             stt_res = self.stt.transcribe(samples)
-            return self.process_stt_result(stt_res)
+            return self.process_stt_result(stt_res, _already_processing=True)
 
         return None
 
-    def process_stt_result(self, stt_res: STTResult) -> DispatchOutcome:
+    def process_stt_result(
+        self, stt_res: STTResult, *, _already_processing: bool = False
+    ) -> DispatchOutcome:
         if not stt_res.accepted:
             reason = stt_res.rejected_reason or "empty_transcript"
             self.osd.post_card(
@@ -271,6 +274,15 @@ class BotexEarsApp:
             return outcome
 
         fg_title = self._foreground_title_fn()
+        if not _already_processing:
+            preview = (stt_res.text or "").strip()[:140]
+            self.osd.post_card(
+                OSDContractCard(
+                    state=VoiceEventName.PROCESSING,
+                    title="BoteX — Myślę…",
+                    body=preview,
+                )
+            )
         intent, outcome = self.router.process(
             stt_res,
             foreground_window_title=fg_title,
@@ -282,18 +294,64 @@ class BotexEarsApp:
         self._present_outcome(intent, outcome)
         return outcome
 
+    def _speak_reply(self, text: str) -> None:
+        if self.tts is None:
+            return
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return
+        self.tts.speak(cleaned)
+
     def _present_outcome(self, intent: Intent, outcome: DispatchOutcome) -> None:
         if intent.kind == IntentKind.STATUS_QUERY:
             answer = intent.status_answer or outcome.detail or "Status ready"
+            spoken = (
+                localize_status_pl(answer)
+                if str(intent.language or "pl").lower().startswith("pl")
+                else answer
+            )
             self.osd.post_card(
                 OSDContractCard(
                     state=VoiceEventName.DISPATCHED,
                     title="BoteX Swarm Status",
-                    body=answer,
+                    body=spoken,
                 )
             )
-            if self.tts is not None:
-                self.tts.speak(answer)
+            self._speak_reply(spoken)
+            return
+
+        if intent.kind == IntentKind.CONVERSATION:
+            reply = intent.reply_text or outcome.detail or ""
+            if outcome.status == "answered":
+                self.osd.post_card(
+                    OSDContractCard(
+                        state=VoiceEventName.DISPATCHED,
+                        title="BoteX Assistant",
+                        body=reply,
+                        target_label=outcome.detail or "cloud",
+                        mode_label="voice",
+                    )
+                )
+                self._speak_reply(reply)
+            elif outcome.status == "offline":
+                self.osd.post_card(
+                    OSDContractCard(
+                        state=VoiceEventName.BUFFERED_OFFLINE,
+                        title="BoteX — Offline",
+                        body=reply or "Jestem offline, tryb rozmowy niedostępny.",
+                    )
+                )
+                self._speak_reply(reply or "Jestem offline, tryb rozmowy niedostępny.")
+            else:
+                msg = reply or outcome.detail or outcome.status
+                self.osd.post_card(
+                    OSDContractCard(
+                        state=VoiceEventName.ERROR,
+                        title="BoteX Assistant — Błąd",
+                        body=msg,
+                    )
+                )
+                self._speak_reply(msg)
             return
 
         draft = intent.draft
