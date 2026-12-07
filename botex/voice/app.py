@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import shutil
 import sys
 import threading
@@ -10,10 +11,13 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from botex.edge.runner import default_swarm_home
+from botex.server.config import load_config
 from botex.voice import check_voice_environment, require_voice_environment
 from botex.voice.capture import MicrophoneRecorder
 from botex.voice.intent_router import (
+    DEFERRED_QUEUE_FILENAME,
     DispatchOutcome,
+    LocalDeferredQueue,
     VoiceIntentRouter,
     check_host_resources,
     discover_edge_daemon,
@@ -21,7 +25,7 @@ from botex.voice.intent_router import (
 from botex.voice.osd_tk import TransientOSD
 from botex.voice.stt import STTConfig, WhisperSTT
 from botex.voice.tray_win32 import Win32TrayController
-from botex.voice.triggers import HotkeyTrigger
+from botex.voice.triggers import HotkeyRegistrationError, HotkeyTrigger
 from botex.voice.tts_win32 import Win32SapiTTS
 from botex.voice.types import (
     ActivationMode,
@@ -35,6 +39,19 @@ from botex.voice.types import (
     TTSProtocol,
     VoiceEventName,
 )
+
+try:
+    from botex.voice.tts_piper import (
+        DEFAULT_PIPER_VOICE,
+        HybridVoiceTTS,
+        probe_piper_environment,
+    )
+except ImportError:
+    DEFAULT_PIPER_VOICE = "pl_PL-gosia-medium"
+    HybridVoiceTTS = None
+    probe_piper_environment = None
+
+log = logging.getLogger(__name__)
 
 
 def get_foreground_window_title() -> str:
@@ -54,6 +71,18 @@ def get_foreground_window_title() -> str:
         return str(buf.value or "").strip()
     except Exception:
         return ""
+
+
+def _build_default_tts(
+    *, backend: str, voice: str, model_path: Optional[str]
+) -> Optional[TTSProtocol]:
+    """Prefer local-only piper when importable; SAPI5 remains the offline fallback."""
+    if HybridVoiceTTS is not None:
+        try:
+            return HybridVoiceTTS(backend=backend, voice=voice, model_path=model_path)
+        except Exception:
+            pass
+    return Win32SapiTTS()
 
 
 def _read_local_bot_slugs(swarm_home: Optional[Path] = None) -> list[str]:
@@ -81,14 +110,26 @@ class BotexEarsApp:
         workspace_id: str = "",
         workspace_is_git: Optional[bool] = None,
         swarm_home: Optional[Path] = None,
+        tts_backend: str = "auto",
+        tts_voice: str = DEFAULT_PIPER_VOICE,
+        piper_model_path: Optional[str] = None,
     ) -> None:
         self.swarm_home = Path(swarm_home) if swarm_home is not None else default_swarm_home()
         self.trigger: TriggerSource = trigger or HotkeyTrigger()
         self.recorder = recorder or MicrophoneRecorder()
         self.stt = stt or WhisperSTT(bot_slugs=_read_local_bot_slugs(self.swarm_home))
         self.router = router or VoiceIntentRouter(swarm_home=self.swarm_home)
-        self.osd = osd or TransientOSD(on_cancel=self.cancel_active)
-        self.tts: Optional[TTSProtocol] = tts
+        self.osd = osd or TransientOSD(
+            on_confirm=self.confirm_active,
+            on_cancel=self.cancel_active,
+            on_backlog=self.backlog_active,
+        )
+        self.tts: Optional[TTSProtocol] = tts or _build_default_tts(
+            backend=tts_backend, voice=tts_voice, model_path=piper_model_path
+        )
+        if self.osd is not None and hasattr(self.osd, "set_backend_label"):
+            if self.tts is not None and hasattr(self.tts, "active_backend"):
+                self.osd.set_backend_label(str(self.tts.active_backend))
         self.tray = tray or Win32TrayController(
             on_mode_change=self.set_mode,
             on_daemon_status=self.refresh_daemon_status,
@@ -100,6 +141,7 @@ class BotexEarsApp:
         self._mode = ActivationMode.PTT
         self._lock = threading.Lock()
         self._stopped = threading.Event()
+        self._pending_draft: Optional[Dict[str, str]] = None
         self.last_intent: Optional[Intent] = None
         self.last_outcome: Optional[DispatchOutcome] = None
 
@@ -125,7 +167,58 @@ class BotexEarsApp:
             self.recorder.stop()
         if self.tts is not None:
             self.tts.cancel()
+        self._pending_draft = None
         self.osd.post_hide()
+
+    def confirm_active(self) -> None:
+        """OSD Confirm callback: dispatch the pending draft (Fix E5)."""
+        draft = self._pending_draft
+        self._pending_draft = None
+        if draft is None:
+            return
+        body = f"{draft['mode']} -> {draft['target']}" + (
+            f" ({draft['repo']})" if draft["repo"] else ""
+        )
+        self.osd.post_card(
+            OSDContractCard(
+                state=VoiceEventName.DISPATCHED,
+                title="Confirmed — Dispatched",
+                body=body,
+                repo_hint=draft["repo"],
+                target_label=draft["target"],
+                mode_label=draft["mode"],
+            )
+        )
+        if self.tts is not None:
+            self.tts.speak(f"Zlecenie potwierdzone i wysłane do {draft['target']}.")
+
+    def backlog_active(self) -> None:
+        """OSD Backlog callback: defer the pending draft to the local spool (Fix E5)."""
+        draft = self._pending_draft
+        self._pending_draft = None
+        if draft is None:
+            return
+        LocalDeferredQueue(self.swarm_home / DEFERRED_QUEUE_FILENAME).append(
+            {
+                "kind": "voice_deferred",
+                "goal": draft["goal"],
+                "repo_hint": draft["repo"],
+                "target_harness": draft["target"],
+                "mode_request": draft["mode"],
+            }
+        )
+        self.osd.post_card(
+            OSDContractCard(
+                state=VoiceEventName.QUEUED,
+                title="Saved to Backlog",
+                body="Draft deferred locally; dispatch it later from the queue",
+                repo_hint=draft["repo"],
+                target_label=draft["target"],
+                mode_label=draft["mode"],
+            )
+        )
+        if self.tts is not None:
+            self.tts.speak("Zapisano zlecenie w lokalnym backlogu.")
 
     def handle_trigger_event(self, event: TriggerEvent) -> Optional[DispatchOutcome]:
         """Handle a trigger event synchronously (usable directly in headless E2E tests)."""
@@ -136,6 +229,7 @@ class BotexEarsApp:
             return None
 
         if event.kind == TriggerKind.PTT_PRESS:
+            self._pending_draft = None
             if self.tts is not None:
                 self.tts.cancel()
             self.osd.post_card(
@@ -207,6 +301,14 @@ class BotexEarsApp:
         target = draft.target_harness if draft else "botex"
         mode = draft.mode_request if draft else ""
 
+        if draft is not None:
+            self._pending_draft = {
+                "goal": draft.goal,
+                "repo": repo,
+                "target": target,
+                "mode": mode,
+            }
+
         if outcome.status == "dispatched":
             self.osd.post_card(
                 OSDContractCard(
@@ -270,7 +372,17 @@ class BotexEarsApp:
         self.refresh_daemon_status()
         self.trigger.register_handlers(on_trigger=self.handle_trigger_event)
         self.tray.start()
-        self.trigger.start()
+        try:
+            self.trigger.start()
+        except HotkeyRegistrationError as exc:
+            log.warning("hotkey registration failed: %s", exc)
+            self.osd.post_card(
+                OSDContractCard(
+                    state=VoiceEventName.ERROR,
+                    title="BoteX Ears — Hotkey Conflict",
+                    body=str(exc),
+                )
+            )
         try:
             self.osd.run_mainloop()
         finally:
@@ -294,6 +406,49 @@ class BotexEarsApp:
             except Exception:
                 pass
         self.osd.post_shutdown()
+
+
+def _voice_tts_settings() -> Dict[str, Any]:
+    try:
+        voice_cfg = load_config().get("voice", {}) or {}
+    except Exception:
+        voice_cfg = {}
+    return {
+        "configured_backend": str(voice_cfg.get("tts_backend") or "auto"),
+        "tts_voice": str(voice_cfg.get("tts_voice") or DEFAULT_PIPER_VOICE),
+        "piper_model_path": voice_cfg.get("piper_model_path") or None,
+    }
+
+
+def _tts_doctor_report() -> Dict[str, Any]:
+    settings = _voice_tts_settings()
+    configured_backend = settings["configured_backend"]
+    if probe_piper_environment is not None:
+        probe = probe_piper_environment(
+            model_path=settings["piper_model_path"],
+            voice=settings["tts_voice"],
+        )
+    else:
+        probe = {
+            "piper_installed": False,
+            "model_path": "",
+            "model_exists": False,
+            "voice": settings["tts_voice"],
+            "available": False,
+            "reason": "tts_piper module unavailable",
+            "privacy": "local_only",
+        }
+    active_backend = (
+        "piper" if configured_backend != "sapi5" and probe.get("available") else "sapi5"
+    )
+    report = {
+        "configured_backend": configured_backend,
+        "active_backend": active_backend,
+        "voice": settings["tts_voice"],
+        "privacy": "local_only",
+    }
+    report.update(probe)
+    return report
 
 
 def run_doctor(
@@ -335,6 +490,7 @@ def run_doctor(
             "detail": resources.detail,
         },
         "bot_briefs_cached": {"ok": True, "count": len(bot_slugs)},
+        "tts": {"ok": True, **_tts_doctor_report()},
     }
     all_ok = (
         probes["platform"]["ok"]
@@ -362,9 +518,24 @@ def cli_ears(argv: list[str]) -> int:
     use_tts = "--no-tts" not in argv
 
     require_voice_environment(require_win32=True)
-    tts = Win32SapiTTS(enabled=use_tts) if use_tts else None
+    tts_settings = _voice_tts_settings()
+    tts = (
+        _build_default_tts(
+            backend=tts_settings["configured_backend"],
+            voice=tts_settings["tts_voice"],
+            model_path=tts_settings["piper_model_path"],
+        )
+        if use_tts
+        else None
+    )
     stt = WhisperSTT(config=STTConfig(model_size=model_size))
-    app = BotexEarsApp(stt=stt, tts=tts)
+    app = BotexEarsApp(
+        stt=stt,
+        tts=tts,
+        tts_backend=tts_settings["configured_backend"],
+        tts_voice=tts_settings["tts_voice"],
+        piper_model_path=tts_settings["piper_model_path"],
+    )
     app.run()
     return 0
 

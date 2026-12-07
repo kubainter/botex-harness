@@ -7,11 +7,24 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from botex.voice.app import BotexEarsApp, cli_ears, run_doctor
-from botex.voice.intent_router import LocalDeferredQueue, ResourceCheck, VoiceIntentRouter
+from botex.voice.intent_router import (
+    DEFERRED_QUEUE_FILENAME,
+    LocalDeferredQueue,
+    ResourceCheck,
+    VoiceIntentRouter,
+)
 from botex.voice.osd_tk import TransientOSD
 from botex.voice.tray_win32 import Win32TrayController
+from botex.voice.triggers import (
+    HOTKEY_ID_CANCEL,
+    HOTKEY_ID_CONFIRM,
+    HOTKEY_ID_PTT,
+    HotkeyRegistrationError,
+    HotkeyTrigger,
+)
 from botex.voice.types import (
     ActivationMode,
+    OSDContractCard,
     STTResult,
     TriggerEvent,
     TriggerKind,
@@ -197,3 +210,220 @@ def test_run_doctor_never_leaks_loopback_token(tmp_path: Path, capsys) -> None:
     out = capsys.readouterr().out
     assert secret_tok not in out
     assert "platform" in out
+
+
+class _RecordingHotkeyAPI:
+    def __init__(self) -> None:
+        self.registered: list[int] = []
+        self.unregistered: list[int] = []
+
+    def register_hotkey(self, hotkey_id: int, modifiers: int, vk_code: int) -> Tuple[bool, int]:
+        del modifiers, vk_code
+        self.registered.append(hotkey_id)
+        return True, 0
+
+    def unregister_hotkey(self, hotkey_id: int) -> bool:
+        self.unregistered.append(hotkey_id)
+        return True
+
+    def get_async_key_state(self, vk_code: int) -> int:
+        del vk_code
+        return 0
+
+    def get_current_thread_id(self) -> int:
+        return 42
+
+    def post_quit(self, thread_id: int) -> bool:
+        del thread_id
+        return True
+
+    def poll_hotkey_id(self) -> Optional[int]:
+        return None
+
+
+def test_hotkey_trigger_register_confirm_flag() -> None:
+    api_off = _RecordingHotkeyAPI()
+    trigger_off = HotkeyTrigger(win32_api=api_off, register_confirm=False)
+    trigger_off.start()
+    trigger_off.stop()
+    assert api_off.registered == [HOTKEY_ID_PTT, HOTKEY_ID_CANCEL]
+    assert sorted(api_off.unregistered) == [HOTKEY_ID_PTT, HOTKEY_ID_CANCEL]
+    assert api_off.unregistered == [HOTKEY_ID_PTT, HOTKEY_ID_CANCEL]
+
+    api_on = _RecordingHotkeyAPI()
+    trigger_on = HotkeyTrigger(win32_api=api_on, register_confirm=True)
+    trigger_on.start()
+    trigger_on.stop()
+    assert api_on.registered == [HOTKEY_ID_PTT, HOTKEY_ID_CONFIRM, HOTKEY_ID_CANCEL]
+
+
+class _FakeOSD:
+    def __init__(self) -> None:
+        self.cards: List[OSDContractCard] = []
+        self.mainloop_called = False
+        self.hidden = 0
+        self.shutdown_posted = False
+
+    def post_card(self, card: OSDContractCard) -> None:
+        self.cards.append(card)
+
+    def post_hide(self) -> None:
+        self.hidden += 1
+
+    def post_shutdown(self) -> None:
+        self.shutdown_posted = True
+
+    def run_mainloop(self) -> None:
+        self.mainloop_called = True
+
+
+class _FailingHotkeyTrigger:
+    def register_handlers(self, *, on_trigger: Any) -> None:
+        del on_trigger
+
+    def start(self) -> None:
+        raise HotkeyRegistrationError(
+            "Hotkey Ctrl+Alt+Space is already registered (Win32 error 1409).",
+            error_code=1409,
+        )
+
+    def stop(self) -> None:
+        return None
+
+
+class _FakeTray:
+    def __init__(self) -> None:
+        self.started = False
+        self.stopped = False
+
+    def start(self) -> None:
+        self.started = True
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def set_daemon_connected(self, connected: bool) -> None:
+        del connected
+
+
+def _build_app(tmp_path: Path, osd: Any, tts: _FakeTTS) -> BotexEarsApp:
+    swarm_home = _seed_daemon(tmp_path)
+    return BotexEarsApp(
+        recorder=_FakeRecorder([0.1]),
+        stt=_FakeSTT(STTResult(text="status swarm", language="pl", duration_s=0.5, confidence=0.9)),
+        router=VoiceIntentRouter(swarm_home=swarm_home, transport=_FakeTransport()),
+        osd=osd,
+        tts=tts,
+        tray=_FakeTray(),
+        swarm_home=swarm_home,
+    )
+
+
+def test_run_catches_hotkey_conflict_and_posts_osd_error(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr(
+        "botex.voice.app.require_voice_environment", lambda *, require_win32=True: None
+    )
+    osd = _FakeOSD()
+    app = _build_app(tmp_path, osd, _FakeTTS())
+    app.trigger = _FailingHotkeyTrigger()
+    app.run()
+    assert app.tray.started is True
+    assert osd.mainloop_called is True
+    error_cards = [c for c in osd.cards if c.state == VoiceEventName.ERROR]
+    assert len(error_cards) == 1
+    assert error_cards[0].title == "BoteX Ears — Hotkey Conflict"
+    assert "Ctrl+Alt+Space" in error_cards[0].body
+    assert osd.shutdown_posted is True
+
+
+def test_run_doctor_includes_tts_report(tmp_path: Path) -> None:
+    swarm_home = _seed_daemon(tmp_path)
+    report = run_doctor(swarm_home=swarm_home, require_win32=False, router=_RouterStub())
+    tts_report = report["probes"]["tts"]
+    assert tts_report["privacy"] == "local_only"
+    assert tts_report["configured_backend"] == "auto"
+    assert tts_report["active_backend"] in ("piper", "sapi5")
+    assert "piper_installed" in tts_report
+    assert "reason" in tts_report
+
+
+class _RouterStub:
+    def probe_daemon(self) -> Any:
+        class _P:
+            status = "ok"
+            detail = "stub"
+
+        return _P()
+
+
+def test_confirm_and_backlog_active(tmp_path: Path) -> None:
+    swarm_home = _seed_daemon(tmp_path)
+    tts = _FakeTTS()
+    osd = _FakeOSD()
+    app = BotexEarsApp(
+        recorder=_FakeRecorder([0.1]),
+        stt=_FakeSTT(
+            STTResult(text="edytuj plik readme", language="pl", duration_s=1.0, confidence=0.9)
+        ),
+        router=VoiceIntentRouter(
+            swarm_home=swarm_home,
+            transport=_FakeTransport(),
+            resource_probe=lambda: ResourceCheck(saturated=False, detail="ok"),
+        ),
+        osd=osd,
+        tts=tts,
+        tray=_FakeTray(),
+        swarm_home=swarm_home,
+    )
+    app.handle_trigger_event(TriggerEvent(kind=TriggerKind.PTT_PRESS, timestamp_s=1.0))
+    app.handle_trigger_event(TriggerEvent(kind=TriggerKind.PTT_RELEASE, timestamp_s=1.5))
+    assert app._pending_draft is not None
+
+    app.confirm_active()
+    assert app._pending_draft is None
+    assert osd.cards[-1].state == VoiceEventName.DISPATCHED
+    assert osd.cards[-1].title == "Confirmed — Dispatched"
+    assert tts.spoken and "potwierdzone" in tts.spoken[-1]
+
+    app.handle_trigger_event(TriggerEvent(kind=TriggerKind.PTT_PRESS, timestamp_s=2.0))
+    app.handle_trigger_event(TriggerEvent(kind=TriggerKind.PTT_RELEASE, timestamp_s=2.5))
+    assert app._pending_draft is not None
+    app.backlog_active()
+    assert app._pending_draft is None
+    assert osd.cards[-1].state == VoiceEventName.QUEUED
+    assert osd.cards[-1].title == "Saved to Backlog"
+    queue = LocalDeferredQueue(swarm_home / DEFERRED_QUEUE_FILENAME).entries()
+    backlog_entries = [e for e in queue if e.get("kind") == "voice_deferred"]
+    assert len(backlog_entries) == 1
+    assert backlog_entries[0]["target_harness"] == "botex"
+    assert backlog_entries[0]["goal"]
+
+
+def test_e2e_ptt_with_osd_callbacks_wired(tmp_path: Path) -> None:
+    swarm_home = _seed_daemon(tmp_path)
+    tts = _FakeTTS()
+    app = BotexEarsApp(
+        recorder=_FakeRecorder([0.1, 0.2]),
+        stt=_FakeSTT(STTResult(text="status", language="pl", duration_s=0.5, confidence=0.9)),
+        router=VoiceIntentRouter(
+            swarm_home=swarm_home,
+            transport=_FakeTransport(),
+            resource_probe=lambda: ResourceCheck(saturated=False, detail="ok"),
+        ),
+        tts=tts,
+        tray=_FakeTray(),
+        swarm_home=swarm_home,
+    )
+    app.handle_trigger_event(TriggerEvent(kind=TriggerKind.PTT_PRESS, timestamp_s=1.0))
+    outcome = app.handle_trigger_event(
+        TriggerEvent(kind=TriggerKind.PTT_RELEASE, timestamp_s=1.6, hold_duration_s=0.6)
+    )
+    assert outcome is not None
+    states: list[VoiceEventName] = []
+    app.osd.drain_once(renderer=lambda c: states.append(c.state))
+    assert states == [
+        VoiceEventName.LISTENING,
+        VoiceEventName.PROCESSING,
+        VoiceEventName.DISPATCHED,
+    ]
+    assert len(tts.spoken) == 1

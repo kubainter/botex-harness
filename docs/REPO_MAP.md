@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 94 Python modules (`server.py` + `botex/`), 131 test files (`tests/`).
+- **Codebase footprint:** 95 Python modules (`server.py` + `botex/`), 132 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -25,8 +25,8 @@ targeted + integration tests.
 
 | Module | File | Imported By (modules) | Direct Tests |
 |---|---|---:|---:|
-| `botex.tools.security` | `botex/tools/security.py` | 44 | 10 |
-| `botex.server.config` | `botex/server/config.py` | 28 | 30 |
+| `botex.tools.security` | `botex/tools/security.py` | 45 | 10 |
+| `botex.server.config` | `botex/server/config.py` | 29 | 30 |
 | `botex.memory.memory` | `botex/memory/memory.py` | 11 | 7 |
 | `botex.memory` | `botex/memory/__init__.py` | 10 | 27 |
 | `botex.skills.skills` | `botex/skills/skills.py` | 10 | 2 |
@@ -51,7 +51,7 @@ targeted + integration tests.
 | `botex.server` | `botex.core`, `botex.memory`, `botex.ops`, `botex.providers`, `botex.skills`, `botex.tools`, `root` |
 | `botex.skills` | `botex.memory`, `botex.server`, `botex.tools` |
 | `botex.tools` | `botex.core`, `botex.server` |
-| `botex.voice` | `botex.edge`, `botex.skills`, `botex.tools` |
+| `botex.voice` | `botex.edge`, `botex.server`, `botex.skills`, `botex.tools` |
 | `root` | `botex.core`, `botex.edge`, `botex.mcp_bridge`, `botex.memory`, `botex.ops`, `botex.providers`, `botex.server`, `botex.skills`, `botex.tools`, `botex.voice` |
 
 ## Modules & Test Mapping
@@ -191,10 +191,11 @@ targeted + integration tests.
 | `botex/voice/app.py` | `BotexEarsApp`, `get_foreground_window_title`, `run_doctor`, `cli_ears` | `test_botex_ears.py` |
 | `botex/voice/capture.py` | `AudioCaptureRing`, `MicrophoneRecorder` | `test_botex_ears_stt.py` |
 | `botex/voice/intent_router.py` | `LoopbackDaemonInfo`, `DaemonProbe`, `DispatchOutcome`, `ResourceCheck`, `LocalDeferredQueue`, `VoiceIntentRouter`, `+3 more` | `test_botex_ears.py`, `test_botex_ears_router.py` |
-| `botex/voice/osd_tk.py` | `OSDStateMachine`, `TransientOSD`, `apply_noactivate_exstyle` | `test_botex_ears.py`, `test_botex_ears_ui.py` |
+| `botex/voice/osd_tk.py` | `OSDStateMachine`, `TransientOSD`, `hex_to_colorref`, `resolve_toplevel_hwnd`, `apply_noactivate_exstyle`, `apply_win11_rounded_corners` | `test_botex_ears.py`, `test_botex_ears_ui.py` |
 | `botex/voice/stt.py` | `STTModelUnavailableError`, `STTConfig`, `WhisperSTT`, `build_initial_prompt`, `evaluate_hallucination_gates` | `test_botex_ears_stt.py` |
 | `botex/voice/tray_win32.py` | `TrayMenuItem`, `TrayBackend`, `Win32TrayController` | `test_botex_ears.py`, `test_botex_ears_ui.py` |
-| `botex/voice/triggers.py` | `HotkeyRegistrationError`, `HotkeyBinding`, `Win32HotkeyAPI`, `HotkeyTrigger`, `WakeWordTrigger` | `test_botex_ears_stt.py` |
+| `botex/voice/triggers.py` | `HotkeyRegistrationError`, `HotkeyBinding`, `Win32HotkeyAPI`, `HotkeyTrigger`, `WakeWordTrigger` | `test_botex_ears.py`, `test_botex_ears_stt.py` |
+| `botex/voice/tts_piper.py` | `PiperVoiceTTS`, `HybridVoiceTTS`, `normalize_tts_backend`, `default_piper_model_path`, `probe_piper_environment` | `test_voice_tts_hybrid.py` |
 | `botex/voice/tts_win32.py` | `Win32SapiTTS` | `test_botex_ears_ui.py` |
 | `botex/voice/types.py` | `ActivationMode`, `TriggerKind`, `VoiceEventName`, `IntentKind`, `TriggerEvent`, `STTResult`, `+5 more` | `test_botex_ears.py`, `test_botex_ears_router.py`, `test_botex_ears_stt.py`, `test_botex_ears_ui.py` |
 

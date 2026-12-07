@@ -162,6 +162,7 @@ def test_hotkey_trigger_ptt_hold_gate_and_confirm_cancel() -> None:
         win32_api=api,
         min_hold_s=0.05,
         release_poll_interval_s=0.005,
+        register_confirm=True,
     )
     trigger.register_handlers(on_trigger=events.append)
     trigger.start()
