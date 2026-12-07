@@ -191,7 +191,7 @@ targeted + integration tests.
 | `botex/voice/app.py` | `BotexEarsApp`, `get_foreground_window_title`, `run_doctor`, `cli_ears` | `test_botex_ears.py` |
 | `botex/voice/capture.py` | `AudioCaptureRing`, `MicrophoneRecorder` | `test_botex_ears_stt.py` |
 | `botex/voice/intent_router.py` | `LoopbackDaemonInfo`, `DaemonProbe`, `DispatchOutcome`, `ResourceCheck`, `LocalDeferredQueue`, `VoiceIntentRouter`, `+3 more` | `test_botex_ears.py`, `test_botex_ears_router.py` |
-| `botex/voice/osd_tk.py` | `OSDStateMachine`, `TransientOSD`, `resolve_toplevel_hwnd`, `apply_noactivate_exstyle` | `test_botex_ears.py`, `test_botex_ears_ui.py` |
+| `botex/voice/osd_tk.py` | `OSDStateMachine`, `TransientOSD`, `hex_to_colorref`, `resolve_toplevel_hwnd`, `apply_noactivate_exstyle`, `apply_win11_rounded_corners` | `test_botex_ears.py`, `test_botex_ears_ui.py` |
 | `botex/voice/stt.py` | `STTModelUnavailableError`, `STTConfig`, `WhisperSTT`, `build_initial_prompt`, `evaluate_hallucination_gates` | `test_botex_ears_stt.py` |
 | `botex/voice/tray_win32.py` | `TrayMenuItem`, `TrayBackend`, `Win32TrayController` | `test_botex_ears.py`, `test_botex_ears_ui.py` |
 | `botex/voice/triggers.py` | `HotkeyRegistrationError`, `HotkeyBinding`, `Win32HotkeyAPI`, `HotkeyTrigger`, `WakeWordTrigger` | `test_botex_ears.py`, `test_botex_ears_stt.py` |

@@ -1,17 +1,21 @@
-"""Non-focus-stealing Windows 11 transient OSD capsule (`botex-ears`).
+"""Non-focus-stealing Windows 11 transient OSD HUD (`botex-ears`).
 
 Safety & threading invariants:
 - Applies `WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` to the top-level
   Tk window handle (`resolve_toplevel_hwnd`) via `SetWindowLongPtrW` (64-bit) or
   `SetWindowLongW` (32-bit fallback) followed by `SetWindowPos(SWP_FRAMECHANGED)`.
-- `tkinter` widgets run strictly on the main UI thread; background threads push updates
-  onto `self._ui_queue` and the main loop drains via `root.after()`.
+- Applies native Windows 11 rounded corners (`DWMWA_WINDOW_CORNER_PREFERENCE`)
+  and dynamic accent border (`DWMWA_BORDER_COLOR`) via `dwmapi.dll` when available.
+- `tkinter` widgets and lightweight orb/wave animation run strictly on the main
+  UI thread; background threads push updates onto `self._ui_queue` and the main
+  loop drains via `root.after()`.
 """
 
 from __future__ import annotations
 
 import ctypes
 import logging
+import math
 import queue
 import sys
 from typing import Any, Callable, Optional
@@ -33,6 +37,10 @@ SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
 OSD_SWP_FLAGS = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED
 
+DWMWA_WINDOW_CORNER_PREFERENCE = 33
+DWMWA_BORDER_COLOR = 34
+DWMWCP_ROUND = 2
+
 DEFAULT_AUTO_HIDE_MS = 4500
 
 AUTO_HIDE_STATES: frozenset[VoiceEventName] = frozenset(
@@ -41,6 +49,13 @@ AUTO_HIDE_STATES: frozenset[VoiceEventName] = frozenset(
         VoiceEventName.QUEUED,
         VoiceEventName.BUFFERED_OFFLINE,
         VoiceEventName.ERROR,
+    }
+)
+
+ANIMATED_STATES: frozenset[VoiceEventName] = frozenset(
+    {
+        VoiceEventName.LISTENING,
+        VoiceEventName.PROCESSING,
     }
 )
 
@@ -53,6 +68,28 @@ OSD_STATE_ACCENTS: dict[VoiceEventName, str] = {
     VoiceEventName.BUFFERED_OFFLINE: "#A78BFA",
     VoiceEventName.ERROR: "#EF4444",
     VoiceEventName.HIDDEN: "#64748B",
+}
+
+OSD_STATE_HALOS: dict[VoiceEventName, str] = {
+    VoiceEventName.LISTENING: "#14532D",
+    VoiceEventName.PROCESSING: "#0C4A6E",
+    VoiceEventName.CONTRACT: "#78350F",
+    VoiceEventName.DISPATCHED: "#064E3B",
+    VoiceEventName.QUEUED: "#1E3A8A",
+    VoiceEventName.BUFFERED_OFFLINE: "#4C1D95",
+    VoiceEventName.ERROR: "#7F1D1D",
+    VoiceEventName.HIDDEN: "#1E293B",
+}
+
+OSD_STATE_LABELS: dict[VoiceEventName, str] = {
+    VoiceEventName.LISTENING: "NASŁUCH",
+    VoiceEventName.PROCESSING: "MYŚLĘ",
+    VoiceEventName.CONTRACT: "ZLECENIE",
+    VoiceEventName.DISPATCHED: "WYSŁANO",
+    VoiceEventName.QUEUED: "KOLEJKA",
+    VoiceEventName.BUFFERED_OFFLINE: "OFFLINE",
+    VoiceEventName.ERROR: "UWAGA",
+    VoiceEventName.HIDDEN: "",
 }
 
 VALID_OSD_TRANSITIONS: dict[VoiceEventName, frozenset[VoiceEventName]] = {
@@ -87,13 +124,19 @@ VALID_OSD_TRANSITIONS: dict[VoiceEventName, frozenset[VoiceEventName]] = {
 }
 
 
-def resolve_toplevel_hwnd(root: Any, *, user32: Any = None) -> int:
-    """Resolve the Win32 top-level wrapper HWND for a Tk root window.
+def hex_to_colorref(hex_color: str) -> int:
+    """Convert `#RRGGBB` into a Win32 `0x00BBGGRR` COLORREF integer."""
+    cleaned = str(hex_color or "").strip().lstrip("#")
+    if len(cleaned) != 6:
+        raise ValueError(f"Expected 6-digit hex color, got {hex_color!r}")
+    r = int(cleaned[0:2], 16)
+    g = int(cleaned[2:4], 16)
+    b = int(cleaned[4:6], 16)
+    return (b << 16) | (g << 8) | r
 
-    Tk's `winfo_id()` returns the inner child widget HWND; applying Win32
-    extended styles there leaves the top-level frame unmodified. Prefer
-    `wm_frame()` or `GetParent(winfo_id())` when available.
-    """
+
+def resolve_toplevel_hwnd(root: Any, *, user32: Any = None) -> int:
+    """Resolve the Win32 top-level wrapper HWND for a Tk root window."""
     wm_frame = getattr(root, "wm_frame", None)
     if callable(wm_frame):
         try:
@@ -162,6 +205,44 @@ def apply_noactivate_exstyle(
     return updated
 
 
+def apply_win11_rounded_corners(
+    hwnd: int,
+    *,
+    border_hex: Optional[str] = None,
+    dwmapi: Any = None,
+) -> bool:
+    """Apply Windows 11 DWM rounded corners and optional accent border color."""
+    if hwnd <= 0:
+        return False
+    if dwmapi is None:
+        if sys.platform != "win32":
+            return False
+        try:
+            dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+        except Exception:
+            return False
+    set_attr = getattr(dwmapi, "DwmSetWindowAttribute", None)
+    if set_attr is None:
+        return False
+
+    pref = ctypes.c_int(DWMWCP_ROUND)
+    hr = int(
+        set_attr(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            ctypes.byref(pref),
+            ctypes.sizeof(pref),
+        )
+    )
+    if border_hex:
+        try:
+            color = ctypes.c_uint32(hex_to_colorref(border_hex))
+            set_attr(hwnd, DWMWA_BORDER_COLOR, ctypes.byref(color), ctypes.sizeof(color))
+        except Exception:
+            pass
+    return hr == 0
+
+
 class OSDStateMachine:
     """Pure state machine for the transient OSD capsule (headless-testable)."""
 
@@ -185,7 +266,7 @@ class OSDStateMachine:
 
 
 class TransientOSD:
-    """Thread-safe tkinter OSD capsule. Background threads only call `post_card()`."""
+    """Thread-safe tkinter OSD HUD. Background threads only call `post_card()`."""
 
     def __init__(
         self,
@@ -206,15 +287,24 @@ class TransientOSD:
         self._auto_hide_ms = max(0, int(auto_hide_ms))
         self._backend_label = str(backend_label or "").strip()
         self._root: Any = None
+        self._hwnd: int = 0
         self._title_var: Any = None
         self._body_var: Any = None
         self._meta_var: Any = None
         self._badge_var: Any = None
+        self._state_pill_var: Any = None
+        self._state_pill_label: Any = None
         self._accent_canvas: Any = None
         self._accent_dot: Any = None
+        self._orb_halo: Any = None
+        self._orb_ring: Any = None
+        self._wave_canvas: Any = None
+        self._wave_bars: list[Any] = []
+        self._accent_strip: Any = None
         self._btn_row: Any = None
         self._btn_row_visible: bool = False
         self._auto_hide_after_id: Any = None
+        self._anim_phase: float = 0.0
         self._running = False
 
     @property
@@ -254,6 +344,32 @@ class TransientOSD:
         )
         self._auto_hide_after_id = self._root.after(delay_ms, self.post_hide)
 
+    def _animate_step(self) -> None:
+        """Advance BoteX orb pulse and equalizer bars on the UI thread."""
+        state = self.machine.state
+        if state not in ANIMATED_STATES:
+            return
+        self._anim_phase += 0.35 if state == VoiceEventName.LISTENING else 0.55
+        if self._accent_canvas is not None and self._orb_halo is not None:
+            pulse = 3.0 * (0.5 + 0.5 * math.sin(self._anim_phase))
+            self._accent_canvas.coords(
+                self._orb_halo,
+                4.0 - pulse * 0.5,
+                4.0 - pulse * 0.5,
+                44.0 + pulse * 0.5,
+                44.0 + pulse * 0.5,
+            )
+        if self._wave_canvas is not None and self._wave_bars:
+            accent = OSD_STATE_ACCENTS.get(state, "#38BDF8")
+            for idx, bar_id in enumerate(self._wave_bars):
+                wave = 0.5 + 0.5 * math.sin(self._anim_phase + idx * 0.85)
+                bar_h = 4.0 + wave * 12.0
+                y0 = 10.0 - bar_h * 0.5
+                y1 = 10.0 + bar_h * 0.5
+                x0 = idx * 6 + 1
+                self._wave_canvas.coords(bar_id, x0, y0, x0 + 3, y1)
+                self._wave_canvas.itemconfig(bar_id, fill=accent)
+
     def drain_once(self, *, renderer: Optional[Callable[[OSDContractCard], None]] = None) -> int:
         """Drain queued cards on the UI thread (callable directly in headless tests)."""
         processed = 0
@@ -292,8 +408,25 @@ class TransientOSD:
             self._root.withdraw()
             return
         accent = OSD_STATE_ACCENTS.get(card.state, "#38BDF8")
-        if self._accent_canvas is not None and self._accent_dot is not None:
-            self._accent_canvas.itemconfig(self._accent_dot, fill=accent, outline=accent)
+        halo = OSD_STATE_HALOS.get(card.state, "#0C4A6E")
+        if self._accent_canvas is not None:
+            if self._orb_halo is not None:
+                self._accent_canvas.itemconfig(self._orb_halo, fill=halo, outline=halo)
+            if self._orb_ring is not None:
+                self._accent_canvas.itemconfig(self._orb_ring, outline=accent)
+            if self._accent_dot is not None:
+                self._accent_canvas.itemconfig(self._accent_dot, fill=accent, outline=accent)
+        if self._accent_strip is not None:
+            self._accent_strip.configure(bg=accent)
+        if self._state_pill_var is not None:
+            self._state_pill_var.set(OSD_STATE_LABELS.get(card.state, ""))
+        if self._state_pill_label is not None:
+            self._state_pill_label.configure(fg=accent, bg=halo)
+        if self._wave_canvas is not None and self._wave_bars and card.state not in ANIMATED_STATES:
+            for idx, bar_id in enumerate(self._wave_bars):
+                x0 = idx * 6 + 1
+                self._wave_canvas.coords(bar_id, x0, 8, x0 + 3, 12)
+                self._wave_canvas.itemconfig(bar_id, fill="#334155")
         if self._title_var is not None:
             self._title_var.set(card.title)
         if self._badge_var is not None:
@@ -304,14 +437,16 @@ class TransientOSD:
             parts = [p for p in (card.repo_hint, card.target_label, card.mode_label) if p]
             if card.countdown_s > 0:
                 parts.append(f"{card.countdown_s}s")
-            self._meta_var.set(" | ".join(parts))
+            self._meta_var.set("  ·  ".join(parts))
         if self._btn_row is not None:
             if card.show_actions and not self._btn_row_visible:
-                self._btn_row.pack(fill="x", padx=14, pady=(2, 10))
+                self._btn_row.pack(fill="x", padx=16, pady=(4, 12))
                 self._btn_row_visible = True
             elif not card.show_actions and self._btn_row_visible:
                 self._btn_row.pack_forget()
                 self._btn_row_visible = False
+        if self._hwnd > 0 and sys.platform == "win32":
+            apply_win11_rounded_corners(self._hwnd, border_hex=accent)
         self._schedule_auto_hide(card)
         self._root.deiconify()
 
@@ -319,23 +454,26 @@ class TransientOSD:
         """Start the tkinter mainloop on the main thread."""
         import tkinter as tk
 
-        bg = "#0F172A"
-        border = "#334155"
+        surface = "#0B1120"
+        border = "#1E293B"
+        badge_bg = "#162033"
+
         root = tk.Tk()
         root.overrideredirect(True)
         root.attributes("-topmost", True)
         try:
-            root.attributes("-alpha", 0.94)
+            root.attributes("-alpha", 0.95)
         except Exception:
             pass
         root.configure(bg=border)
-        width, height = 460, 148
+
+        width, height = 500, 152
         try:
             screen_w = int(root.winfo_screenwidth())
             x_pos = max(24, (screen_w - width) // 2)
         except Exception:
             x_pos = 40
-        root.geometry(f"{width}x{height}+{x_pos}+36")
+        root.geometry(f"{width}x{height}+{x_pos}+32")
         root.withdraw()
 
         self._root = root
@@ -343,97 +481,158 @@ class TransientOSD:
         self._body_var = tk.StringVar(value="")
         self._meta_var = tk.StringVar(value="")
         self._badge_var = tk.StringVar(value=self._backend_label.upper())
+        self._state_pill_var = tk.StringVar(value="")
 
-        card_frame = tk.Frame(root, bg=bg)
-        card_frame.pack(fill="both", expand=True, padx=1, pady=1)
+        shell = tk.Frame(root, bg=surface)
+        shell.pack(fill="both", expand=True, padx=1, pady=1)
 
-        header = tk.Frame(card_frame, bg=bg)
-        header.pack(fill="x", padx=14, pady=(10, 2))
+        accent_strip = tk.Frame(shell, bg="#38BDF8", height=3)
+        accent_strip.pack(fill="x", side="top")
+        self._accent_strip = accent_strip
 
-        accent_canvas = tk.Canvas(header, width=12, height=12, bg=bg, highlightthickness=0, bd=0)
-        accent_canvas.pack(side="left", padx=(0, 8), pady=3)
-        self._accent_canvas = accent_canvas
-        self._accent_dot = accent_canvas.create_oval(
-            1, 1, 11, 11, fill="#38BDF8", outline="#38BDF8"
+        main_row = tk.Frame(shell, bg=surface)
+        main_row.pack(fill="both", expand=True, padx=14, pady=(10, 6))
+
+        # Left column: glowing BoteX Assistant orb
+        orb_canvas = tk.Canvas(
+            main_row, width=48, height=48, bg=surface, highlightthickness=0, bd=0
         )
+        orb_canvas.pack(side="left", anchor="n", padx=(0, 14), pady=2)
+        self._accent_canvas = orb_canvas
+        self._orb_halo = orb_canvas.create_oval(4, 4, 44, 44, fill="#0C4A6E", outline="#0C4A6E")
+        self._orb_ring = orb_canvas.create_oval(
+            10, 10, 38, 38, fill=surface, outline="#38BDF8", width=2
+        )
+        self._accent_dot = orb_canvas.create_oval(18, 18, 30, 30, fill="#38BDF8", outline="#38BDF8")
+
+        # Right column: header chips + title + meta + 2-line body
+        content = tk.Frame(main_row, bg=surface)
+        content.pack(side="left", fill="both", expand=True)
+
+        eyebrow = tk.Frame(content, bg=surface)
+        eyebrow.pack(fill="x", pady=(0, 3))
 
         tk.Label(
-            header,
-            textvariable=self._title_var,
-            fg="#F8FAFC",
-            bg=bg,
-            font=("Segoe UI", 11, "bold"),
-            anchor="w",
-        ).pack(side="left", fill="x", expand=True)
+            eyebrow,
+            text="BOTEX",
+            fg="#64748B",
+            bg=surface,
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side="left", padx=(0, 8))
+
+        state_pill = tk.Label(
+            eyebrow,
+            textvariable=self._state_pill_var,
+            fg="#38BDF8",
+            bg="#0C4A6E",
+            font=("Segoe UI", 7, "bold"),
+            padx=7,
+            pady=1,
+        )
+        state_pill.pack(side="left", padx=(0, 8))
+        self._state_pill_label = state_pill
+
+        wave_canvas = tk.Canvas(
+            eyebrow, width=32, height=20, bg=surface, highlightthickness=0, bd=0
+        )
+        wave_canvas.pack(side="left", padx=(0, 6))
+        self._wave_canvas = wave_canvas
+        self._wave_bars = [
+            wave_canvas.create_rectangle(i * 6 + 1, 8, i * 6 + 4, 12, fill="#334155", outline="")
+            for i in range(5)
+        ]
 
         tk.Label(
-            header,
+            eyebrow,
             textvariable=self._badge_var,
             fg="#94A3B8",
-            bg="#1E293B",
-            font=("Segoe UI", 8, "bold"),
-            padx=6,
+            bg=badge_bg,
+            font=("Segoe UI", 7, "bold"),
+            padx=7,
             pady=1,
         ).pack(side="right")
 
         tk.Label(
-            card_frame,
-            textvariable=self._meta_var,
-            fg="#93C5FD",
-            bg=bg,
-            font=("Segoe UI", 9),
+            content,
+            textvariable=self._title_var,
+            fg="#F8FAFC",
+            bg=surface,
+            font=("Segoe UI", 11, "bold"),
             anchor="w",
-        ).pack(fill="x", padx=14)
-        tk.Label(
-            card_frame,
-            textvariable=self._body_var,
-            fg="#E2E8F0",
-            bg=bg,
-            font=("Segoe UI", 9),
-            anchor="w",
-            wraplength=428,
-            justify="left",
-        ).pack(fill="x", padx=14, pady=(4, 8))
+        ).pack(fill="x")
 
-        btn_row = tk.Frame(card_frame, bg=bg)
+        tk.Label(
+            content,
+            textvariable=self._meta_var,
+            fg="#7DD3FC",
+            bg=surface,
+            font=("Segoe UI", 8),
+            anchor="w",
+        ).pack(fill="x", pady=(1, 2))
+
+        tk.Label(
+            content,
+            textvariable=self._body_var,
+            fg="#CBD5E1",
+            bg=surface,
+            font=("Segoe UI", 9),
+            anchor="w",
+            wraplength=400,
+            justify="left",
+        ).pack(fill="x")
+
+        btn_row = tk.Frame(shell, bg=surface)
         self._btn_row = btn_row
         self._btn_row_visible = False
         tk.Button(
             btn_row,
-            text="Confirm",
+            text="✓  Confirm",
             bg="#10B981",
-            fg="#0F172A",
+            fg="#052E16",
+            activebackground="#34D399",
+            activeforeground="#052E16",
             relief="flat",
-            padx=10,
-            pady=2,
-            font=("Segoe UI", 9, "bold"),
+            bd=0,
+            padx=12,
+            pady=3,
+            font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
             command=lambda: self._on_confirm() if self._on_confirm else None,
-        ).pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 8))
         tk.Button(
             btn_row,
             text="Backlog",
-            bg="#334155",
-            fg="#F8FAFC",
+            bg="#1E293B",
+            fg="#E2E8F0",
+            activebackground="#334155",
+            activeforeground="#F8FAFC",
             relief="flat",
-            padx=10,
-            pady=2,
-            font=("Segoe UI", 9),
+            bd=0,
+            padx=12,
+            pady=3,
+            font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
             command=lambda: self._on_backlog() if self._on_backlog else None,
-        ).pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 8))
         tk.Button(
             btn_row,
-            text="Cancel",
-            bg="#475569",
-            fg="#F8FAFC",
+            text="✕  Cancel",
+            bg="#3F1D2B",
+            fg="#FCA5A5",
+            activebackground="#7F1D1D",
+            activeforeground="#FEE2E2",
             relief="flat",
-            padx=10,
-            pady=2,
-            font=("Segoe UI", 9),
+            bd=0,
+            padx=12,
+            pady=3,
+            font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
             command=lambda: self._on_cancel() if self._on_cancel else None,
         ).pack(side="left")
 
         root.update_idletasks()
         hwnd = resolve_toplevel_hwnd(root)
+        self._hwnd = hwnd
         if hwnd > 0 and sys.platform == "win32":
             try:
                 apply_noactivate_exstyle(hwnd)
@@ -441,11 +640,13 @@ class TransientOSD:
                 logger.warning(
                     "Failed to apply WS_EX_NOACTIVATE to OSD hwnd=%s", hwnd, exc_info=True
                 )
+            apply_win11_rounded_corners(hwnd, border_hex="#38BDF8")
 
         self._running = True
 
         def _tick() -> None:
             self.drain_once()
+            self._animate_step()
             if self._running:
                 root.after(self._poll_ms, _tick)
 
@@ -458,11 +659,17 @@ class TransientOSD:
 
 
 __all__ = [
+    "ANIMATED_STATES",
     "AUTO_HIDE_STATES",
     "DEFAULT_AUTO_HIDE_MS",
+    "DWMWA_BORDER_COLOR",
+    "DWMWA_WINDOW_CORNER_PREFERENCE",
+    "DWMWCP_ROUND",
     "GWL_EXSTYLE",
     "OSD_EXSTYLE_FLAGS",
     "OSD_STATE_ACCENTS",
+    "OSD_STATE_HALOS",
+    "OSD_STATE_LABELS",
     "OSD_SWP_FLAGS",
     "OSDStateMachine",
     "TransientOSD",
@@ -471,5 +678,7 @@ __all__ = [
     "WS_EX_TOOLWINDOW",
     "WS_EX_TOPMOST",
     "apply_noactivate_exstyle",
+    "apply_win11_rounded_corners",
+    "hex_to_colorref",
     "resolve_toplevel_hwnd",
 ]

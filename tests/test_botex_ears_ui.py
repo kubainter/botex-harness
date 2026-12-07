@@ -8,6 +8,8 @@ import logging
 import time
 
 from botex.voice.osd_tk import (
+    DWMWA_BORDER_COLOR,
+    DWMWA_WINDOW_CORNER_PREFERENCE,
     GWL_EXSTYLE,
     OSD_EXSTYLE_FLAGS,
     OSD_STATE_ACCENTS,
@@ -18,6 +20,8 @@ from botex.voice.osd_tk import (
     WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST,
     apply_noactivate_exstyle,
+    apply_win11_rounded_corners,
+    hex_to_colorref,
     resolve_toplevel_hwnd,
 )
 from botex.voice.tray_win32 import (
@@ -373,3 +377,54 @@ def test_osd_render_auto_hide_show_actions_accent_and_badge() -> None:
     osd.drain_once()
     assert root.visible is False
     assert osd.machine.state == VoiceEventName.HIDDEN
+
+
+def test_hex_to_colorref_and_win11_rounded_corners() -> None:
+    assert hex_to_colorref("#22C55E") == 0x005EC522
+    assert hex_to_colorref("#38BDF8") == 0x00F8BD38
+
+    calls: list[tuple[int, int]] = []
+
+    class _FakeDwm:
+        def DwmSetWindowAttribute(self, hwnd, attr, _ptr, _size) -> int:
+            calls.append((hwnd, attr))
+            return 0
+
+    assert apply_win11_rounded_corners(4321, border_hex="#22C55E", dwmapi=_FakeDwm()) is True
+    assert calls == [
+        (4321, DWMWA_WINDOW_CORNER_PREFERENCE),
+        (4321, DWMWA_BORDER_COLOR),
+    ]
+    assert apply_win11_rounded_corners(0, dwmapi=_FakeDwm()) is False
+
+
+def test_osd_animate_step_pulses_orb_and_wave_only_in_active_states() -> None:
+    class _FakeCanvas:
+        def __init__(self) -> None:
+            self.coords_calls: list[tuple] = []
+            self.config_calls: list[tuple] = []
+
+        def coords(self, *args) -> None:
+            self.coords_calls.append(args)
+
+        def itemconfig(self, *args, **kwargs) -> None:
+            self.config_calls.append((args, kwargs))
+
+    osd = TransientOSD()
+    orb = _FakeCanvas()
+    wave = _FakeCanvas()
+    osd._accent_canvas = orb
+    osd._orb_halo = "halo"
+    osd._wave_canvas = wave
+    osd._wave_bars = ["b0", "b1", "b2", "b3", "b4"]
+
+    # HIDDEN: animation is a no-op
+    osd._animate_step()
+    assert orb.coords_calls == []
+    assert wave.coords_calls == []
+
+    # LISTENING: orb halo + 5 wave bars animate
+    osd.machine.transition(OSDContractCard(state=VoiceEventName.LISTENING, title="Listening"))
+    osd._animate_step()
+    assert len(orb.coords_calls) == 1
+    assert len(wave.coords_calls) == 5
