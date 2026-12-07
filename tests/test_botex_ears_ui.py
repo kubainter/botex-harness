@@ -1,4 +1,4 @@
-"""Unit tests for Stage 2B of Plan 039 (`tts_win32`, `osd_tk`, `tray_win32`)."""
+"""Unit tests for Stage 2B of Plan 039 (`tts_win32`, `osd_tk`, `tray_win32`) and Plan 074 OSD app wiring."""
 
 from __future__ import annotations
 
@@ -6,7 +6,10 @@ import base64
 import io
 import logging
 import time
+from pathlib import Path
+from typing import Any, Optional
 
+from botex.voice.app import BotexEarsApp, _voice_osd_backend, cli_ears, run_doctor
 from botex.voice.osd_tk import (
     DWMWA_BORDER_COLOR,
     DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -24,6 +27,7 @@ from botex.voice.osd_tk import (
     hex_to_colorref,
     resolve_toplevel_hwnd,
 )
+from botex.voice.osd_webview import WebViewOSD
 from botex.voice.tray_win32 import (
     MENU_ID_DAEMON_STATUS,
     MENU_ID_MODE_MUTED,
@@ -428,3 +432,219 @@ def test_osd_animate_step_pulses_orb_and_wave_only_in_active_states() -> None:
     osd._animate_step()
     assert len(orb.coords_calls) == 1
     assert len(wave.coords_calls) == 5
+
+
+class _StubTrigger:
+    def register_handlers(self, *, on_trigger: Any) -> None:
+        del on_trigger
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+
+class _StubSTT:
+    def transcribe(self, samples: Any) -> None:
+        del samples
+
+
+class _StubRouter:
+    def probe_daemon(self) -> Any:
+        class _Probe:
+            status = "offline"
+            detail = "stub"
+
+        return _Probe()
+
+
+class _StubTray:
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def set_daemon_connected(self, connected: bool) -> None:
+        del connected
+
+
+class _StubTTS:
+    def __init__(self, active_backend: Optional[str] = None) -> None:
+        if active_backend is not None:
+            self.active_backend = active_backend
+
+    def speak(self, text: str) -> None:
+        del text
+
+    def cancel(self) -> None:
+        pass
+
+    def shutdown(self) -> None:
+        pass
+
+
+class _LevelRecorder:
+    def __init__(self) -> None:
+        self.level_cb: Optional[Any] = None
+
+    def set_on_level(self, callback: Optional[Any]) -> None:
+        self.level_cb = callback
+
+
+class _LegacyRecorder:
+    """Recorder predating `set_on_level` (no level support)."""
+
+
+_UNSET = object()
+
+
+def _build_app(
+    swarm_home: Path,
+    *,
+    recorder: Any = None,
+    osd: Any = None,
+    tts: Any = _UNSET,
+    osd_backend: Optional[str] = None,
+) -> BotexEarsApp:
+    return BotexEarsApp(
+        trigger=_StubTrigger(),
+        recorder=recorder or _LevelRecorder(),
+        stt=_StubSTT(),
+        router=_StubRouter(),
+        osd=osd,
+        tts=_StubTTS() if tts is _UNSET else tts,
+        tray=_StubTray(),
+        swarm_home=swarm_home,
+        osd_backend=osd_backend,
+    )
+
+
+def test_app_wires_recorder_level_to_webview_osd(tmp_path: Path) -> None:
+    recorder = _LevelRecorder()
+    app = _build_app(tmp_path, recorder=recorder, osd=WebViewOSD(auto_hide_ms=0))
+    assert recorder.level_cb == app.osd.post_level
+    recorder.level_cb(0.42)
+    assert app.osd.last_level == 0.42
+
+
+def test_app_skips_level_wiring_unless_both_sides_support_it(tmp_path: Path) -> None:
+    tk_recorder = _LevelRecorder()
+    tk_app = _build_app(tmp_path, recorder=tk_recorder, osd_backend="tk")
+    assert isinstance(tk_app.osd, TransientOSD)
+    assert tk_recorder.level_cb is None
+
+    legacy_app = _build_app(tmp_path, recorder=_LegacyRecorder(), osd=WebViewOSD(auto_hide_ms=0))
+    assert isinstance(legacy_app.osd, WebViewOSD)
+    assert legacy_app.osd.last_level == 0.0
+
+
+def test_app_builds_transient_osd_for_tk_backend_from_arg_or_env(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("BOTEX_EARS_OSD", "tk")
+    env_app = _build_app(tmp_path)
+    assert isinstance(env_app.osd, TransientOSD)
+
+    monkeypatch.setenv("BOTEX_EARS_OSD", "webview")
+    explicit_app = _build_app(tmp_path, tts=_StubTTS("sapi5"), osd_backend="tk")
+    assert isinstance(explicit_app.osd, TransientOSD)
+    assert explicit_app.osd.backend_label == "sapi5"
+
+
+def test_app_resolves_create_osd_backend_and_tts_badge(tmp_path: Path, monkeypatch: Any) -> None:
+    calls: list[dict] = []
+
+    def _capture(**kwargs: Any) -> object:
+        calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr("botex.voice.app.create_osd", _capture)
+
+    app = _build_app(tmp_path, tts=_StubTTS("piper"), osd_backend="webview")
+    assert calls[-1]["backend"] == "webview"
+    assert calls[-1]["tts_badge"] == "piper"
+    assert calls[-1]["on_confirm"] == app.confirm_active
+    assert calls[-1]["on_backlog"] == app.backlog_active
+    assert calls[-1]["on_cancel"] == app.cancel_active
+
+    monkeypatch.setenv("BOTEX_EARS_OSD", "tkinter")
+    _build_app(tmp_path)
+    assert calls[-1]["backend"] == "tk"
+    assert calls[-1]["tts_badge"] == ""
+
+    monkeypatch.setattr("botex.voice.app._build_default_tts", lambda **kwargs: None)
+    _build_app(tmp_path, tts=None)
+    assert calls[-1]["tts_badge"] == ""
+
+
+def test_voice_osd_backend_reads_env_through_allowlist(monkeypatch: Any) -> None:
+    monkeypatch.delenv("BOTEX_EARS_OSD", raising=False)
+    assert _voice_osd_backend() == "auto"
+    for raw, expected in (("tk", "tk"), (" WebView2 ", "webview"), ("tkinter", "tk")):
+        monkeypatch.setenv("BOTEX_EARS_OSD", raw)
+        assert _voice_osd_backend() == expected
+    monkeypatch.setenv("BOTEX_EARS_OSD", "bogus")
+    assert _voice_osd_backend() == "auto"
+
+
+def test_cli_ears_passes_osd_flag_to_app(monkeypatch: Any) -> None:
+    captured: dict[str, Any] = {}
+    tts_settings = {
+        "configured_backend": "auto",
+        "tts_voice": "pl_PL-gosia-medium",
+        "piper_model_path": None,
+    }
+
+    class _CapturingApp:
+        def __init__(self, **kwargs: Any) -> None:
+            captured.update(kwargs)
+
+        def run(self) -> None:
+            captured["ran"] = True
+
+    def _skip_voice_env(*, require_win32: bool = True) -> None:
+        del require_win32
+
+    monkeypatch.setattr("botex.voice.app.require_voice_environment", _skip_voice_env)
+    monkeypatch.setattr("botex.voice.app._voice_tts_settings", lambda: dict(tts_settings))
+    monkeypatch.setattr("botex.voice.app._build_default_tts", lambda **kwargs: object())
+    monkeypatch.setattr("botex.voice.app.WhisperSTT", lambda config=None: object())
+    monkeypatch.setattr("botex.voice.app.BotexEarsApp", _CapturingApp)
+
+    assert cli_ears(["--osd", "tk"]) == 0
+    assert captured["osd_backend"] == "tk"
+    assert captured["ran"] is True
+
+    assert cli_ears([]) == 0
+    assert captured["osd_backend"] is None
+    assert captured["ran"] is True
+
+
+def test_run_doctor_reports_osd_webview_as_informational(tmp_path: Path, monkeypatch: Any) -> None:
+    probe = {
+        "available": False,
+        "pywebview_installed": False,
+        "webview2_runtime": False,
+        "detail": "stub: unavailable",
+    }
+    monkeypatch.setattr("botex.voice.app.probe_webview2_environment", lambda: dict(probe))
+
+    report = run_doctor(swarm_home=tmp_path, require_win32=False, router=_StubRouter())
+    osd = report["probes"]["osd_webview"]
+    assert osd["ok"] is True
+    assert osd["active_backend"] == "tk"
+    assert osd["available"] is False
+    assert osd["pywebview_installed"] is False
+    assert osd["webview2_runtime"] is False
+    assert osd["detail"] == "stub: unavailable"
+    verdict_probes = ("platform", "voice_extras", "edge_daemon_loopback", "sapi5_powershell")
+    assert report["ok"] is all(report["probes"][name]["ok"] for name in verdict_probes)
+
+    probe.update(
+        available=True, pywebview_installed=True, webview2_runtime=True, detail="stub: ready"
+    )
+    report = run_doctor(swarm_home=tmp_path, require_win32=False, router=_StubRouter())
+    assert report["probes"]["osd_webview"]["ok"] is True
+    assert report["probes"]["osd_webview"]["active_backend"] == "webview"

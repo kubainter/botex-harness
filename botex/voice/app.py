@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import shutil
 import sys
 import threading
@@ -13,7 +14,8 @@ from typing import Any, Callable, Dict, Optional
 from botex.edge.runner import default_swarm_home
 from botex.server.config import load_config
 from botex.voice import check_voice_environment, require_voice_environment
-from botex.voice.capture import MicrophoneRecorder
+from botex.voice.capture import MicrophoneRecorder, preprocess_audio_for_stt
+from botex.voice.earcons import EarconPlayer, earcons_enabled_from_env
 from botex.voice.intent_router import (
     DEFERRED_QUEUE_FILENAME,
     DispatchOutcome,
@@ -24,6 +26,12 @@ from botex.voice.intent_router import (
     localize_status_pl,
 )
 from botex.voice.osd_tk import TransientOSD
+from botex.voice.osd_webview import (
+    WebViewOSD,
+    create_osd,
+    normalize_osd_backend,
+    probe_webview2_environment,
+)
 from botex.voice.stt import STTConfig, WhisperSTT
 from botex.voice.tray_win32 import Win32TrayController
 from botex.voice.triggers import HotkeyRegistrationError, HotkeyTrigger
@@ -104,7 +112,7 @@ class BotexEarsApp:
         recorder: Optional[MicrophoneRecorder] = None,
         stt: Optional[WhisperSTT] = None,
         router: Optional[VoiceIntentRouter] = None,
-        osd: Optional[TransientOSD] = None,
+        osd: Optional[TransientOSD | WebViewOSD] = None,
         tts: Optional[TTSProtocol] = None,
         tray: Optional[Win32TrayController] = None,
         foreground_title_fn: Callable[[], str] = get_foreground_window_title,
@@ -114,23 +122,43 @@ class BotexEarsApp:
         tts_backend: str = "auto",
         tts_voice: str = DEFAULT_PIPER_VOICE,
         piper_model_path: Optional[str] = None,
+        osd_backend: Optional[str] = None,
+        earcons: Optional[EarconPlayer] = None,
     ) -> None:
         self.swarm_home = Path(swarm_home) if swarm_home is not None else default_swarm_home()
         self.trigger: TriggerSource = trigger or HotkeyTrigger()
         self.recorder = recorder or MicrophoneRecorder()
         self.stt = stt or WhisperSTT(bot_slugs=_read_local_bot_slugs(self.swarm_home))
         self.router = router or VoiceIntentRouter(swarm_home=self.swarm_home)
-        self.osd = osd or TransientOSD(
-            on_confirm=self.confirm_active,
-            on_cancel=self.cancel_active,
-            on_backlog=self.backlog_active,
-        )
         self.tts: Optional[TTSProtocol] = tts or _build_default_tts(
             backend=tts_backend, voice=tts_voice, model_path=piper_model_path
         )
-        if self.osd is not None and hasattr(self.osd, "set_backend_label"):
-            if self.tts is not None and hasattr(self.tts, "active_backend"):
-                self.osd.set_backend_label(str(self.tts.active_backend))
+        if earcons is None:
+            default_earcons_on = earcons_enabled_from_env() and not os.environ.get(
+                "PYTEST_CURRENT_TEST"
+            )
+            self.earcons = EarconPlayer(enabled=default_earcons_on)
+        else:
+            self.earcons = earcons
+        active_tts = (
+            str(self.tts.active_backend)
+            if self.tts is not None and hasattr(self.tts, "active_backend")
+            else ""
+        )
+        if osd is None:
+            self.osd = create_osd(
+                backend=osd_backend or _voice_osd_backend(),
+                on_confirm=self.confirm_active,
+                on_backlog=self.backlog_active,
+                on_cancel=self.cancel_active,
+                tts_badge=active_tts,
+            )
+        else:
+            self.osd = osd
+        if active_tts and hasattr(self.osd, "set_backend_label"):
+            self.osd.set_backend_label(active_tts)
+        if hasattr(self.recorder, "set_on_level") and hasattr(self.osd, "post_level"):
+            self.recorder.set_on_level(self.osd.post_level)
         self.tray = tray or Win32TrayController(
             on_mode_change=self.set_mode,
             on_daemon_status=self.refresh_daemon_status,
@@ -233,6 +261,7 @@ class BotexEarsApp:
             self._pending_draft = None
             if self.tts is not None:
                 self.tts.cancel()
+            self.earcons.play("listen_start")
             self.osd.post_card(
                 OSDContractCard(
                     state=VoiceEventName.LISTENING,
@@ -245,6 +274,7 @@ class BotexEarsApp:
 
         if event.kind == TriggerKind.PTT_RELEASE:
             samples = self.recorder.stop()
+            self.earcons.play("processing")
             self.osd.post_card(
                 OSDContractCard(
                     state=VoiceEventName.PROCESSING,
@@ -252,7 +282,8 @@ class BotexEarsApp:
                     body="Running local STT & intent routing...",
                 )
             )
-            stt_res = self.stt.transcribe(samples)
+            prepared = preprocess_audio_for_stt(samples) if samples else samples
+            stt_res = self.stt.transcribe(prepared)
             return self.process_stt_result(stt_res, _already_processing=True)
 
         return None
@@ -303,6 +334,23 @@ class BotexEarsApp:
         self.tts.speak(cleaned)
 
     def _present_outcome(self, intent: Intent, outcome: DispatchOutcome) -> None:
+        if intent.kind == IntentKind.LOCAL_ACTION:
+            if intent.local_action == "cancel_tts":
+                self.cancel_active()
+                return
+            reply = intent.reply_text or "Gotowe."
+            self.earcons.play("success")
+            self.osd.post_card(
+                OSDContractCard(
+                    state=VoiceEventName.DISPATCHED,
+                    title="BoteX Assistant",
+                    body=reply,
+                    mode_label="local",
+                )
+            )
+            self._speak_reply(reply)
+            return
+
         if intent.kind == IntentKind.STATUS_QUERY:
             answer = intent.status_answer or outcome.detail or "Status ready"
             spoken = (
@@ -310,6 +358,7 @@ class BotexEarsApp:
                 if str(intent.language or "pl").lower().startswith("pl")
                 else answer
             )
+            self.earcons.play("success")
             self.osd.post_card(
                 OSDContractCard(
                     state=VoiceEventName.DISPATCHED,
@@ -323,6 +372,7 @@ class BotexEarsApp:
         if intent.kind == IntentKind.CONVERSATION:
             reply = intent.reply_text or outcome.detail or ""
             if outcome.status == "answered":
+                self.earcons.play("success")
                 self.osd.post_card(
                     OSDContractCard(
                         state=VoiceEventName.DISPATCHED,
@@ -334,6 +384,7 @@ class BotexEarsApp:
                 )
                 self._speak_reply(reply)
             elif outcome.status == "offline":
+                self.earcons.play("offline")
                 self.osd.post_card(
                     OSDContractCard(
                         state=VoiceEventName.BUFFERED_OFFLINE,
@@ -344,6 +395,7 @@ class BotexEarsApp:
                 self._speak_reply(reply or "Jestem offline, tryb rozmowy niedostępny.")
             else:
                 msg = reply or outcome.detail or outcome.status
+                self.earcons.play("error")
                 self.osd.post_card(
                     OSDContractCard(
                         state=VoiceEventName.ERROR,
@@ -478,6 +530,10 @@ def _voice_tts_settings() -> Dict[str, Any]:
     }
 
 
+def _voice_osd_backend() -> str:
+    return normalize_osd_backend(os.environ.get("BOTEX_EARS_OSD", "auto"))
+
+
 def _tts_doctor_report() -> Dict[str, Any]:
     settings = _voice_tts_settings()
     configured_backend = settings["configured_backend"]
@@ -524,6 +580,7 @@ def run_doctor(
     resources = check_host_resources()
     powershell_path = shutil.which("powershell.exe") or shutil.which("powershell") or ""
     bot_slugs = _read_local_bot_slugs(home)
+    webview_probe = probe_webview2_environment()
 
     probes = {
         "platform": {"ok": bool(env_probe["platform_ok"]), "value": env_probe["platform"]},
@@ -549,6 +606,14 @@ def run_doctor(
         },
         "bot_briefs_cached": {"ok": True, "count": len(bot_slugs)},
         "tts": {"ok": True, **_tts_doctor_report()},
+        "osd_webview": {
+            "ok": True,
+            "available": bool(webview_probe["available"]),
+            "pywebview_installed": bool(webview_probe["pywebview_installed"]),
+            "webview2_runtime": bool(webview_probe["webview2_runtime"]),
+            "active_backend": "webview" if webview_probe["available"] else "tk",
+            "detail": webview_probe["detail"],
+        },
     }
     all_ok = (
         probes["platform"]["ok"]
@@ -560,7 +625,7 @@ def run_doctor(
 
 
 def cli_ears(argv: list[str]) -> int:
-    """CLI entrypoint for `botex ears [--doctor] [--model tiny|base|small] [--no-tts]`."""
+    """CLI entrypoint for `botex ears [--doctor] [--model tiny|base|small] [--no-tts] [--osd auto|webview|tk]`."""
     if "--doctor" in argv:
         report = run_doctor(require_win32=(sys.platform == "win32"))
         for name, info in report["probes"].items():
@@ -574,6 +639,12 @@ def cli_ears(argv: list[str]) -> int:
         if idx + 1 < len(argv):
             model_size = argv[idx + 1]
     use_tts = "--no-tts" not in argv
+    use_earcons = "--no-earcons" not in argv
+    osd_backend = None
+    if "--osd" in argv:
+        idx = argv.index("--osd")
+        if idx + 1 < len(argv):
+            osd_backend = normalize_osd_backend(argv[idx + 1])
 
     require_voice_environment(require_win32=True)
     tts_settings = _voice_tts_settings()
@@ -593,6 +664,8 @@ def cli_ears(argv: list[str]) -> int:
         tts_backend=tts_settings["configured_backend"],
         tts_voice=tts_settings["tts_voice"],
         piper_model_path=tts_settings["piper_model_path"],
+        osd_backend=osd_backend,
+        earcons=EarconPlayer(enabled=use_earcons and earcons_enabled_from_env()),
     )
     app.run()
     return 0

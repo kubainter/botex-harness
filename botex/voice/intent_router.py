@@ -131,6 +131,20 @@ _MODE_WORDS: Dict[str, str] = {
 }
 _HARNESS_WORDS: Dict[str, str] = {"botex": "botex", "zcode": "zcode", "devin": "devin"}
 
+# Declarative allowlist of instant 0-ms local assistant control commands (Priler/jarvis inspired).
+LOCAL_VOICE_COMMANDS: Dict[str, str] = {
+    "stop": "cancel_tts",
+    "cisza": "cancel_tts",
+    "przestań": "cancel_tts",
+    "przestan": "cancel_tts",
+    "cicho": "cancel_tts",
+    "nowa rozmowa": "reset_conversation",
+    "resetuj rozmowę": "reset_conversation",
+    "resetuj rozmowe": "reset_conversation",
+    "wyczyść rozmowę": "reset_conversation",
+    "wyczysc rozmowe": "reset_conversation",
+}
+
 ResourceProbe = Callable[[], "ResourceCheck"]
 LoopbackTransport = Callable[
     [str, str, Optional[Dict[str, Any]], Dict[str, str]], Tuple[int, Dict[str, Any]]
@@ -430,6 +444,14 @@ def parse_voice_intent(
     if _has_injection_pattern(text):
         return _rejected(masked, "injection_detected")
     lowered = " " + _WS_RE.sub(" ", masked.lower()) + " "
+    stripped_lower = lowered.strip(" .,!?")
+    if stripped_lower in LOCAL_VOICE_COMMANDS:
+        return Intent(
+            kind=IntentKind.LOCAL_ACTION,
+            raw_transcript_masked=masked,
+            language=language,
+            local_action=LOCAL_VOICE_COMMANDS[stripped_lower],
+        )
 
     if any(phrase in lowered for phrase in _STATUS_QUERY_PHRASES):
         return Intent(
@@ -934,6 +956,17 @@ class VoiceIntentRouter:
         )
         if intent.kind == IntentKind.REJECTED:
             return intent, DispatchOutcome("rejected", detail=intent.rejection_reason)
+        if intent.kind == IntentKind.LOCAL_ACTION:
+            if intent.local_action == "reset_conversation":
+                self.reset_conversation_session()
+                return (
+                    replace(intent, reply_text="Rozpoczynam nową rozmowę."),
+                    DispatchOutcome("answered", detail="reset_conversation"),
+                )
+            return (
+                replace(intent, reply_text="Zatrzymano."),
+                DispatchOutcome("answered", detail=intent.local_action),
+            )
         if intent.kind == IntentKind.STATUS_QUERY:
             answer = self.answer_status_query()
             return replace(intent, status_answer=answer), DispatchOutcome("answered")
@@ -987,6 +1020,7 @@ __all__ = [
     "DaemonProbe",
     "DispatchOutcome",
     "LEGACY_DAEMON_HINT",
+    "LOCAL_VOICE_COMMANDS",
     "LocalDeferredQueue",
     "LoopbackDaemonInfo",
     "LoopbackTransport",

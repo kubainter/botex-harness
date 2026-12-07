@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 95 Python modules (`server.py` + `botex/`), 135 test files (`tests/`).
+- **Codebase footprint:** 98 Python modules (`server.py` + `botex/`), 138 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -34,9 +34,9 @@ targeted + integration tests.
 | `botex.providers.analytics` | `botex/providers/analytics.py` | 8 | 8 |
 | `botex.providers.denylist` | `botex/providers/denylist.py` | 8 | 6 |
 | `botex.providers.providers` | `botex/providers/providers.py` | 7 | 13 |
+| `botex.voice.types` | `botex/voice/types.py` | 7 | 7 |
 | `botex.providers.rate_limiter` | `botex/providers/rate_limiter.py` | 6 | 3 |
 | `botex.tools.file_tools` | `botex/tools/file_tools.py` | 6 | 2 |
-| `botex.voice.types` | `botex/voice/types.py` | 6 | 5 |
 
 ## Domain Dependencies
 
@@ -188,16 +188,19 @@ targeted + integration tests.
 | File | Key Public Symbols | Tests |
 |---|---|---|
 | `botex/voice/__init__.py` | `VoiceEnvironmentError`, `check_voice_environment`, `require_voice_environment` | `test_botex_ears_stt.py` |
-| `botex/voice/app.py` | `BotexEarsApp`, `get_foreground_window_title`, `run_doctor`, `cli_ears` | `test_botex_ears.py`, `test_voice_conversation_client.py` |
-| `botex/voice/capture.py` | `AudioCaptureRing`, `MicrophoneRecorder` | `test_botex_ears_stt.py` |
-| `botex/voice/intent_router.py` | `LoopbackDaemonInfo`, `DaemonProbe`, `DispatchOutcome`, `ResourceCheck`, `LocalDeferredQueue`, `VoiceIntentRouter`, `+4 more` | `test_botex_ears.py`, `test_botex_ears_router.py`, `test_voice_conversation_client.py` |
-| `botex/voice/osd_tk.py` | `OSDStateMachine`, `TransientOSD`, `hex_to_colorref`, `resolve_toplevel_hwnd`, `apply_noactivate_exstyle`, `apply_win11_rounded_corners` | `test_botex_ears.py`, `test_botex_ears_ui.py` |
+| `botex/voice/app.py` | `BotexEarsApp`, `get_foreground_window_title`, `run_doctor`, `cli_ears` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_voice_conversation_client.py`, `test_voice_earcons.py` |
+| `botex/voice/capture.py` | `AudioCaptureRing`, `MicrophoneRecorder`, `compute_rms_level`, `preprocess_audio_for_stt` | `test_botex_ears_stt.py`, `test_voice_capture_rms.py`, `test_voice_earcons.py` |
+| `botex/voice/earcons.py` | `EarconPlayer`, `normalize_earcon_name`, `synthesize_earcon_pcm`, `earcons_enabled_from_env` | `test_voice_earcons.py` |
+| `botex/voice/hud_assets.py` | `build_hud_html` | `test_voice_osd_webview.py` |
+| `botex/voice/intent_router.py` | `LoopbackDaemonInfo`, `DaemonProbe`, `DispatchOutcome`, `ResourceCheck`, `LocalDeferredQueue`, `VoiceIntentRouter`, `+4 more` | `test_botex_ears.py`, `test_botex_ears_router.py`, `test_voice_conversation_client.py`, `test_voice_earcons.py` |
+| `botex/voice/osd_tk.py` | `OSDStateMachine`, `TransientOSD`, `hex_to_colorref`, `resolve_toplevel_hwnd`, `apply_noactivate_exstyle`, `apply_win11_rounded_corners` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_voice_osd_webview.py` |
+| `botex/voice/osd_webview.py` | `WebViewOSD`, `normalize_osd_backend`, `probe_webview2_environment`, `apply_click_through_exstyle`, `create_osd` | `test_botex_ears_ui.py`, `test_voice_osd_webview.py` |
 | `botex/voice/stt.py` | `STTModelUnavailableError`, `STTConfig`, `WhisperSTT`, `build_initial_prompt`, `evaluate_hallucination_gates` | `test_botex_ears_stt.py` |
 | `botex/voice/tray_win32.py` | `TrayMenuItem`, `TrayBackend`, `Win32TrayController` | `test_botex_ears.py`, `test_botex_ears_ui.py` |
 | `botex/voice/triggers.py` | `HotkeyRegistrationError`, `HotkeyBinding`, `Win32HotkeyAPI`, `HotkeyTrigger`, `WakeWordTrigger` | `test_botex_ears.py`, `test_botex_ears_stt.py` |
 | `botex/voice/tts_piper.py` | `PiperVoiceTTS`, `HybridVoiceTTS`, `normalize_tts_backend`, `default_piper_model_path`, `probe_piper_environment` | `test_voice_tts_hybrid.py` |
 | `botex/voice/tts_win32.py` | `Win32SapiTTS` | `test_botex_ears_ui.py` |
-| `botex/voice/types.py` | `ActivationMode`, `TriggerKind`, `VoiceEventName`, `IntentKind`, `TriggerEvent`, `STTResult`, `+5 more` | `test_botex_ears.py`, `test_botex_ears_router.py`, `test_botex_ears_stt.py`, `test_botex_ears_ui.py`, +1 more |
+| `botex/voice/types.py` | `ActivationMode`, `TriggerKind`, `VoiceEventName`, `IntentKind`, `TriggerEvent`, `STTResult`, `+5 more` | `test_botex_ears.py`, `test_botex_ears_router.py`, `test_botex_ears_stt.py`, `test_botex_ears_ui.py`, +3 more |
 
 ### `root`
 
