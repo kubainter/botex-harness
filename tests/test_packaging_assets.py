@@ -17,6 +17,7 @@ def test_voice_dependencies_isolated_to_optional_extra() -> None:
     assert any(d.startswith("faster-whisper") for d in voice_deps)
     assert any(d.startswith("sounddevice") for d in voice_deps)
     assert any(d.startswith("numpy") for d in voice_deps)
+    assert any(d.startswith("piper-tts") for d in voice_deps)
 
     for forbidden in ("faster-whisper", "sounddevice", "numpy", "silero-vad", "piper-tts", "torch"):
         assert not any(d.startswith(forbidden) for d in base_deps), (
@@ -26,6 +27,7 @@ def test_voice_dependencies_isolated_to_optional_extra() -> None:
             "faster-whisper",
             "sounddevice",
             "numpy",
+            "piper-tts",
         )
 
 
