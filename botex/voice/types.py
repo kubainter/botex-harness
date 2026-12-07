@@ -38,6 +38,7 @@ class VoiceEventName(str, Enum):
 
 class IntentKind(str, Enum):
     STATUS_QUERY = "status_query"
+    CONVERSATION = "conversation"
     WORK_ORDER = "work_order"
     BACKLOG = "backlog"
     REJECTED = "rejected"
@@ -92,6 +93,7 @@ class Intent:
     language: str = "pl"
     draft: Optional[WorkOrderDraft] = None
     status_answer: str = ""
+    reply_text: str = ""
     rejection_reason: str = ""
 
 

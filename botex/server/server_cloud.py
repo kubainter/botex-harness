@@ -81,7 +81,7 @@ from botex.catalog import (
     DEFAULT_TTL_HOURS,
     get_consolidated_models,
 )
-from botex.chat import default_chat_manager, stream_chat_turn
+from botex.chat import default_chat_manager, stream_chat_turn, stream_voice_chat_turn
 from botex.config import (
     MCP_CLIENT_ORIGIN,
     WorkspaceOutOfBounds,
@@ -873,6 +873,8 @@ class _EdgeSession:
         self._sender_task: Optional[asyncio.Task] = None
         self._pending: Dict[str, asyncio.Future] = {}
         self._approval_task_ids: set[str] = set()
+        self.registered_workspaces: set[str] = {workspace_id}
+        self.assistant_chat_tasks: set[asyncio.Task] = set()
         self.executor = RemoteWssToolExecutor(self)
 
     @property
@@ -6874,6 +6876,168 @@ def _sanitize_edge_git_ref(raw: Any) -> str:
     return clean
 
 
+def _edge_session_workspace_ids(session: _EdgeSession) -> set[str]:
+    ids: set[str] = set()
+    own = str(getattr(session, "workspace_id", "") or "").strip()
+    if own:
+        ids.add(own)
+    for attr in ("registered_workspaces", "workspace_ids"):
+        raw = getattr(session, attr, None)
+        if not isinstance(raw, (set, frozenset, list, tuple)):
+            continue
+        for item in raw:
+            clean = str(item or "").strip()
+            if clean:
+                ids.add(clean)
+    return ids
+
+
+async def _send_edge_assistant_chat_error(
+    session: _EdgeSession,
+    request_id: str,
+    error: str,
+    detail: str,
+) -> None:
+    await session.send_frame(
+        {
+            "type": "assistant_chat_error",
+            "request_id": request_id,
+            "error": error,
+            "detail": detail,
+        }
+    )
+
+
+async def _handle_edge_assistant_chat_frame(
+    session: _EdgeSession,
+    frame: Dict[str, Any],
+    *,
+    stream_fn: Optional[Any] = None,
+) -> Optional[asyncio.Task]:
+    request_id = coerce_text(mask_secrets(str(frame.get("request_id") or ""))).strip()[:128]
+    workspace_id = sanitize_identifier(str(frame.get("workspace_id") or ""))
+    scope = coerce_text(mask_secrets(str(frame.get("scope") or ""))).strip()[:192]
+    raw_text = frame.get("text")
+    text = raw_text if isinstance(raw_text, str) else ""
+    session_id = sanitize_identifier(str(frame.get("session_id") or ""))
+    locale = coerce_text(mask_secrets(str(frame.get("locale") or ""))).strip()[:32]
+
+    if not request_id:
+        await _send_edge_assistant_chat_error(
+            session, "", "invalid_scope", "request_id is required"
+        )
+        return None
+    expected_scope = f"assistant:{workspace_id}"
+    if (
+        not workspace_id
+        or scope != expected_scope
+        or workspace_id not in _edge_session_workspace_ids(session)
+    ):
+        await _send_edge_assistant_chat_error(
+            session,
+            request_id,
+            "invalid_scope",
+            "scope must match assistant:<workspace_id> for a registered edge workspace",
+        )
+        return None
+    if not text.strip():
+        await _send_edge_assistant_chat_error(
+            session, request_id, "empty_text", "text must be a non-empty string"
+        )
+        return None
+
+    stream_impl = stream_fn if stream_fn is not None else stream_voice_chat_turn
+
+    async def _run_assistant_chat() -> None:
+        partial_reply = ""
+        terminal_sent = False
+        try:
+            async for event in stream_impl(
+                user_input=text,
+                session_id=session_id or None,
+                workspace_id=workspace_id,
+                locale=locale,
+                persist_session=False,
+            ):
+                if not isinstance(event, dict):
+                    continue
+                event_type = event.get("type")
+                if event_type == "content_chunk":
+                    delta = mask_secrets(str(event.get("delta") or ""))
+                    accumulated = mask_secrets(str(event.get("accumulated") or partial_reply))
+                    if accumulated:
+                        partial_reply = accumulated
+                    if delta:
+                        await session.send_frame(
+                            {
+                                "type": "assistant_chat_delta",
+                                "request_id": request_id,
+                                "delta": delta,
+                            }
+                        )
+                elif event_type == "error":
+                    detail = mask_secrets(str(event.get("error") or "voice chat failed"))[:240]
+                    await _send_edge_assistant_chat_error(
+                        session, request_id, "voice_chat_failed", detail
+                    )
+                    terminal_sent = True
+                    return
+                elif event_type in ("voice_done", "done"):
+                    raw_reply = event.get("reply")
+                    if raw_reply is None:
+                        raw_reply = event.get("content") or partial_reply
+                    reply_text = mask_secrets(str(raw_reply or ""))[:4000]
+                    try:
+                        cost_usd = float(event.get("cost_usd") or 0.0)
+                    except (TypeError, ValueError):
+                        cost_usd = 0.0
+                    done_sid = sanitize_identifier(str(event.get("session_id") or "")) or session_id
+                    await session.send_frame(
+                        {
+                            "type": "assistant_chat_done",
+                            "request_id": request_id,
+                            "session_id": done_sid,
+                            "reply": reply_text,
+                            "degraded": bool(event.get("degraded", False)),
+                            "cost_usd": cost_usd,
+                            "model": str(event.get("model") or "")[:160],
+                            "ephemeral": bool(event.get("ephemeral", True)),
+                        }
+                    )
+                    terminal_sent = True
+                    return
+            if not terminal_sent:
+                await _send_edge_assistant_chat_error(
+                    session,
+                    request_id,
+                    "voice_chat_failed",
+                    "voice chat stream ended without a terminal event",
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("edge assistant chat task failed", exc_info=True)
+            detail = mask_secrets(str(exc))[:240] or "voice chat execution failed"
+            try:
+                await _send_edge_assistant_chat_error(
+                    session, request_id, "voice_chat_failed", detail
+                )
+            except Exception:
+                logger.debug("edge assistant chat error delivery failed", exc_info=True)
+
+    task = asyncio.create_task(_run_assistant_chat())
+    try:
+        tasks = getattr(session, "assistant_chat_tasks", None)
+        if not isinstance(tasks, set):
+            tasks = set()
+            session.assistant_chat_tasks = tasks
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+    except Exception:
+        pass
+    return task
+
+
 async def _register_edge_work_order(session: _EdgeSession, frame: Dict[str, Any]) -> Dict[str, Any]:
     """Register a loopback-originated WorkOrder on behalf of an authenticated edge session.
 
@@ -7174,6 +7338,9 @@ async def edge_bridge_websocket(websocket: WebSocket) -> None:
         hello_workspaces = hello.get("workspaces_manifest")
         if isinstance(hello_workspaces, list):
             cleaned_hello_ws = _sanitize_workspaces_manifest(hello_workspaces)
+            session.registered_workspaces.update(
+                entry["workspace_id"] for entry in cleaned_hello_ws if entry.get("workspace_id")
+            )
             try:
                 stored_hello_ws = await asyncio.to_thread(
                     upsert_host_workspaces,
@@ -7277,6 +7444,11 @@ async def edge_bridge_websocket(websocket: WebSocket) -> None:
                 hb_workspaces = frame.get("workspaces_manifest")
                 if isinstance(hb_workspaces, list):
                     cleaned_hb_ws = _sanitize_workspaces_manifest(hb_workspaces)
+                    session.registered_workspaces.update(
+                        entry["workspace_id"]
+                        for entry in cleaned_hb_ws
+                        if entry.get("workspace_id")
+                    )
                     try:
                         stored_hb_ws = await asyncio.to_thread(
                             upsert_host_workspaces,
@@ -7297,6 +7469,8 @@ async def edge_bridge_websocket(websocket: WebSocket) -> None:
                                 "last_seen": frame.get("last_seen"),
                             },
                         )
+            elif ftype == "assistant_chat_req":
+                await _handle_edge_assistant_chat_frame(session, frame)
             elif ftype == "register_work_order":
                 await session.send_frame(
                     await _register_edge_work_order(session, frame), priority=0
@@ -7422,6 +7596,8 @@ async def edge_bridge_websocket(websocket: WebSocket) -> None:
     except Exception:
         logger.debug("Edge websocket disconnected unexpectedly", exc_info=True)
     finally:
+        for assistant_task in list(getattr(session, "assistant_chat_tasks", set()) or set()):
+            assistant_task.cancel()
         await session.stop_qos_sender()
         session.fail_all_pending("Edge connection closed")
         if _EDGE_SESSIONS.get(session.session_key) is session:
