@@ -147,7 +147,7 @@ if [ "$INSTALL_BIELIK" = true ]; then
         log_ok "Bielik 11B v3.2 Q4_K_M model downloaded successfully."
     fi
 
-    CHAT_MODEL_FILE="$BIELIK_DIR/models/Bielik-4.5B-v3.0-Instruct-Q4_K_M.gguf"
+    CHAT_MODEL_FILE="$BIELIK_DIR/models/Bielik-4.5B-v3.0-Instruct.Q4_K_M.gguf"
     if [ ! -f "$CHAT_MODEL_FILE" ]; then
         log_info "Downloading Bielik-4.5B-v3.0 Q4_K_M GGUF (~2.9 GB, warm chat slot)..."
         sudo -u botex curl -fL -o "$CHAT_MODEL_FILE" \

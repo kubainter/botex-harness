@@ -19,7 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 MODELS_PRESET = REPO_ROOT / "deploy" / "oracle-vps" / "models-preset.ini"
 INSTALL_SH = REPO_ROOT / "deploy" / "oracle-vps" / "install.sh"
 
-_GGUF_NAME_RE = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*\.gguf)")
+_PROVISIONED_GGUF_RE = re.compile(r"\$BIELIK_DIR/models/([A-Za-z0-9][A-Za-z0-9._-]*\.gguf)")
 
 
 def _parse_preset_models() -> List[Tuple[str, str, bool]]:
@@ -56,11 +56,11 @@ def _parse_preset_models() -> List[Tuple[str, str, bool]]:
 
 
 def _install_sh_ggufs() -> Set[str]:
-    """Extract all GGUF basenames referenced in non-comment lines of install.sh."""
+    """Extract all local GGUF targets provisioned into $BIELIK_DIR/models/ by install.sh."""
     found: Set[str] = set()
     for raw_line in INSTALL_SH.read_text(encoding="utf-8").splitlines():
         code = raw_line.split("#", 1)[0]
-        for match in _GGUF_NAME_RE.finditer(code):
+        for match in _PROVISIONED_GGUF_RE.finditer(code):
             found.add(match.group(1))
     return found
 
