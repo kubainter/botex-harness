@@ -63,13 +63,20 @@ class _NoopTrayBackend:
 
 
 class _Win32ShellNotifyBackend:
-    """Minimal `Shell_NotifyIconW` backend for Windows 11 (RegisterClassExW + WNDPROC)."""
+    """Windows 11 `Shell_NotifyIconW` backend with dedicated message-pump thread & popup menu."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        menu_provider: Optional[Callable[[], list[TrayMenuItem]]] = None,
+        on_menu_command: Optional[Callable[[int], bool]] = None,
+    ) -> None:
         if sys.platform != "win32":
             raise RuntimeError("Win32 System Tray requires Windows")
         from ctypes import wintypes
 
+        self._menu_provider = menu_provider
+        self._on_menu_command = on_menu_command
         self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self._shell32 = ctypes.WinDLL("shell32", use_last_error=True)
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -77,7 +84,9 @@ class _Win32ShellNotifyBackend:
         lresult_t = ctypes.c_ssize_t
         wparam_t = ctypes.c_size_t
         lparam_t = ctypes.c_ssize_t
-        wndproc_t = ctypes.WINFUNCTYPE(lresult_t, wintypes.HWND, wintypes.UINT, wparam_t, lparam_t)
+        self._wndproc_t = ctypes.WINFUNCTYPE(
+            lresult_t, wintypes.HWND, wintypes.UINT, wparam_t, lparam_t
+        )
 
         self._kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
         self._kernel32.GetModuleHandleW.restype = wintypes.HMODULE
@@ -103,40 +112,35 @@ class _Win32ShellNotifyBackend:
         self._user32.CreateWindowExW.restype = wintypes.HWND
         self._user32.DestroyWindow.argtypes = [wintypes.HWND]
         self._user32.DestroyWindow.restype = wintypes.BOOL
+        self._user32.CreatePopupMenu.restype = wintypes.HMENU
+        self._user32.DestroyMenu.argtypes = [wintypes.HMENU]
+        self._user32.AppendMenuW.argtypes = [
+            wintypes.HMENU,
+            wintypes.UINT,
+            ctypes.c_size_t,
+            wintypes.LPCWSTR,
+        ]
+        self._user32.TrackPopupMenu.argtypes = [
+            wintypes.HMENU,
+            wintypes.UINT,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.HWND,
+            wintypes.LPVOID,
+        ]
+        self._user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        self._user32.GetCursorPos.argtypes = [wintypes.LPVOID]
+        self._user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wparam_t, lparam_t]
+        self._user32.PostQuitMessage.argtypes = [ctypes.c_int]
         self._shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, wintypes.LPVOID]
         self._shell32.Shell_NotifyIconW.restype = wintypes.BOOL
 
-        class WNDCLASSEXW(ctypes.Structure):
-            _fields_ = [
-                ("cbSize", wintypes.UINT),
-                ("style", wintypes.UINT),
-                ("lpfnWndProc", wndproc_t),
-                ("cbClsExtra", ctypes.c_int),
-                ("cbWndExtra", ctypes.c_int),
-                ("hInstance", wintypes.HINSTANCE),
-                ("hIcon", wintypes.HICON),
-                ("hCursor", wintypes.HANDLE),
-                ("hbrBackground", wintypes.HBRUSH),
-                ("lpszMenuName", wintypes.LPCWSTR),
-                ("lpszClassName", wintypes.LPCWSTR),
-                ("hIconSm", wintypes.HICON),
-            ]
-
-        self._wnd_proc_ref = wndproc_t(
-            lambda hwnd, msg, wp, lp: self._user32.DefWindowProcW(hwnd, msg, wp, lp)
-        )
-        hinst = self._kernel32.GetModuleHandleW(None)
-        class_name = f"BoteXEarsTray_{id(self)}"
-        wc = WNDCLASSEXW()
-        wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
-        wc.lpfnWndProc = self._wnd_proc_ref
-        wc.hInstance = hinst
-        wc.lpszClassName = class_name
-        self._user32.RegisterClassExW(ctypes.byref(wc))
-        self._hwnd = self._user32.CreateWindowExW(
-            0, class_name, "BoteX Ears", 0, 0, 0, 0, 0, None, None, hinst, None
-        )
+        self._hwnd = 0
         self._uid = 1
+        self._thread: Optional[threading.Thread] = None
+        self._ready = threading.Event()
+        self._wnd_proc_ref = None
 
     def _build_nid(self, tooltip: str):
         from ctypes import wintypes
@@ -170,20 +174,120 @@ class _Win32ShellNotifyBackend:
         nid.szTip = str(tooltip or "BoteX Ears")[:127]
         return nid
 
+    def _show_popup_menu(self, hwnd: int) -> None:
+        from ctypes import wintypes
+
+        if self._menu_provider is None:
+            return
+        items = self._menu_provider()
+        self._user32.SetForegroundWindow(hwnd)
+        menu = self._user32.CreatePopupMenu()
+        if not menu:
+            return
+        try:
+            for item in items:
+                flags = 0
+                if not item.enabled:
+                    flags |= 0x0001  # MF_GRAYED
+                if item.checked:
+                    flags |= 0x0008  # MF_CHECKED
+                self._user32.AppendMenuW(menu, flags, int(item.item_id), str(item.label))
+            pt = wintypes.POINT()
+            self._user32.GetCursorPos(ctypes.byref(pt))
+            # TPM_RETURNCMD (0x0100) | TPM_NONOTIFY (0x0080)
+            cmd = int(self._user32.TrackPopupMenu(menu, 0x0180, pt.x, pt.y, 0, hwnd, None))
+        finally:
+            self._user32.DestroyMenu(menu)
+        if cmd and self._on_menu_command is not None:
+            self._on_menu_command(cmd)
+
+    def _run_message_loop(self, initial_tooltip: str) -> None:
+        from ctypes import wintypes
+
+        class WNDCLASSEXW(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.UINT),
+                ("style", wintypes.UINT),
+                ("lpfnWndProc", self._wndproc_t),
+                ("cbClsExtra", ctypes.c_int),
+                ("cbWndExtra", ctypes.c_int),
+                ("hInstance", wintypes.HINSTANCE),
+                ("hIcon", wintypes.HICON),
+                ("hCursor", wintypes.HANDLE),
+                ("hbrBackground", wintypes.HBRUSH),
+                ("lpszMenuName", wintypes.LPCWSTR),
+                ("lpszClassName", wintypes.LPCWSTR),
+                ("hIconSm", wintypes.HICON),
+            ]
+
+        def _wnd_proc(hwnd, msg, wp, lp):
+            if msg == 0x8001 and lp == 0x0205:  # WM_TRAY + WM_RBUTTONUP
+                self._show_popup_menu(hwnd)
+                return 0
+            if msg == 0x0010:  # WM_CLOSE
+                self._user32.DestroyWindow(hwnd)
+                return 0
+            if msg == 0x0002:  # WM_DESTROY
+                self._user32.PostQuitMessage(0)
+                return 0
+            return self._user32.DefWindowProcW(hwnd, msg, wp, lp)
+
+        self._wnd_proc_ref = self._wndproc_t(_wnd_proc)
+        hinst = self._kernel32.GetModuleHandleW(None)
+        class_name = f"BoteXEarsTray_{id(self)}"
+        wc = WNDCLASSEXW()
+        wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
+        wc.lpfnWndProc = self._wnd_proc_ref
+        wc.hInstance = hinst
+        wc.lpszClassName = class_name
+        self._user32.RegisterClassExW(ctypes.byref(wc))
+        self._hwnd = self._user32.CreateWindowExW(
+            0, class_name, "BoteX Ears", 0, 0, 0, 0, 0, None, None, hinst, None
+        )
+        if self._hwnd:
+            nid = self._build_nid(initial_tooltip)
+            self._shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
+        self._ready.set()
+
+        msg = wintypes.MSG()
+        while self._hwnd and self._user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            self._user32.TranslateMessage(ctypes.byref(msg))
+            self._user32.DispatchMessageW(ctypes.byref(msg))
+
+        if self._hwnd:
+            nid = self._build_nid("")
+            self._shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
+            self._hwnd = 0
+
     def add_icon(self, tooltip: str) -> None:
-        nid = self._build_nid(tooltip)
-        self._shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
+        if self._thread is not None and self._thread.is_alive():
+            self.update_tooltip(tooltip)
+            return
+        self._ready.clear()
+        self._thread = threading.Thread(
+            target=self._run_message_loop,
+            args=(tooltip,),
+            name="botex-ears-tray-loop",
+            daemon=True,
+        )
+        self._thread.start()
+        self._ready.wait(timeout=2.0)
 
     def update_tooltip(self, tooltip: str) -> None:
+        if not self._hwnd:
+            return
         nid = self._build_nid(tooltip)
         self._shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
 
     def remove_icon(self) -> None:
-        nid = self._build_nid("")
-        self._shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
-        if self._hwnd:
-            self._user32.DestroyWindow(self._hwnd)
-            self._hwnd = 0
+        hwnd = self._hwnd
+        if hwnd:
+            nid = self._build_nid("")
+            self._shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
+            self._user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+        self._hwnd = 0
 
 
 class Win32TrayController:
@@ -335,7 +439,10 @@ class Win32TrayController:
     def _get_backend(self) -> TrayBackend:
         if self._backend is None:
             if sys.platform == "win32":
-                self._backend = _Win32ShellNotifyBackend()
+                self._backend = _Win32ShellNotifyBackend(
+                    menu_provider=self.menu_items,
+                    on_menu_command=self.handle_menu_command,
+                )
             else:
                 self._backend = _NoopTrayBackend()
         return self._backend
