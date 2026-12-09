@@ -68,9 +68,34 @@ class _Win32ShellNotifyBackend:
     def __init__(self) -> None:
         if sys.platform != "win32":
             raise RuntimeError("Win32 System Tray requires Windows")
+        from ctypes import wintypes
+
         self._shell32 = ctypes.WinDLL("shell32", use_last_error=True)
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self._hwnd = 0
+        self._user32.LoadIconW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR]
+        self._user32.LoadIconW.restype = wintypes.HICON
+        self._user32.CreateWindowExW.argtypes = [
+            wintypes.DWORD,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.HWND,
+            wintypes.HMENU,
+            wintypes.HINSTANCE,
+            wintypes.LPVOID,
+        ]
+        self._user32.CreateWindowExW.restype = wintypes.HWND
+        self._user32.DestroyWindow.argtypes = [wintypes.HWND]
+        self._user32.DestroyWindow.restype = wintypes.BOOL
+        self._shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.c_void_p]
+        self._shell32.Shell_NotifyIconW.restype = wintypes.BOOL
+        self._hwnd = self._user32.CreateWindowExW(
+            0, "STATIC", "BoteX Ears", 0, 0, 0, 0, 0, None, None, None, None
+        )
         self._uid = 0xB07E
 
     def _build_nid(self, tooltip: str):
@@ -85,6 +110,14 @@ class _Win32ShellNotifyBackend:
                 ("uCallbackMessage", wintypes.UINT),
                 ("hIcon", wintypes.HICON),
                 ("szTip", wintypes.WCHAR * 128),
+                ("dwState", wintypes.DWORD),
+                ("dwStateMask", wintypes.DWORD),
+                ("szInfo", wintypes.WCHAR * 256),
+                ("uVersion", wintypes.UINT),
+                ("szInfoTitle", wintypes.WCHAR * 64),
+                ("dwInfoFlags", wintypes.DWORD),
+                ("guidItem", ctypes.c_byte * 16),
+                ("hBalloonIcon", wintypes.HICON),
             ]
 
         nid = NOTIFYICONDATAW()
@@ -92,7 +125,7 @@ class _Win32ShellNotifyBackend:
         nid.hWnd = self._hwnd
         nid.uID = self._uid
         nid.uFlags = NIF_TIP | NIF_ICON
-        nid.hIcon = self._user32.LoadIconW(None, 32512)  # IDI_APPLICATION
+        nid.hIcon = self._user32.LoadIconW(None, ctypes.cast(32512, wintypes.LPCWSTR))
         nid.szTip = str(tooltip or "BoteX Ears")[:127]
         return nid
 
@@ -107,6 +140,9 @@ class _Win32ShellNotifyBackend:
     def remove_icon(self) -> None:
         nid = self._build_nid("")
         self._shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
+        if self._hwnd:
+            self._user32.DestroyWindow(self._hwnd)
+            self._hwnd = 0
 
 
 class Win32TrayController:
