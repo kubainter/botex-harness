@@ -2836,6 +2836,7 @@ def test_recipes_and_rationalization_heuristics():
         "build-resolver",
         "code-explorer",
         "planner",
+        "plans-status-synthesis",
         "reviewer",
         "security-reviewer",
         "security-taint-hardener",
