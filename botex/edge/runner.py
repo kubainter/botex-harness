@@ -200,8 +200,18 @@ _ORDERS_IDEM_LOCK_MAX = 256
 # live WSS session and are never spooled — a down tunnel fails the turn now.
 _ASSISTANT_CHAT_REQ_TYPE = "assistant_chat_req"
 _ASSISTANT_CHAT_FRAME_TYPES = frozenset(
-    {"assistant_chat_delta", "assistant_chat_done", "assistant_chat_error"}
+    {
+        "assistant_chat_delta",
+        "assistant_chat_done",
+        "assistant_chat_error",
+        "swarm_watch_event",
+        "swarm_watch_policy",
+        "swarm_watch_policy_res",
+    }
 )
+_SWARM_WATCH_QUEUE_MAX = 64
+_SWARM_WATCH_SSE_HEARTBEAT_S = 15.0
+_SWARM_WATCH_POLICY_TIMEOUT_S = 10.0
 _ASSISTANT_PROFILE = "voice_readonly"
 _ASSISTANT_DEFAULT_LOCALE = "pl-PL"
 _ASSISTANT_LOCALE_RE = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
@@ -3245,6 +3255,10 @@ class EdgeHostDaemon:
         self._orders_idem_locks: Dict[str, asyncio.Lock] = {}
         self._pending_assistant_chats: Dict[str, Dict[str, Any]] = {}
         self._assistant_chat_timeout_s = _ASSISTANT_CHAT_TIMEOUT_S
+        self._watch_subscribers: set[asyncio.Queue[Dict[str, Any]]] = set()
+        self._watch_queue_max = _SWARM_WATCH_QUEUE_MAX
+        self._watch_policy_cache: Optional[Dict[str, Any]] = None
+        self._pending_watch_policy_reqs: Dict[str, asyncio.Future[Dict[str, Any]]] = {}
 
     # -- registry ------------------------------------------------------------
 
@@ -3855,16 +3869,52 @@ class EdgeHostDaemon:
             if agent is None or entry.get("agent") is agent:
                 self._settle_assistant_chat(request_id, dict(_ASSISTANT_OFFLINE_REPLY))
 
+    def _publish_swarm_watch_frame(self, frame: Dict[str, Any]) -> int:
+        """Fan out a Swarm Watch frame to loopback SSE queues (drop-oldest on backpressure)."""
+        if not self._watch_subscribers:
+            return 0
+        delivered = 0
+        for q in list(self._watch_subscribers):
+            try:
+                if q.full():
+                    try:
+                        q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                q.put_nowait(dict(frame))
+                delivered += 1
+            except Exception:
+                pass
+        return delivered
+
     def _on_assistant_frame(self, agent: Any, frame: Optional[Dict[str, Any]]) -> None:
-        """Sink for Cloud ``assistant_chat_*`` frames; ``frame is None`` = WSS closed."""
+        """Sink for Cloud ``assistant_chat_*`` and ``swarm_watch_*`` frames."""
         if frame is None:
             self._fail_pending_assistant_chats(agent)
+            return
+        ftype = frame.get("type")
+        if ftype == "swarm_watch_event":
+            self._publish_swarm_watch_frame(frame)
+            return
+        if ftype == "swarm_watch_policy":
+            pol = frame.get("policy")
+            if isinstance(pol, dict):
+                self._watch_policy_cache = dict(pol)
+            self._publish_swarm_watch_frame(frame)
+            return
+        if ftype == "swarm_watch_policy_res":
+            req_id = str(frame.get("request_id") or "")
+            pol = frame.get("policy")
+            if isinstance(pol, dict):
+                self._watch_policy_cache = dict(pol)
+            fut = self._pending_watch_policy_reqs.get(req_id)
+            if fut is not None and not fut.done():
+                fut.set_result(dict(frame))
             return
         request_id = str(frame.get("request_id") or "")
         entry = self._pending_assistant_chats.get(request_id)
         if entry is None:
             return
-        ftype = frame.get("type")
         if ftype == "assistant_chat_delta":
             delta = frame.get("delta")
             if isinstance(delta, str) and delta:
@@ -3881,6 +3931,91 @@ class EdgeHostDaemon:
             )
         else:
             self._settle_assistant_chat(request_id, frame)
+
+    async def _handle_loopback_assistant_events(
+        self,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        """Stream Swarm Watch events over loopback SSE (``GET /assistant/events``)."""
+        headers = (
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: text/event-stream; charset=utf-8\r\n"
+            "Cache-Control: no-cache\r\n"
+            "Connection: keep-alive\r\n"
+            "\r\n"
+        )
+        writer.write(headers.encode("ascii"))
+        await writer.drain()
+        q: asyncio.Queue[Dict[str, Any]] = asyncio.Queue(maxsize=self._watch_queue_max)
+        self._watch_subscribers.add(q)
+        try:
+            if isinstance(self._watch_policy_cache, dict):
+                init_payload = json.dumps(
+                    {"type": "swarm_watch_policy", "policy": self._watch_policy_cache},
+                    ensure_ascii=False,
+                )
+                writer.write(f"event: swarm_watch_policy\ndata: {init_payload}\n\n".encode("utf-8"))
+                await writer.drain()
+            while not self._draining:
+                try:
+                    item = await asyncio.wait_for(q.get(), timeout=_SWARM_WATCH_SSE_HEARTBEAT_S)
+                except asyncio.TimeoutError:
+                    writer.write(b": heartbeat\n\n")
+                    await writer.drain()
+                    continue
+                ev_type = sanitize_identifier(str(item.get("type") or "swarm_watch_event"))
+                data_str = json.dumps(item, ensure_ascii=False)
+                writer.write(f"event: {ev_type}\ndata: {data_str}\n\n".encode("utf-8"))
+                await writer.drain()
+        except (ConnectionError, BrokenPipeError, asyncio.CancelledError):
+            pass
+        finally:
+            self._watch_subscribers.discard(q)
+
+    async def _handle_loopback_watch_policy(
+        self,
+        writer: asyncio.StreamWriter,
+        method: str,
+        body_obj: Dict[str, Any],
+    ) -> None:
+        """Relay ``GET/PUT /assistant/watch-policy`` to Cloud over WSS without Cloud tokens."""
+        from botex.voice.swarm_watch import SwarmWatchPolicy
+
+        action = "set" if method == "PUT" else "get"
+        agent = next((a for a in self.agents if a._ws is not None), None)
+        if agent is None or agent._ws is None:
+            if action == "set":
+                merged = dict(self._watch_policy_cache or SwarmWatchPolicy().to_dict())
+                if isinstance(body_obj, dict):
+                    merged.update(body_obj)
+                self._watch_policy_cache = SwarmWatchPolicy.from_dict(merged).to_dict()
+            pol = dict(self._watch_policy_cache or SwarmWatchPolicy().to_dict())
+            await _write_loopback_http_response(
+                writer, 200, {"ok": True, "offline": True, "policy": pol}
+            )
+            return
+        req_id = f"swp_{uuid.uuid4().hex[:10]}"
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[Dict[str, Any]] = loop.create_future()
+        self._pending_watch_policy_reqs[req_id] = fut
+        frame: Dict[str, Any] = {
+            "type": "swarm_watch_policy_req",
+            "request_id": req_id,
+            "action": action,
+        }
+        if action == "set":
+            frame["policy"] = dict(body_obj) if isinstance(body_obj, dict) else {}
+        try:
+            await agent._send_json(agent._ws, frame, priority=QOS_PRIORITY_CONTROL)
+            res = await asyncio.wait_for(fut, timeout=_SWARM_WATCH_POLICY_TIMEOUT_S)
+            await _write_loopback_http_response(writer, 200, res)
+        except Exception:
+            pol = dict(self._watch_policy_cache or SwarmWatchPolicy().to_dict())
+            await _write_loopback_http_response(
+                writer, 200, {"ok": True, "offline": True, "policy": pol}
+            )
+        finally:
+            self._pending_watch_policy_reqs.pop(req_id, None)
 
     @staticmethod
     async def _assistant_chat_roundtrip(
@@ -4211,6 +4346,14 @@ class EdgeHostDaemon:
 
             if method == "POST" and path_only.startswith("/assistant/chat"):
                 await self._handle_loopback_assistant_chat(writer, body_obj)
+                return
+
+            if method == "GET" and path_only.startswith("/assistant/events"):
+                await self._handle_loopback_assistant_events(writer)
+                return
+
+            if method in ("GET", "PUT") and path_only.startswith("/assistant/watch-policy"):
+                await self._handle_loopback_watch_policy(writer, method, body_obj)
                 return
 
             await _write_loopback_http_response(writer, 404, {"ok": False, "error": "not_found"})
