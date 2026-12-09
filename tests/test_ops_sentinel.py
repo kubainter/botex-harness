@@ -132,3 +132,42 @@ def test_build_sentinel_status_markdown_contains_key_sections() -> None:
     assert "# Ops Sentinel Status: HEALTHY" in md
     assert "`919e9fc`" in md
     assert "Registered bots: `1`" in md
+
+
+def test_run_ops_sentinel_flags_journal_errors(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "swarm.db"
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_deploy_drift",
+        lambda ws: {"ok": True, "in_sync": True, "head": "abc1234", "origin_main": "abc1234"},
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_providers_and_recent_errors",
+        lambda cfg=None: {
+            "configured_providers": ["vertex"],
+            "missing_auth_providers": [],
+            "window_hours": 12.0,
+            "recent_runs": 1,
+            "recent_errors_by_provider": {},
+            "recent_failure_kinds": {},
+        },
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_journal_errors",
+        lambda: {
+            "available": True,
+            "error_count": 2,
+            "samples": ["pydantic_core.ValidationError: SubagentTaskResult"],
+        },
+    )
+
+    res = run_ops_sentinel(
+        workspace_dir=str(tmp_path),
+        db_path=db_path,
+        save_to_vault=False,
+        refresh_brief=True,
+    )
+    assert res["overall_status"] == "DEGRADED"
+    assert "journal_errors" in res["degraded_checks"]
+    brief = get_bot_brief(OPS_SENTINEL_SLUG, db_path=db_path)
+    assert brief is not None
+    assert "journal_errors=2" in brief["content"]

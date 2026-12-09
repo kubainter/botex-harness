@@ -185,6 +185,66 @@ def check_swarm_hygiene(db_path: Optional[Path] = None) -> Dict[str, Any]:
     }
 
 
+_JOURNAL_ERROR_MARKERS = (
+    "Traceback (most recent call last):",
+    "ValidationError",
+    "UnexpectedToolError",
+    "CRITICAL:",
+    "ERROR:",
+)
+
+
+def check_journal_errors(
+    service_name: str = "botex-cloud.service",
+    *,
+    window_hours: int = 12,
+    max_samples: int = 5,
+) -> Dict[str, Any]:
+    """Scan recent systemd journal lines for tracebacks/errors (read-only, masked)."""
+    from botex.tools.security import mask_secrets
+
+    try:
+        proc = subprocess.run(
+            [
+                "journalctl",
+                "-u",
+                service_name,
+                "--since",
+                f"{int(window_hours)} hours ago",
+                "--no-pager",
+                "-n",
+                "400",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {"available": False, "error_count": 0, "samples": []}
+
+    if proc.returncode != 0:
+        return {"available": False, "error_count": 0, "samples": []}
+
+    matched: List[str] = []
+    seen: set[str] = set()
+    total_matches = 0
+    for raw_line in proc.stdout.splitlines():
+        if not any(marker in raw_line for marker in _JOURNAL_ERROR_MARKERS):
+            continue
+        total_matches += 1
+        cleaned = mask_secrets(raw_line.strip())[:160]
+        if cleaned and cleaned not in seen and len(matched) < max_samples:
+            seen.add(cleaned)
+            matched.append(cleaned)
+
+    return {
+        "available": True,
+        "error_count": total_matches,
+        "samples": matched,
+    }
+
+
 def build_sentinel_status_markdown(report: Dict[str, Any]) -> str:
     """Render a compact, deterministic status report for the Memory Vault."""
     status = report.get("overall_status", "UNKNOWN")
@@ -224,6 +284,19 @@ def build_sentinel_status_markdown(report: Dict[str, Any]) -> str:
             f"- Registered bots: `{swarm.get('registered_bots', 0)}` | Active leases: `{swarm.get('active_leases', 0)}`",
         ]
     )
+
+    journal = report.get("journal") or {}
+    if journal.get("available"):
+        lines.extend(
+            [
+                "",
+                "## Journal Errors (12h)",
+                f"- Matched error/traceback lines: `{journal.get('error_count', 0)}`",
+            ]
+        )
+        for sample in journal.get("samples") or []:
+            lines.append(f"  - `{sample}`")
+
     return "\n".join(lines) + "\n"
 
 
@@ -247,12 +320,15 @@ def run_ops_sentinel(
     drift = check_deploy_drift(workspace_dir)
     providers = check_providers_and_recent_errors(cfg=cfg)
     swarm = check_swarm_hygiene(db_path=db_path)
+    journal = check_journal_errors()
 
     degraded: List[str] = []
     if not drift.get("in_sync"):
         degraded.append("deploy_drift")
     if providers.get("recent_errors_by_provider"):
         degraded.append("provider_errors")
+    if journal.get("available") and int(journal.get("error_count") or 0) > 0:
+        degraded.append("journal_errors")
 
     overall_status = "DEGRADED" if degraded else "HEALTHY"
     report: Dict[str, Any] = {
@@ -265,6 +341,7 @@ def run_ops_sentinel(
         "deploy_drift": drift,
         "providers": providers,
         "swarm": swarm,
+        "journal": journal,
         "registered": bool(reg.get("ok")),
     }
 
@@ -291,7 +368,8 @@ def run_ops_sentinel(
             f"Ops Sentinel ({overall_status} @ {now.strftime('%Y-%m-%d %H:%M UTC')}). "
             f"HEAD={drift.get('head') or '?'} (in_sync={drift.get('in_sync')}); "
             f"providers_ok={len(providers.get('configured_providers') or [])}; "
-            f"recent_12h_errors={sum((providers.get('recent_errors_by_provider') or {}).values())}. "
+            f"recent_12h_errors={sum((providers.get('recent_errors_by_provider') or {}).values())}; "
+            f"journal_errors={journal.get('error_count', 0)}. "
             f"Consult bot_consult('ops-sentinel', ...) or read vault note '{OPS_SENTINEL_MEMORY_ID}'."
         )
         try:

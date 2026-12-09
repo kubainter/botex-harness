@@ -128,7 +128,7 @@ targeted + integration tests.
 | `botex/ops/curator/telegram.py` | `TelegramNotifier`, `get_telegram_config`, `mask_telegram_token`, `format_curator_telegram_message`, `send_telegram_notification` | `test_curator.py` |
 | `botex/ops/maintenance.py` | `warm_provider_metadata`, `sweep_empty_chat_sessions`, `repair_frontmatter_ids`, `rotate_analytics_ledger`, `repair_dead_links`, `catalog_drift_report_path`, `+5 more` | `test_catalog_maintenance.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py`, `test_idle_backend_layers.py`, +1 more |
 | `botex/ops/migrate_projects.py` | `infer_project_from_note`, `migrate_memory_dir`, `consolidate_mangled_windows_dirs`, `ensure_projects_migrated`, `main` | `test_curator_and_migration_f4.py`, `test_curator_f7.py`, `test_memory_v2.py` |
-| `botex/ops/ops_sentinel.py` | `ensure_ops_sentinel_registered`, `check_deploy_drift`, `check_providers_and_recent_errors`, `check_swarm_hygiene`, `build_sentinel_status_markdown`, `run_ops_sentinel`, `+1 more` | `test_ops_sentinel.py` |
+| `botex/ops/ops_sentinel.py` | `ensure_ops_sentinel_registered`, `check_deploy_drift`, `check_providers_and_recent_errors`, `check_swarm_hygiene`, `check_journal_errors`, `build_sentinel_status_markdown`, `+2 more` | `test_ops_sentinel.py` |
 
 ### `botex.providers`
 
