@@ -179,11 +179,11 @@ class SubagentAttemptResult(TypedDict, total=False):
     model: str
     task_id: str
     status: str
-    failure_kind: str
+    failure_kind: Optional[str]
     duration_s: float
     cost_usd: float
     rolled_back: bool
-    rollback_verified: bool
+    rollback_verified: Optional[bool]
     zdr_enforced: bool
 
 
@@ -203,19 +203,19 @@ class SubagentTaskResult(TypedDict, total=False):
     ok: bool
     task_id: str
     status: str
-    failure_kind: str
+    failure_kind: Optional[str]
     message: str
     summary: str
     files_touched: list[str]
     exec_ran: bool
-    rollback_verified: bool
+    rollback_verified: Optional[bool]
     steps: int
     duration_s: float
     cost_usd: float
     lines_added: int
     lines_removed: int
     attempts: list[SubagentAttemptResult]
-    fallback_from: str
+    fallback_from: Optional[str]
     zdr_enforced: bool
     vault_memory_id: Optional[str]
     applied_skills: list[str]
