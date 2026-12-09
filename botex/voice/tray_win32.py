@@ -95,6 +95,15 @@ class _Win32ShellNotifyBackend:
         self._user32.RegisterClassExW.restype = wintypes.ATOM
         self._user32.LoadIconW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
         self._user32.LoadIconW.restype = wintypes.HICON
+        self._user32.LoadImageW.argtypes = [
+            wintypes.HINSTANCE,
+            wintypes.LPCWSTR,
+            wintypes.UINT,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        self._user32.LoadImageW.restype = wintypes.HICON
         self._user32.CreateWindowExW.argtypes = [
             wintypes.DWORD,
             wintypes.LPCWSTR,
@@ -142,6 +151,18 @@ class _Win32ShellNotifyBackend:
         self._ready = threading.Event()
         self._wnd_proc_ref = None
 
+    def _load_tray_icon(self) -> int:
+        from pathlib import Path
+
+        repo_root = Path(__file__).resolve().parents[2]
+        ico_path = repo_root / "web" / "public" / "favicon.ico"
+        if ico_path.is_file():
+            # IMAGE_ICON (1), LR_LOADFROMFILE (0x10) | LR_DEFAULTSIZE (0x40)
+            hicon = self._user32.LoadImageW(None, str(ico_path), 1, 0, 0, 0x50)
+            if hicon:
+                return int(hicon)
+        return int(self._user32.LoadIconW(None, 32512) or 0)  # IDI_APPLICATION
+
     def _build_nid(self, tooltip: str):
         from ctypes import wintypes
 
@@ -170,7 +191,7 @@ class _Win32ShellNotifyBackend:
         nid.uID = self._uid
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
         nid.uCallbackMessage = 0x8001  # WM_APP + 1
-        nid.hIcon = self._user32.LoadIconW(None, 32512)  # IDI_APPLICATION
+        nid.hIcon = self._load_tray_icon()
         nid.szTip = str(tooltip or "BoteX Ears")[:127]
         return nid
 
