@@ -199,5 +199,8 @@ jobs:
               exit 1
           fi
 
+          # Post-deploy Ops Sentinel refresh (advisory — never fails a healthy deploy)
+          sudo -u botex "$DEPLOY_PATH/.venv/bin/python" -m botex.ops.ops_sentinel --workspace "$DEPLOY_PATH" || true
+
           echo "Deployment successfully verified."
           EOF
