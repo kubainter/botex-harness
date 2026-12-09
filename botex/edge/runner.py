@@ -3979,20 +3979,31 @@ class EdgeHostDaemon:
         cost = payload.get("cost_usd")
         if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost):
             cost = 0.0
-        await _write_loopback_http_response(
-            writer,
-            200,
-            {
-                "ok": True,
-                "reply": mask_secrets(reply),
-                "session_id": sanitize_identifier(payload.get("session_id")) or session_id,
-                "degraded": payload.get("degraded") is True,
-                "cost_usd": max(0.0, float(cost)),
-                "latency_ms": int((time.monotonic() - t0) * 1000),
-                "model": mask_secrets(str(payload.get("model") or ""))[:128],
-                "ephemeral": payload.get("ephemeral") is not False,
-            },
-        )
+        resp_body: Dict[str, Any] = {
+            "ok": True,
+            "reply": mask_secrets(reply),
+            "session_id": sanitize_identifier(payload.get("session_id")) or session_id,
+            "degraded": payload.get("degraded") is True,
+            "cost_usd": max(0.0, float(cost)),
+            "latency_ms": int((time.monotonic() - t0) * 1000),
+            "model": mask_secrets(str(payload.get("model") or ""))[:128],
+            "ephemeral": payload.get("ephemeral") is not False,
+        }
+        raw_card = payload.get("action_card")
+        if isinstance(raw_card, dict) and str(raw_card.get("goal") or "").strip():
+            resp_body["action_card"] = {
+                "goal": mask_secrets(str(raw_card.get("goal") or ""))[:400],
+                "mode": "edit" if str(raw_card.get("mode") or "").lower() == "edit" else "readonly",
+                "target_harness": sanitize_identifier(
+                    str(raw_card.get("target_harness") or "botex")
+                )
+                or "botex",
+                "repo_hint": mask_secrets(str(raw_card.get("repo_hint") or ""))[:80],
+                "workspace_id": sanitize_identifier(str(raw_card.get("workspace_id") or "")),
+                "cost_hint": mask_secrets(str(raw_card.get("cost_hint") or ""))[:40],
+                "hold": True,
+            }
+        await _write_loopback_http_response(writer, 200, resp_body)
 
     async def _handle_loopback_client(
         self,
