@@ -33,6 +33,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from botex.voice.duplex import is_barge_in_phrase
 from botex.voice.types import (
     ALLOWED_VOICE_MODE_MAP,
     Intent,
@@ -456,6 +457,13 @@ def parse_voice_intent(
             raw_transcript_masked=masked,
             language=language,
             local_action=LOCAL_VOICE_COMMANDS[stripped_lower],
+        )
+    if is_barge_in_phrase(masked):
+        return Intent(
+            kind=IntentKind.LOCAL_ACTION,
+            raw_transcript_masked=masked,
+            language=language,
+            local_action="cancel",
         )
 
     if any(phrase in lowered for phrase in _STATUS_QUERY_PHRASES):
@@ -974,6 +982,261 @@ class VoiceIntentRouter:
             f"Nie udało się uzyskać odpowiedzi: {err}",
             DispatchOutcome("error", detail=err, http_status=status),
         )
+
+    @staticmethod
+    def _parse_assistant_sse_lines(
+        lines: Sequence[bytes | str] | Any,
+        on_delta: Optional[Callable[[str], None]] = None,
+    ) -> Tuple[int, Dict[str, Any]]:
+        """Parse loopback SSE lines (`event: delta|done|error`) into a final payload."""
+        event_name = ""
+        data_lines: List[str] = []
+        deltas: List[str] = []
+        final_body: Optional[Dict[str, Any]] = None
+        final_status = 200
+
+        def _flush_event() -> None:
+            nonlocal event_name, data_lines, final_body, final_status
+            if not data_lines:
+                event_name = ""
+                return
+            raw_data = "\n".join(data_lines)
+            data_lines = []
+            ev = event_name or "message"
+            event_name = ""
+            try:
+                parsed = json.loads(raw_data)
+            except json.JSONDecodeError:
+                return
+            if not isinstance(parsed, dict):
+                return
+            if ev == "delta":
+                piece = mask_secrets(str(parsed.get("delta") or ""))
+                if piece:
+                    deltas.append(piece)
+                    if on_delta is not None:
+                        try:
+                            on_delta(piece)
+                        except Exception:
+                            pass
+            elif ev == "done":
+                final_body = parsed
+                final_status = 200
+            elif ev == "error":
+                final_body = parsed
+                final_status = (
+                    503
+                    if parsed.get("offline") is True or parsed.get("error") == "offline"
+                    else 504
+                    if parsed.get("error") == "assistant_timeout"
+                    else 502
+                )
+
+        for raw_line in lines:
+            line = (
+                raw_line.decode("utf-8", errors="replace")
+                if isinstance(raw_line, (bytes, bytearray))
+                else str(raw_line)
+            )
+            line = line.rstrip("\r\n")
+            if not line:
+                _flush_event()
+                continue
+            if line.startswith(":"):
+                continue
+            if line.startswith("event:"):
+                event_name = line[6:].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].lstrip())
+        _flush_event()
+
+        if final_body is not None:
+            if final_body.get("ok") and not str(final_body.get("reply") or "").strip() and deltas:
+                final_body = dict(final_body)
+                final_body["reply"] = "".join(deltas)
+            return final_status, final_body
+        if deltas:
+            return 200, {"ok": True, "reply": "".join(deltas)}
+        return 502, {"ok": False, "error": "empty_stream"}
+
+    def _finalize_assistant_response(
+        self,
+        status: int,
+        body: Dict[str, Any],
+        *,
+        ws_id: str,
+    ) -> Tuple[str, DispatchOutcome]:
+        if status == 503 or bool(body.get("offline")) or body.get("error") == "offline":
+            return (
+                OFFLINE_CONVERSATION_REPLY_PL,
+                DispatchOutcome("offline", detail="offline", http_status=status or 503),
+            )
+        if status == 404:
+            return (
+                "Lokalny demon Edge nie obsługuje jeszcze trybu rozmowy.",
+                DispatchOutcome("legacy_daemon", detail=LEGACY_DAEMON_HINT, http_status=404),
+            )
+        if status == 504:
+            return (
+                "Chmura nie odpowiedziała na czas. Spróbuj ponownie.",
+                DispatchOutcome("error", detail="assistant_timeout", http_status=504),
+            )
+        if status == 200 and bool(body.get("ok")):
+            reply = mask_secrets(str(body.get("reply") or "").strip())
+            returned_sid = str(body.get("session_id") or "").strip()
+            with self._conversation_lock:
+                if returned_sid:
+                    self._conversation_session_id = returned_sid
+                self._conversation_last_ts = self._now()
+            model_name = mask_secrets(str(body.get("model") or ""))
+            raw_card = body.get("action_card")
+            if isinstance(raw_card, dict) and str(raw_card.get("goal") or "").strip():
+                card_goal = mask_secrets(str(raw_card.get("goal") or "").strip())[:400]
+                card_mode = (
+                    "edit"
+                    if str(raw_card.get("mode") or "").strip().lower() == "edit"
+                    else "readonly"
+                )
+                card_harness = str(raw_card.get("target_harness") or "botex").strip().lower()
+                if card_harness not in {"botex", "devin", "zcode", "claude", "codex"}:
+                    card_harness = "botex"
+                card_ws = str(raw_card.get("workspace_id") or ws_id or "").strip()
+                card_repo = _sanitize_repo_hint(str(raw_card.get("repo_hint") or ""))
+                card_cost = mask_secrets(str(raw_card.get("cost_hint") or "").strip())[:40]
+                oid = _new_voice_order_id()
+                proposed = WorkOrderDraft(
+                    order_id=oid,
+                    goal=card_goal,
+                    mode_request=card_mode,
+                    target_harness=card_harness,
+                    workspace_id=card_ws,
+                    repo_hint=card_repo,
+                    hold=True,
+                    idempotency_key=f"voice-card:{oid}",
+                )
+                return (
+                    reply or f"Przygotowałem propozycję zlecenia: {card_goal}",
+                    DispatchOutcome(
+                        "action_proposed",
+                        order_id=oid,
+                        detail=model_name,
+                        http_status=200,
+                        proposed_draft=proposed,
+                        cost_hint=card_cost,
+                    ),
+                )
+            return (
+                reply or "Gotowe.",
+                DispatchOutcome("answered", detail=model_name, http_status=200),
+            )
+        err = mask_secrets(str(body.get("error") or body.get("detail") or f"http_{status}"))
+        return (
+            f"Nie udało się uzyskać odpowiedzi: {err}",
+            DispatchOutcome("error", detail=err, http_status=status),
+        )
+
+    def send_assistant_chat_stream(
+        self,
+        text: str,
+        *,
+        on_delta: Optional[Callable[[str], None]] = None,
+        workspace_id: str = "",
+        locale: str = "pl-PL",
+    ) -> Tuple[str, DispatchOutcome]:
+        """Stream conversational reply from local Edge Daemon POST /assistant/chat.
+
+        Emits masked text deltas via ``on_delta`` as they arrive over loopback
+        SSE and gracefully falls back to single-shot JSON when using an
+        injected transport or an older daemon.
+        """
+        if self._injected_transport is not None:
+            reply, outcome = self.send_assistant_chat(
+                text, workspace_id=workspace_id, locale=locale
+            )
+            if outcome.status == "answered" and reply and on_delta is not None:
+                try:
+                    on_delta(reply)
+                except Exception:
+                    pass
+            return reply, outcome
+
+        masked_text = mask_secrets((text or "").strip())
+        if not masked_text:
+            return "", DispatchOutcome("rejected", detail="empty_transcript")
+
+        info = discover_edge_daemon(self._swarm_home)
+        if info is None:
+            return (
+                OFFLINE_CONVERSATION_REPLY_PL,
+                DispatchOutcome("offline", detail="edge_daemon_offline", http_status=503),
+            )
+
+        now_ts = self._now()
+        with self._conversation_lock:
+            if (
+                self._conversation_session_id
+                and (now_ts - self._conversation_last_ts) > self._conversation_session_ttl_s
+            ):
+                self._conversation_session_id = ""
+            active_session_id = self._conversation_session_id
+
+        ws_id = str(workspace_id or "").strip() or (
+            info.workspace_ids[0] if info.workspace_ids else ""
+        )
+        payload: Dict[str, Any] = {
+            "text": masked_text,
+            "locale": str(locale or "pl-PL"),
+            "stream": True,
+        }
+        if active_session_id:
+            payload["session_id"] = active_session_id
+        if ws_id:
+            payload["workspace_id"] = ws_id
+
+        url = f"http://127.0.0.1:{info.port}/assistant/chat"
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream",
+                "X-Loopback-Token": info.token,
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self._assistant_timeout_s) as resp:
+                status = int(resp.status)
+                ctype = str(resp.headers.get("Content-Type") or "").lower()
+                if "text/event-stream" in ctype:
+                    st, body = self._parse_assistant_sse_lines(resp, on_delta=on_delta)
+                    return self._finalize_assistant_response(st, body, ws_id=ws_id)
+                raw = resp.read().decode("utf-8", errors="replace")
+                body = json.loads(raw) if raw.strip() else {}
+                reply, outcome = self._finalize_assistant_response(
+                    status, body if isinstance(body, dict) else {}, ws_id=ws_id
+                )
+                if outcome.status == "answered" and reply and on_delta is not None:
+                    try:
+                        on_delta(reply)
+                    except Exception:
+                        pass
+                return reply, outcome
+        except urllib.error.HTTPError as exc:
+            try:
+                raw = exc.read().decode("utf-8", errors="replace")
+                body = json.loads(raw) if raw.strip() else {}
+            except Exception:
+                body = {}
+            return self._finalize_assistant_response(
+                int(exc.code), body if isinstance(body, dict) else {}, ws_id=ws_id
+            )
+        except Exception:
+            return (
+                OFFLINE_CONVERSATION_REPLY_PL,
+                DispatchOutcome("offline", detail="loopback_unreachable", http_status=503),
+            )
 
     def confirm_draft(self, draft: WorkOrderDraft) -> DispatchOutcome:
         """Promote a confirmed Action Card draft into a real QUEUED WorkOrder via /orders.

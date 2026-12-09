@@ -25,6 +25,8 @@ MENU_ID_DAEMON_STATUS = 1004
 MENU_ID_QUIT = 1005
 MENU_ID_SWARM_WATCH_DND = 1006
 MENU_ID_SWARM_WATCH_PRIVACY = 1007
+MENU_ID_HEADPHONE_MODE = 1008
+MENU_ID_MULTI_TURN = 1009
 
 
 @dataclass(frozen=True)
@@ -118,6 +120,8 @@ class Win32TrayController:
         on_quit: Optional[Callable[[], None]] = None,
         on_dnd_toggle: Optional[Callable[[bool], None]] = None,
         on_privacy_toggle: Optional[Callable[[bool], None]] = None,
+        on_headphone_toggle: Optional[Callable[[bool], None]] = None,
+        on_multi_turn_toggle: Optional[Callable[[bool], None]] = None,
         backend: Optional[TrayBackend] = None,
     ) -> None:
         self._on_mode_change = on_mode_change
@@ -125,12 +129,16 @@ class Win32TrayController:
         self._on_quit = on_quit
         self._on_dnd_toggle = on_dnd_toggle
         self._on_privacy_toggle = on_privacy_toggle
+        self._on_headphone_toggle = on_headphone_toggle
+        self._on_multi_turn_toggle = on_multi_turn_toggle
         self._backend = backend
         self._lock = threading.Lock()
         self._mode: ActivationMode = ActivationMode.PTT
         self._daemon_connected: bool = False
         self._dnd: bool = False
         self._bystander_privacy: bool = False
+        self._headphone_mode: bool = False
+        self._multi_turn_enabled: bool = False
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -144,6 +152,16 @@ class Win32TrayController:
         with self._lock:
             return self._bystander_privacy
 
+    @property
+    def headphone_mode(self) -> bool:
+        with self._lock:
+            return self._headphone_mode
+
+    @property
+    def multi_turn_enabled(self) -> bool:
+        with self._lock:
+            return self._multi_turn_enabled
+
     def set_dnd(self, enabled: bool) -> None:
         with self._lock:
             self._dnd = bool(enabled)
@@ -151,6 +169,14 @@ class Win32TrayController:
     def set_bystander_privacy(self, enabled: bool) -> None:
         with self._lock:
             self._bystander_privacy = bool(enabled)
+
+    def set_headphone_mode(self, enabled: bool) -> None:
+        with self._lock:
+            self._headphone_mode = bool(enabled)
+
+    def set_multi_turn_enabled(self, enabled: bool) -> None:
+        with self._lock:
+            self._multi_turn_enabled = bool(enabled)
 
     @property
     def mode(self) -> ActivationMode:
@@ -176,6 +202,8 @@ class Win32TrayController:
             connected = self._daemon_connected
             dnd = self._dnd
             privacy = self._bystander_privacy
+            headphone = self._headphone_mode
+            multi_turn = self._multi_turn_enabled
         return [
             TrayMenuItem(
                 MENU_ID_MODE_PTT,
@@ -185,7 +213,7 @@ class Win32TrayController:
             ),
             TrayMenuItem(
                 MENU_ID_MODE_WAKE_SOON,
-                "Mode: Wake-Word 'BoteX' (Soon)",
+                "Mode: Wake-Word 'BoteX' (Opt-In)",
                 enabled=False,
                 checked=False,
             ),
@@ -194,6 +222,18 @@ class Win32TrayController:
                 "Mode: Muted",
                 enabled=True,
                 checked=(mode == ActivationMode.MUTED),
+            ),
+            TrayMenuItem(
+                MENU_ID_HEADPHONE_MODE,
+                "Duplex: Headphone Mode (Echo-Gate Bypass)",
+                enabled=True,
+                checked=headphone,
+            ),
+            TrayMenuItem(
+                MENU_ID_MULTI_TURN,
+                "Duplex: Multi-Turn Follow-Up Window",
+                enabled=True,
+                checked=multi_turn,
             ),
             TrayMenuItem(
                 MENU_ID_SWARM_WATCH_DND,
@@ -263,6 +303,20 @@ class Win32TrayController:
             if self._on_privacy_toggle is not None:
                 self._on_privacy_toggle(new_val)
             return True
+        if item_id == MENU_ID_HEADPHONE_MODE:
+            with self._lock:
+                self._headphone_mode = not self._headphone_mode
+                new_val = self._headphone_mode
+            if self._on_headphone_toggle is not None:
+                self._on_headphone_toggle(new_val)
+            return True
+        if item_id == MENU_ID_MULTI_TURN:
+            with self._lock:
+                self._multi_turn_enabled = not self._multi_turn_enabled
+                new_val = self._multi_turn_enabled
+            if self._on_multi_turn_toggle is not None:
+                self._on_multi_turn_toggle(new_val)
+            return True
         if item_id == MENU_ID_DAEMON_STATUS:
             if self._on_daemon_status is not None:
                 self._on_daemon_status()
@@ -301,9 +355,11 @@ class Win32TrayController:
 
 __all__ = [
     "MENU_ID_DAEMON_STATUS",
+    "MENU_ID_HEADPHONE_MODE",
     "MENU_ID_MODE_MUTED",
     "MENU_ID_MODE_PTT",
     "MENU_ID_MODE_WAKE_SOON",
+    "MENU_ID_MULTI_TURN",
     "MENU_ID_QUIT",
     "MENU_ID_SWARM_WATCH_DND",
     "MENU_ID_SWARM_WATCH_PRIVACY",

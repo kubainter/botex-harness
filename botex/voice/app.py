@@ -10,7 +10,7 @@ import shutil
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from botex.edge.runner import default_swarm_home
 from botex.server.config import load_config
@@ -129,10 +129,32 @@ class BotexEarsApp:
         swarm_watch_policy: Optional[Any] = None,
         pwa_base_url: str = "",
         open_url_fn: Optional[Callable[[str], None]] = None,
+        duplex_policy: Optional[Any] = None,
+        wake_word_trigger: Optional[Any] = None,
     ) -> None:
+        from botex.voice.duplex import (
+            DuplexPolicy,
+            EchoGate,
+            MultiTurnWindow,
+            TTSQueuePlayer,
+        )
         from botex.voice.swarm_watch import SwarmWatchFilter, SwarmWatchPolicy
+        from botex.voice.triggers import WakeWordTrigger
 
         self.swarm_home = Path(swarm_home) if swarm_home is not None else default_swarm_home()
+        if isinstance(duplex_policy, DuplexPolicy):
+            self.duplex_policy = duplex_policy
+        else:
+            self.duplex_policy = DuplexPolicy.from_env()
+        self.echo_gate = EchoGate(
+            headphone_mode=self.duplex_policy.headphone_mode,
+            aec_verified=self.duplex_policy.aec_verified,
+        )
+        self.multi_turn = MultiTurnWindow(
+            enabled=self.duplex_policy.multi_turn_enabled,
+            window_s=self.duplex_policy.multi_turn_window_s,
+            max_auto_turns=self.duplex_policy.max_auto_turns,
+        )
         if isinstance(swarm_watch_policy, SwarmWatchPolicy):
             sw_policy = swarm_watch_policy
         elif isinstance(swarm_watch_policy, dict):
@@ -149,6 +171,22 @@ class BotexEarsApp:
         self.router = router or VoiceIntentRouter(swarm_home=self.swarm_home)
         self.tts: Optional[TTSProtocol] = tts or _build_default_tts(
             backend=tts_backend, voice=tts_voice, model_path=piper_model_path
+        )
+        self.tts_queue: Optional[TTSQueuePlayer] = (
+            TTSQueuePlayer(
+                self.tts,
+                echo_gate=self.echo_gate,
+                on_playback_done=self._on_tts_playback_done,
+            )
+            if self.tts is not None
+            else None
+        )
+        self.wake_word_trigger: Optional[WakeWordTrigger] = wake_word_trigger or (
+            WakeWordTrigger(
+                phrase=self.duplex_policy.wake_word_phrase,
+                enabled=self.duplex_policy.wake_word_enabled,
+                echo_gate=self.echo_gate,
+            )
         )
         if earcons is None:
             default_earcons_on = earcons_enabled_from_env() and not os.environ.get(
@@ -184,7 +222,13 @@ class BotexEarsApp:
             on_quit=self.stop,
             on_dnd_toggle=self.set_swarm_watch_dnd,
             on_privacy_toggle=self.set_swarm_watch_privacy,
+            on_headphone_toggle=self.set_headphone_mode,
+            on_multi_turn_toggle=self.set_multi_turn_enabled,
         )
+        if hasattr(self.tray, "set_headphone_mode"):
+            self.tray.set_headphone_mode(self.duplex_policy.headphone_mode)
+        if hasattr(self.tray, "set_multi_turn_enabled"):
+            self.tray.set_multi_turn_enabled(self.duplex_policy.multi_turn_enabled)
         self._foreground_title_fn = foreground_title_fn
         self._workspace_id = workspace_id
         self._workspace_is_git = workspace_is_git
@@ -217,12 +261,49 @@ class BotexEarsApp:
         self.tray.set_daemon_connected(connected)
         return connected
 
+    def set_headphone_mode(self, enabled: bool) -> None:
+        self.echo_gate.set_headphone_mode(bool(enabled))
+        if hasattr(self.tray, "set_headphone_mode"):
+            self.tray.set_headphone_mode(bool(enabled))
+
+    def set_multi_turn_enabled(self, enabled: bool) -> None:
+        self.multi_turn.set_enabled(bool(enabled))
+        if hasattr(self.tray, "set_multi_turn_enabled"):
+            self.tray.set_multi_turn_enabled(bool(enabled))
+
+    def barge_in(self) -> bool:
+        """Interrupt active/queued TTS immediately and release the echo gate."""
+        was_speaking = self.echo_gate.is_speaking or (
+            self.tts_queue is not None and self.tts_queue.is_speaking
+        )
+        self.multi_turn.close()
+        self._pending_draft = None
+        if self.tts_queue is not None:
+            self.tts_queue.cancel()
+        elif self.tts is not None:
+            self.tts.cancel()
+        self.echo_gate.set_speaking(False)
+        return was_speaking
+
+    def _on_tts_playback_done(self, cancelled: bool) -> None:
+        if cancelled or self.mode == ActivationMode.MUTED:
+            self.multi_turn.close()
+            return
+        if self.multi_turn.open():
+            self.osd.post_card(
+                OSDContractCard(
+                    state=VoiceEventName.LISTENING,
+                    title="BoteX — Słucham dalej…",
+                    body="Powiedz kolejne pytanie lub poczekaj na zakończenie.",
+                    countdown_s=int(round(self.multi_turn.window_s)),
+                    metadata={"multi_turn_followup": True},
+                )
+            )
+
     def cancel_active(self) -> None:
         if self.recorder.is_recording:
             self.recorder.stop()
-        if self.tts is not None:
-            self.tts.cancel()
-        self._pending_draft = None
+        self.barge_in()
         self.osd.post_hide()
 
     def confirm_active(self) -> None:
@@ -337,15 +418,30 @@ class BotexEarsApp:
             return None
 
         if event.kind == TriggerKind.PTT_PRESS:
-            self._pending_draft = None
-            if self.tts is not None:
-                self.tts.cancel()
+            self.barge_in()
+            self.multi_turn.reset_session()
             self.earcons.play("listen_start")
             self.osd.post_card(
                 OSDContractCard(
                     state=VoiceEventName.LISTENING,
                     title="BoteX Ears — Listening",
                     body="Release hotkey to transcribe...",
+                )
+            )
+            self.recorder.start()
+            return None
+
+        if event.kind == TriggerKind.WAKE_WORD:
+            if not self.echo_gate.allow_mic_capture():
+                return None
+            self.barge_in()
+            self.multi_turn.reset_session()
+            self.earcons.play("listen_start")
+            self.osd.post_card(
+                OSDContractCard(
+                    state=VoiceEventName.LISTENING,
+                    title="BoteX — Słucham (Wake-Word)",
+                    body="Mów teraz…",
                 )
             )
             self.recorder.start()
@@ -410,11 +506,54 @@ class BotexEarsApp:
         cleaned = (text or "").strip()
         if not cleaned:
             return
-        self.tts.speak(cleaned)
+        self.echo_gate.set_speaking(True)
+        try:
+            self.tts.speak(cleaned)
+        finally:
+            self.echo_gate.set_speaking(False)
+        self._on_tts_playback_done(False)
+
+    def stream_conversation_turn(
+        self,
+        text: str,
+        *,
+        workspace_id: str = "",
+        locale: str = "pl-PL",
+    ) -> Tuple[str, DispatchOutcome]:
+        """Stream a conversational reply into sentence-chunked TTS playback."""
+        from botex.voice.duplex import SentenceStreamBuffer
+
+        buf = SentenceStreamBuffer(
+            min_chars=self.duplex_policy.min_sentence_chars,
+            max_chars=self.duplex_policy.max_sentence_chars,
+        )
+        gen: Optional[int] = None
+        if self.tts_queue is not None and self.duplex_policy.streaming_tts:
+            gen = self.tts_queue.start_stream()
+
+        def _on_delta(piece: str) -> None:
+            if gen is None or self.tts_queue is None:
+                return
+            for sentence in buf.feed(piece):
+                self.tts_queue.enqueue(sentence, generation=gen)
+
+        reply, outcome = self.router.send_assistant_chat_stream(
+            text,
+            on_delta=_on_delta,
+            workspace_id=workspace_id or self._workspace_id,
+            locale=locale,
+        )
+        if gen is not None and self.tts_queue is not None:
+            for tail in buf.flush():
+                self.tts_queue.enqueue(tail, generation=gen)
+            self.tts_queue.finish_stream(gen)
+        elif reply and self.tts is not None:
+            self._speak_reply(reply)
+        return reply, outcome
 
     def _present_outcome(self, intent: Intent, outcome: DispatchOutcome) -> None:
         if intent.kind == IntentKind.LOCAL_ACTION:
-            if intent.local_action == "cancel_tts":
+            if intent.local_action in ("cancel_tts", "cancel"):
                 self.cancel_active()
                 return
             reply = intent.reply_text or "Gotowe."
@@ -780,11 +919,21 @@ class BotexEarsApp:
             self.trigger.stop()
         except Exception:
             pass
+        if self.wake_word_trigger is not None:
+            try:
+                self.wake_word_trigger.stop()
+            except Exception:
+                pass
         try:
             self.tray.stop()
         except Exception:
             pass
-        if self.tts is not None:
+        if self.tts_queue is not None:
+            try:
+                self.tts_queue.shutdown()
+            except Exception:
+                pass
+        elif self.tts is not None:
             try:
                 self.tts.shutdown()
             except Exception:
@@ -801,6 +950,26 @@ def _voice_tts_settings() -> Dict[str, Any]:
         "configured_backend": str(voice_cfg.get("tts_backend") or "auto"),
         "tts_voice": str(voice_cfg.get("tts_voice") or DEFAULT_PIPER_VOICE),
         "piper_model_path": voice_cfg.get("piper_model_path") or None,
+    }
+
+
+def _duplex_doctor_report() -> Dict[str, Any]:
+    from botex.voice.duplex import DuplexPolicy
+    from botex.voice.triggers import OpenWakeWordAdapter
+
+    policy = DuplexPolicy.from_env()
+    oww_installed = OpenWakeWordAdapter.is_package_installed()
+    return {
+        "ok": True,
+        "streaming_tts": policy.streaming_tts,
+        "echo_gate_active": not (policy.headphone_mode or policy.aec_verified),
+        "headphone_mode": policy.headphone_mode,
+        "aec_verified": policy.aec_verified,
+        "multi_turn_enabled": policy.multi_turn_enabled,
+        "multi_turn_window_s": policy.multi_turn_window_s,
+        "wake_word_enabled": policy.wake_word_enabled,
+        "wake_word_phrase": policy.wake_word_phrase,
+        "openwakeword_installed": oww_installed,
     }
 
 
@@ -888,6 +1057,7 @@ def run_doctor(
             "active_backend": "webview" if webview_probe["available"] else "tk",
             "detail": webview_probe["detail"],
         },
+        "duplex": _duplex_doctor_report(),
     }
     all_ok = (
         probes["platform"]["ok"]

@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, Optional, Protocol
+from typing import Any, Callable, Optional, Protocol
 
 from botex.voice.types import TriggerEvent, TriggerKind
 
@@ -307,12 +307,122 @@ class HotkeyTrigger:
             self._ptt_active.release()
 
 
-class WakeWordTrigger:
-    """Reserved Phase 3.1 `"BoteX"` wake-word trigger slot implementing `TriggerSource`."""
+class WakeWordDetectorProtocol(Protocol):
+    """Pluggable local wake-word scorer (e.g. openWakeWord ONNX or test stub)."""
 
-    def __init__(self, phrase: str = "BoteX") -> None:
-        self.phrase = phrase
+    def score(self, pcm_frame: Any) -> float: ...
+
+    def reset(self) -> None: ...
+
+
+class OpenWakeWordAdapter:
+    """Lazy-imported optional `openwakeword` ONNX adapter.
+
+    Never imports `openwakeword` at module import time so CI and non-wake-word
+    installations stay zero-dependency.
+    """
+
+    def __init__(self, *, model_paths: Optional[list[str]] = None) -> None:
+        self._model_paths = list(model_paths) if model_paths else None
+        self._model: Any = None
+        self._available: Optional[bool] = None
+        self._last_error: str = ""
+
+    @property
+    def last_error(self) -> str:
+        return self._last_error
+
+    @classmethod
+    def is_package_installed(cls) -> bool:
+        try:
+            import importlib.util
+
+            return importlib.util.find_spec("openwakeword") is not None
+        except Exception:
+            return False
+
+    def _ensure_model(self) -> Any:
+        if self._model is not None:
+            return self._model
+        try:
+            from openwakeword.model import Model as _OWWModel  # type: ignore[import-not-found]
+
+            kwargs: dict[str, Any] = {}
+            if self._model_paths:
+                kwargs["wakeword_models"] = self._model_paths
+            self._model = _OWWModel(**kwargs)
+            self._available = True
+            return self._model
+        except Exception as exc:
+            self._available = False
+            self._last_error = f"{type(exc).__name__}: {exc}"
+            return None
+
+    def score(self, pcm_frame: Any) -> float:
+        model = self._ensure_model()
+        if model is None:
+            return 0.0
+        try:
+            preds = model.predict(pcm_frame)
+            if isinstance(preds, dict) and preds:
+                return float(max(float(v) for v in preds.values()))
+        except Exception as exc:
+            self._last_error = f"{type(exc).__name__}: {exc}"
+        return 0.0
+
+    def reset(self) -> None:
+        if self._model is not None and hasattr(self._model, "reset"):
+            try:
+                self._model.reset()
+            except Exception:
+                pass
+
+
+class WakeWordTrigger:
+    """Optional, opt-in local `"BoteX"` wake-word trigger (Phase 3.1 / Plan 073).
+
+    Disabled by default (`enabled=False`) so PTT always remains the primary
+    low-CPU trigger. Respects `echo_gate` (when supplied) so TTS playback cannot
+    self-trigger wake-word detection without explicit headphone/AEC mode.
+    """
+
+    def __init__(
+        self,
+        phrase: str = "BoteX",
+        *,
+        enabled: bool = False,
+        threshold: float = 0.55,
+        cooldown_s: float = 1.5,
+        detector: Optional[WakeWordDetectorProtocol] = None,
+        echo_gate: Any = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.phrase = (phrase or "BoteX").strip() or "BoteX"
+        self._enabled = bool(enabled)
+        self._threshold = max(0.05, min(0.99, float(threshold)))
+        self._cooldown_s = max(0.2, float(cooldown_s))
+        self._detector: Optional[WakeWordDetectorProtocol] = detector
+        self._echo_gate = echo_gate
+        self._clock = clock
         self._on_trigger: Optional[Callable[[TriggerEvent], None]] = None
+        self._running = False
+        self._last_trigger_ts: float = -1e9
+        self._suppressed_by_echo_gate: int = 0
+        self._lock = threading.Lock()
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    @property
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._running
+
+    @property
+    def suppressed_by_echo_gate(self) -> int:
+        with self._lock:
+            return self._suppressed_by_echo_gate
 
     def register_handlers(
         self,
@@ -321,13 +431,66 @@ class WakeWordTrigger:
     ) -> None:
         self._on_trigger = on_trigger
 
-    def start(self) -> None:
-        raise NotImplementedError(
-            f"WakeWordTrigger ({self.phrase!r}) is reserved for Phase 3.1; use HotkeyTrigger (PTT)."
-        )
+    def start(self) -> bool:
+        """Start wake-word listener when opt-in enabled and a detector is available."""
+        with self._lock:
+            if not self._enabled:
+                self._running = False
+                return False
+            if self._detector is None:
+                if not OpenWakeWordAdapter.is_package_installed():
+                    self._running = False
+                    return False
+                self._detector = OpenWakeWordAdapter()
+            self._running = True
+            return True
 
     def stop(self) -> None:
-        return None
+        with self._lock:
+            self._running = False
+            det = self._detector
+        if det is not None:
+            try:
+                det.reset()
+            except Exception:
+                pass
+
+    def process_audio_frame(self, pcm_frame: Any) -> bool:
+        """Score one audio frame; emit `TriggerKind.WAKE_WORD` on gated hit."""
+        with self._lock:
+            if not self._enabled or not self._running or self._detector is None:
+                return False
+            detector = self._detector
+
+        if self._echo_gate is not None and not self._echo_gate.allow_mic_capture():
+            with self._lock:
+                self._suppressed_by_echo_gate += 1
+            return False
+
+        now = self._clock()
+        with self._lock:
+            if (now - self._last_trigger_ts) < self._cooldown_s:
+                return False
+
+        try:
+            score = float(detector.score(pcm_frame))
+        except Exception:
+            return False
+        if score < self._threshold:
+            return False
+
+        with self._lock:
+            self._last_trigger_ts = now
+        cb = self._on_trigger
+        if cb is not None:
+            cb(
+                TriggerEvent(
+                    kind=TriggerKind.WAKE_WORD,
+                    timestamp_s=now,
+                    detail=f"{self.phrase}:{score:.2f}",
+                )
+            )
+        return True
 
 
 __all__ = [
@@ -345,6 +508,8 @@ __all__ = [
     "HotkeyRegistrationError",
     "HotkeyTrigger",
     "MIN_PTT_HOLD_S",
+    "OpenWakeWordAdapter",
+    "WakeWordDetectorProtocol",
     "WakeWordTrigger",
     "Win32HotkeyAPI",
 ]

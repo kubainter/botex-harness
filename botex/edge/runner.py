@@ -3858,10 +3858,29 @@ class EdgeHostDaemon:
 
     # -- Voice Conversation Lane (Plan 070) -----------------------------------
 
+    @staticmethod
+    def _push_stream_event(entry: Dict[str, Any], event: Optional[Dict[str, Any]]) -> None:
+        sq = entry.get("stream_queue")
+        if sq is None:
+            return
+        try:
+            if sq.full():
+                try:
+                    sq.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            sq.put_nowait(event)
+        except Exception:
+            pass
+
     def _settle_assistant_chat(self, request_id: str, payload: Dict[str, Any]) -> None:
-        fut = (self._pending_assistant_chats.get(request_id) or {}).get("future")
+        entry = self._pending_assistant_chats.get(request_id) or {}
+        fut = entry.get("future")
         if fut is not None and not fut.done():
             fut.set_result(payload)
+        if entry.get("stream_queue") is not None:
+            self._push_stream_event(entry, {"_settled": True, "payload": dict(payload)})
+            self._push_stream_event(entry, None)
 
     def _fail_pending_assistant_chats(self, agent: Any = None) -> None:
         """Fail every pending voice turn (optionally one agent's) as offline."""
@@ -3918,7 +3937,9 @@ class EdgeHostDaemon:
         if ftype == "assistant_chat_delta":
             delta = frame.get("delta")
             if isinstance(delta, str) and delta:
-                entry["deltas"].append(delta)
+                masked_delta = mask_secrets(delta)
+                entry["deltas"].append(masked_delta)
+                self._push_stream_event(entry, {"event": "delta", "delta": masked_delta})
         elif ftype == "assistant_chat_error":
             self._settle_assistant_chat(
                 request_id,
@@ -4034,6 +4055,8 @@ class EdgeHostDaemon:
         self,
         writer: asyncio.StreamWriter,
         body_obj: Dict[str, Any],
+        *,
+        accept_sse: bool = False,
     ) -> None:
         raw_text = body_obj.get("text")
         if not isinstance(raw_text, str) or not raw_text.strip():
@@ -4057,9 +4080,18 @@ class EdgeHostDaemon:
             if isinstance(raw_locale, str) and _ASSISTANT_LOCALE_RE.fullmatch(raw_locale.strip())
             else _ASSISTANT_DEFAULT_LOCALE
         )
+        stream_requested = bool(body_obj.get("stream")) or bool(accept_sse)
         request_id = str(uuid.uuid4())
         fut: asyncio.Future[Dict[str, Any]] = asyncio.get_running_loop().create_future()
-        entry: Dict[str, Any] = {"future": fut, "deltas": [], "agent": agent}
+        stream_q: Optional[asyncio.Queue[Optional[Dict[str, Any]]]] = (
+            asyncio.Queue(maxsize=256) if stream_requested else None
+        )
+        entry: Dict[str, Any] = {
+            "future": fut,
+            "deltas": [],
+            "agent": agent,
+            "stream_queue": stream_q,
+        }
         self._pending_assistant_chats[request_id] = entry
         frame = {
             "type": _ASSISTANT_CHAT_REQ_TYPE,
@@ -4072,6 +4104,14 @@ class EdgeHostDaemon:
             "profile": _ASSISTANT_PROFILE,
         }
         t0 = time.monotonic()
+        if stream_requested and stream_q is not None:
+            try:
+                await self._stream_loopback_assistant_chat(
+                    writer, agent, ws, frame, entry, stream_q, session_id, t0
+                )
+            finally:
+                self._pending_assistant_chats.pop(request_id, None)
+            return
         try:
             payload = await asyncio.wait_for(
                 self._assistant_chat_roundtrip(agent, ws, frame, fut),
@@ -4085,6 +4125,98 @@ class EdgeHostDaemon:
         finally:
             self._pending_assistant_chats.pop(request_id, None)
         await self._write_assistant_chat_result(writer, payload, entry, session_id, t0)
+
+    async def _stream_loopback_assistant_chat(
+        self,
+        writer: asyncio.StreamWriter,
+        agent: Any,
+        ws: Any,
+        frame: Dict[str, Any],
+        entry: Dict[str, Any],
+        stream_q: "asyncio.Queue[Optional[Dict[str, Any]]]",
+        session_id: str,
+        t0: float,
+    ) -> None:
+        """Stream ``assistant_chat_delta`` / ``done`` / ``error`` frames over loopback SSE."""
+        try:
+            await agent._send_json(ws, frame, priority=QOS_PRIORITY_CONTROL)
+        except Exception:
+            await _write_loopback_http_response(writer, 503, dict(_ASSISTANT_OFFLINE_REPLY))
+            return
+
+        sse_headers = (
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: text/event-stream; charset=utf-8\r\n"
+            "Cache-Control: no-cache\r\n"
+            "Connection: close\r\n"
+            "\r\n"
+        )
+        writer.write(sse_headers.encode("ascii"))
+        await writer.drain()
+
+        deadline = t0 + self._assistant_chat_timeout_s
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                err_data = json.dumps({"ok": False, "error": "assistant_timeout"})
+                writer.write(f"event: error\ndata: {err_data}\n\n".encode("utf-8"))
+                await writer.drain()
+                return
+            try:
+                item = await asyncio.wait_for(stream_q.get(), timeout=rem)
+            except asyncio.TimeoutError:
+                err_data = json.dumps({"ok": False, "error": "assistant_timeout"})
+                writer.write(f"event: error\ndata: {err_data}\n\n".encode("utf-8"))
+                await writer.drain()
+                return
+            if item is None:
+                return
+            if item.get("event") == "delta":
+                delta_payload = json.dumps({"delta": item.get("delta") or ""}, ensure_ascii=False)
+                writer.write(f"event: delta\ndata: {delta_payload}\n\n".encode("utf-8"))
+                await writer.drain()
+                continue
+            if item.get("_settled"):
+                payload = item.get("payload") or {}
+                if payload.get("offline") is True:
+                    err_data = json.dumps(dict(_ASSISTANT_OFFLINE_REPLY), ensure_ascii=False)
+                    writer.write(f"event: error\ndata: {err_data}\n\n".encode("utf-8"))
+                    await writer.drain()
+                    return
+                if payload.get("ok") is False:
+                    err_data = json.dumps(
+                        {
+                            "ok": False,
+                            "error": payload.get("error") or "assistant_error",
+                            "detail": payload.get("detail") or "",
+                        },
+                        ensure_ascii=False,
+                    )
+                    writer.write(f"event: error\ndata: {err_data}\n\n".encode("utf-8"))
+                    await writer.drain()
+                    return
+                reply = payload.get("reply")
+                if not isinstance(reply, str) or not reply.strip():
+                    reply = "".join(entry.get("deltas") or [])
+                cost = payload.get("cost_usd")
+                if (
+                    isinstance(cost, bool)
+                    or not isinstance(cost, (int, float))
+                    or not math.isfinite(cost)
+                ):
+                    cost = 0.0
+                done_body: Dict[str, Any] = {
+                    "ok": True,
+                    "reply": mask_secrets(reply),
+                    "session_id": sanitize_identifier(payload.get("session_id")) or session_id,
+                    "model": mask_secrets(str(payload.get("model") or "")),
+                    "cost_usd": float(cost),
+                    "latency_ms": int((time.monotonic() - t0) * 1000),
+                }
+                done_data = json.dumps(done_body, ensure_ascii=False)
+                writer.write(f"event: done\ndata: {done_data}\n\n".encode("utf-8"))
+                await writer.drain()
+                return
 
     @staticmethod
     async def _write_assistant_chat_result(
@@ -4345,7 +4477,8 @@ class EdgeHostDaemon:
                 return
 
             if method == "POST" and path_only.startswith("/assistant/chat"):
-                await self._handle_loopback_assistant_chat(writer, body_obj)
+                accept_sse = "text/event-stream" in headers.get("accept", "").lower()
+                await self._handle_loopback_assistant_chat(writer, body_obj, accept_sse=accept_sse)
                 return
 
             if method == "GET" and path_only.startswith("/assistant/events"):
