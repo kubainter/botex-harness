@@ -47,6 +47,7 @@ from botex.voice.types import (
     TriggerSource,
     TTSProtocol,
     VoiceEventName,
+    WorkOrderDraft,
 )
 
 try:
@@ -188,6 +189,11 @@ class BotexEarsApp:
     def refresh_daemon_status(self) -> bool:
         probe = self.router.probe_daemon()
         connected = probe.status == "ok"
+        if connected:
+            try:
+                self.router.replay_deferred_queue()
+            except Exception:
+                pass
         self.tray.set_daemon_connected(connected)
         return connected
 
@@ -200,11 +206,64 @@ class BotexEarsApp:
         self.osd.post_hide()
 
     def confirm_active(self) -> None:
-        """OSD Confirm callback: dispatch the pending draft (Fix E5)."""
+        """OSD Confirm callback: promote pending Action Card draft into a real QUEUED WorkOrder."""
         draft = self._pending_draft
         self._pending_draft = None
         if draft is None:
             return
+        work_order_draft = draft.get("draft")
+        if isinstance(work_order_draft, WorkOrderDraft):
+            outcome = self.router.confirm_draft(work_order_draft)
+            repo = work_order_draft.repo_hint
+            target = work_order_draft.target_harness
+            mode = work_order_draft.mode_request
+            if outcome.status in ("queued", "dispatched"):
+                self.earcons.play("success")
+                self.osd.post_card(
+                    OSDContractCard(
+                        state=VoiceEventName.QUEUED,
+                        title="Confirmed — Cloud QUEUED",
+                        body=outcome.detail or f"Order {outcome.order_id} queued",
+                        repo_hint=repo,
+                        target_label=target,
+                        mode_label=mode,
+                        order_id=outcome.order_id,
+                    )
+                )
+                self._speak_reply(f"Zlecenie potwierdzone i dodane do kolejki dla {target}.")
+            elif outcome.status in ("buffered_offline", "deferred_local"):
+                self.earcons.play("offline")
+                self.osd.post_card(
+                    OSDContractCard(
+                        state=VoiceEventName.BUFFERED_OFFLINE,
+                        title="Confirmed — Buffered Offline",
+                        body="Will register to Cloud QUEUED on reconnect",
+                        repo_hint=repo,
+                        target_label=target,
+                        mode_label=mode,
+                        order_id=outcome.order_id,
+                    )
+                )
+                self._speak_reply(
+                    "Zlecenie potwierdzone i zapisane lokalnie do wysłania po powrocie sieci."
+                )
+            else:
+                self.earcons.play("error")
+                self.osd.post_card(
+                    OSDContractCard(
+                        state=VoiceEventName.ERROR,
+                        title="Confirm Failed",
+                        body=outcome.detail or outcome.status,
+                        repo_hint=repo,
+                        target_label=target,
+                        mode_label=mode,
+                    )
+                )
+                self._speak_reply(
+                    f"Nie udało się dodać zlecenia: {outcome.detail or outcome.status}"
+                )
+            return
+
         body = f"{draft['mode']} -> {draft['target']}" + (
             f" ({draft['repo']})" if draft["repo"] else ""
         )
@@ -371,7 +430,37 @@ class BotexEarsApp:
 
         if intent.kind == IntentKind.CONVERSATION:
             reply = intent.reply_text or outcome.detail or ""
-            if outcome.status == "answered":
+            if outcome.status == "action_proposed" and intent.draft is not None:
+                draft = intent.draft
+                self._pending_draft = {
+                    "draft": draft,
+                    "goal": draft.goal,
+                    "repo": draft.repo_hint,
+                    "target": draft.target_harness,
+                    "mode": draft.mode_request,
+                    "cost_hint": outcome.cost_hint,
+                }
+                meta: Dict[str, Any] = {}
+                if outcome.cost_hint:
+                    meta["cost_hint"] = outcome.cost_hint
+                self.earcons.play("success")
+                self.osd.post_card(
+                    OSDContractCard(
+                        state=VoiceEventName.CONTRACT,
+                        title="Propozycja zlecenia",
+                        body=reply or draft.goal,
+                        repo_hint=draft.repo_hint,
+                        target_label=draft.target_harness,
+                        mode_label=draft.mode_request,
+                        show_actions=True,
+                        order_id=draft.order_id,
+                        metadata=meta,
+                    )
+                )
+                self._speak_reply(
+                    reply or f"Przygotowałem propozycję zlecenia dla {draft.target_harness}."
+                )
+            elif outcome.status == "answered":
                 self.earcons.play("success")
                 self.osd.post_card(
                     OSDContractCard(

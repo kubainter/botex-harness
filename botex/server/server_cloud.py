@@ -6947,18 +6947,34 @@ async def _handle_edge_assistant_chat_frame(
         return None
 
     stream_impl = stream_fn if stream_fn is not None else stream_voice_chat_turn
+    edge_device_id = sanitize_identifier(str(getattr(session, "device_id", "") or "")) or "edge"
+    edge_ws_ref = f"edge://{edge_device_id}/{workspace_id}"
+    edge_exec = getattr(session, "executor", None)
+    stream_kwargs: Dict[str, Any] = {
+        "user_input": text,
+        "session_id": session_id or None,
+        "workspace_id": workspace_id,
+        "locale": locale,
+        "persist_session": False,
+    }
+    try:
+        import inspect
+
+        sig = inspect.signature(stream_impl)
+        params = sig.parameters
+        accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        if accepts_varkw or "workspace_dir" in params:
+            stream_kwargs["workspace_dir"] = edge_ws_ref
+        if accepts_varkw or "edge_executor" in params:
+            stream_kwargs["edge_executor"] = edge_exec
+    except (TypeError, ValueError):
+        pass
 
     async def _run_assistant_chat() -> None:
         partial_reply = ""
         terminal_sent = False
         try:
-            async for event in stream_impl(
-                user_input=text,
-                session_id=session_id or None,
-                workspace_id=workspace_id,
-                locale=locale,
-                persist_session=False,
-            ):
+            async for event in stream_impl(**stream_kwargs):
                 if not isinstance(event, dict):
                     continue
                 event_type = event.get("type")
@@ -6992,18 +7008,38 @@ async def _handle_edge_assistant_chat_frame(
                     except (TypeError, ValueError):
                         cost_usd = 0.0
                     done_sid = sanitize_identifier(str(event.get("session_id") or "")) or session_id
-                    await session.send_frame(
-                        {
-                            "type": "assistant_chat_done",
-                            "request_id": request_id,
-                            "session_id": done_sid,
-                            "reply": reply_text,
-                            "degraded": bool(event.get("degraded", False)),
-                            "cost_usd": cost_usd,
-                            "model": str(event.get("model") or "")[:160],
-                            "ephemeral": bool(event.get("ephemeral", True)),
+                    done_frame: Dict[str, Any] = {
+                        "type": "assistant_chat_done",
+                        "request_id": request_id,
+                        "session_id": done_sid,
+                        "reply": reply_text,
+                        "degraded": bool(event.get("degraded", False)),
+                        "cost_usd": cost_usd,
+                        "model": str(event.get("model") or "")[:160],
+                        "ephemeral": bool(event.get("ephemeral", True)),
+                    }
+                    raw_card = event.get("action_card")
+                    if isinstance(raw_card, dict) and str(raw_card.get("goal") or "").strip():
+                        raw_harness = sanitize_identifier(
+                            str(raw_card.get("target_harness") or "botex")
+                        ).lower()
+                        done_frame["action_card"] = {
+                            "goal": mask_secrets(str(raw_card.get("goal") or ""))[:400],
+                            "mode": "edit"
+                            if str(raw_card.get("mode") or "").lower() == "edit"
+                            else "readonly",
+                            "target_harness": raw_harness
+                            if raw_harness in {"botex", "devin", "zcode", "claude", "codex"}
+                            else "botex",
+                            "repo_hint": mask_secrets(str(raw_card.get("repo_hint") or ""))[:80],
+                            "workspace_id": sanitize_identifier(
+                                str(raw_card.get("workspace_id") or workspace_id)
+                            )
+                            or workspace_id,
+                            "cost_hint": mask_secrets(str(raw_card.get("cost_hint") or ""))[:40],
+                            "hold": True,
                         }
-                    )
+                    await session.send_frame(done_frame)
                     terminal_sent = True
                     return
             if not terminal_sent:

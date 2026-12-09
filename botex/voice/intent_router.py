@@ -31,7 +31,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from botex.voice.types import (
     ALLOWED_VOICE_MODE_MAP,
@@ -169,12 +169,14 @@ class DaemonProbe:
 
 @dataclass(frozen=True)
 class DispatchOutcome:
-    status: str  # dispatched|queued|buffered_offline|deferred_local|daemon_offline|legacy_daemon|answered|rejected|error
+    status: str  # dispatched|queued|buffered_offline|deferred_local|daemon_offline|legacy_daemon|answered|action_proposed|rejected|error
     order_id: str = ""
     detail: str = ""
     http_status: int = 0
     duplicate: bool = False
     queued_locally: bool = False
+    proposed_draft: Optional[WorkOrderDraft] = None
+    cost_hint: str = ""
 
 
 @dataclass(frozen=True)
@@ -341,6 +343,9 @@ class LocalDeferredQueue:
 
     def entries(self) -> List[Dict[str, Any]]:
         return self._sweep(self._load())
+
+    def replace_entries(self, entries: Sequence[Mapping[str, Any]]) -> None:
+        self._save([dict(e) for e in entries])
 
 
 def _win32_resource_probe() -> ResourceCheck:
@@ -923,6 +928,42 @@ class VoiceIntentRouter:
                     self._conversation_session_id = returned_sid
                 self._conversation_last_ts = self._now()
             model_name = mask_secrets(str(body.get("model") or ""))
+            raw_card = body.get("action_card")
+            if isinstance(raw_card, dict) and str(raw_card.get("goal") or "").strip():
+                card_goal = mask_secrets(str(raw_card.get("goal") or "").strip())[:400]
+                card_mode = (
+                    "edit"
+                    if str(raw_card.get("mode") or "").strip().lower() == "edit"
+                    else "readonly"
+                )
+                card_harness = str(raw_card.get("target_harness") or "botex").strip().lower()
+                if card_harness not in {"botex", "devin", "zcode", "claude", "codex"}:
+                    card_harness = "botex"
+                card_ws = str(raw_card.get("workspace_id") or ws_id or "").strip()
+                card_repo = _sanitize_repo_hint(str(raw_card.get("repo_hint") or ""))
+                card_cost = mask_secrets(str(raw_card.get("cost_hint") or "").strip())[:40]
+                oid = _new_voice_order_id()
+                proposed = WorkOrderDraft(
+                    order_id=oid,
+                    goal=card_goal,
+                    mode_request=card_mode,
+                    target_harness=card_harness,
+                    workspace_id=card_ws,
+                    repo_hint=card_repo,
+                    hold=True,
+                    idempotency_key=f"voice-card:{oid}",
+                )
+                return (
+                    reply or f"Przygotowałem propozycję zlecenia: {card_goal}",
+                    DispatchOutcome(
+                        "action_proposed",
+                        order_id=oid,
+                        detail=model_name,
+                        http_status=200,
+                        proposed_draft=proposed,
+                        cost_hint=card_cost,
+                    ),
+                )
             return (
                 reply or "Gotowe.",
                 DispatchOutcome("answered", detail=model_name, http_status=200),
@@ -933,6 +974,71 @@ class VoiceIntentRouter:
             f"Nie udało się uzyskać odpowiedzi: {err}",
             DispatchOutcome("error", detail=err, http_status=status),
         )
+
+    def confirm_draft(self, draft: WorkOrderDraft) -> DispatchOutcome:
+        """Promote a confirmed Action Card draft into a real QUEUED WorkOrder via /orders.
+
+        Always enforces ``hold=True`` so confirmed voice cards land in Cloud as ``QUEUED``
+        (or in the Edge Daemon offline spool as ``buffered_offline``). If the local Edge
+        Daemon itself is unreachable, persists the confirmed draft to ``LocalDeferredQueue``
+        for automatic replay once the daemon comes back online.
+        """
+        held_draft = replace(draft, hold=True)
+        outcome = self.dispatch_draft(held_draft)
+        if outcome.status in ("daemon_offline", "error") and outcome.http_status in (0, 503):
+            self._deferred_queue.append(
+                {
+                    "kind": "voice_confirmed_deferred",
+                    "order_id": held_draft.order_id,
+                    "goal": held_draft.goal,
+                    "mode_request": held_draft.mode_request,
+                    "target_harness": held_draft.target_harness,
+                    "workspace_id": held_draft.workspace_id,
+                    "repo_hint": held_draft.repo_hint,
+                    "idempotency_key": held_draft.idempotency_key,
+                }
+            )
+            return DispatchOutcome(
+                "deferred_local",
+                order_id=held_draft.order_id,
+                detail="saved_to_local_deferred_queue",
+                queued_locally=True,
+            )
+        return outcome
+
+    def replay_deferred_queue(self) -> int:
+        """Replay confirmed drafts from LocalDeferredQueue into the live Edge Daemon /orders spool."""
+        pending = self._deferred_queue.entries()
+        if not pending:
+            return 0
+        probe = self.probe_daemon()
+        if probe.status != "ok":
+            return 0
+        remaining: List[Dict[str, Any]] = []
+        replayed = 0
+        for item in pending:
+            if item.get("kind") != "voice_confirmed_deferred":
+                remaining.append(item)
+                continue
+            oid = str(item.get("order_id") or "") or _new_voice_order_id()
+            draft = WorkOrderDraft(
+                order_id=oid,
+                goal=str(item.get("goal") or ""),
+                mode_request=str(item.get("mode_request") or "readonly"),
+                target_harness=str(item.get("target_harness") or "botex"),
+                workspace_id=str(item.get("workspace_id") or "") or self._default_workspace_id(),
+                repo_hint=str(item.get("repo_hint") or ""),
+                hold=True,
+                idempotency_key=str(item.get("idempotency_key") or f"voice-card:{oid}"),
+            )
+            res = self.dispatch_draft(draft)
+            if res.status in ("queued", "dispatched", "buffered_offline"):
+                replayed += 1
+            else:
+                remaining.append(item)
+        if replayed > 0:
+            self._deferred_queue.replace_entries(remaining)
+        return replayed
 
     def reset_conversation_session(self) -> None:
         with self._conversation_lock:
@@ -981,6 +1087,8 @@ class VoiceIntentRouter:
                 workspace_id=ws_id,
                 locale=locale,
             )
+            if outcome.proposed_draft is not None:
+                return replace(intent, reply_text=reply, draft=outcome.proposed_draft), outcome
             return replace(intent, reply_text=reply), outcome
         draft = intent.draft
         if draft is None:  # defensive: WORK_ORDER/BACKLOG always carry a draft
