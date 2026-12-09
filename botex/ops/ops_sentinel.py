@@ -395,7 +395,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         workspace_dir=args.workspace,
         save_to_vault=not args.no_vault,
     )
-    print(json.dumps(result, ensure_ascii=False))
+    status_map = {"HEALTHY": "HEALTHY", "DEGRADED": "DEGRADED"}
+    safe_summary = {
+        "ok": bool(result.get("ok")),
+        "bot_slug": OPS_SENTINEL_SLUG,
+        "overall_status": status_map.get(str(result.get("overall_status") or ""), "UNKNOWN"),
+        "degraded_count": len(result.get("degraded_checks") or []),
+        "registered": bool(result.get("registered")),
+    }
+    print(json.dumps(safe_summary, ensure_ascii=False))
     return 0
 
 
