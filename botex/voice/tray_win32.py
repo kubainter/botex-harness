@@ -63,16 +63,28 @@ class _NoopTrayBackend:
 
 
 class _Win32ShellNotifyBackend:
-    """Minimal `Shell_NotifyIconW` backend for Windows 11."""
+    """Minimal `Shell_NotifyIconW` backend for Windows 11 (RegisterClassExW + WNDPROC)."""
 
     def __init__(self) -> None:
         if sys.platform != "win32":
             raise RuntimeError("Win32 System Tray requires Windows")
         from ctypes import wintypes
 
+        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self._shell32 = ctypes.WinDLL("shell32", use_last_error=True)
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self._user32.LoadIconW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR]
+
+        lresult_t = ctypes.c_ssize_t
+        wparam_t = ctypes.c_size_t
+        lparam_t = ctypes.c_ssize_t
+        wndproc_t = ctypes.WINFUNCTYPE(lresult_t, wintypes.HWND, wintypes.UINT, wparam_t, lparam_t)
+
+        self._kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+        self._kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+        self._user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wparam_t, lparam_t]
+        self._user32.DefWindowProcW.restype = lresult_t
+        self._user32.RegisterClassExW.restype = wintypes.ATOM
+        self._user32.LoadIconW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
         self._user32.LoadIconW.restype = wintypes.HICON
         self._user32.CreateWindowExW.argtypes = [
             wintypes.DWORD,
@@ -91,12 +103,40 @@ class _Win32ShellNotifyBackend:
         self._user32.CreateWindowExW.restype = wintypes.HWND
         self._user32.DestroyWindow.argtypes = [wintypes.HWND]
         self._user32.DestroyWindow.restype = wintypes.BOOL
-        self._shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.c_void_p]
+        self._shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, wintypes.LPVOID]
         self._shell32.Shell_NotifyIconW.restype = wintypes.BOOL
-        self._hwnd = self._user32.CreateWindowExW(
-            0, "STATIC", "BoteX Ears", 0, 0, 0, 0, 0, None, None, None, None
+
+        class WNDCLASSEXW(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.UINT),
+                ("style", wintypes.UINT),
+                ("lpfnWndProc", wndproc_t),
+                ("cbClsExtra", ctypes.c_int),
+                ("cbWndExtra", ctypes.c_int),
+                ("hInstance", wintypes.HINSTANCE),
+                ("hIcon", wintypes.HICON),
+                ("hCursor", wintypes.HANDLE),
+                ("hbrBackground", wintypes.HBRUSH),
+                ("lpszMenuName", wintypes.LPCWSTR),
+                ("lpszClassName", wintypes.LPCWSTR),
+                ("hIconSm", wintypes.HICON),
+            ]
+
+        self._wnd_proc_ref = wndproc_t(
+            lambda hwnd, msg, wp, lp: self._user32.DefWindowProcW(hwnd, msg, wp, lp)
         )
-        self._uid = 0xB07E
+        hinst = self._kernel32.GetModuleHandleW(None)
+        class_name = f"BoteXEarsTray_{id(self)}"
+        wc = WNDCLASSEXW()
+        wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
+        wc.lpfnWndProc = self._wnd_proc_ref
+        wc.hInstance = hinst
+        wc.lpszClassName = class_name
+        self._user32.RegisterClassExW(ctypes.byref(wc))
+        self._hwnd = self._user32.CreateWindowExW(
+            0, class_name, "BoteX Ears", 0, 0, 0, 0, 0, None, None, hinst, None
+        )
+        self._uid = 1
 
     def _build_nid(self, tooltip: str):
         from ctypes import wintypes
@@ -124,8 +164,9 @@ class _Win32ShellNotifyBackend:
         nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
         nid.hWnd = self._hwnd
         nid.uID = self._uid
-        nid.uFlags = NIF_TIP | NIF_ICON
-        nid.hIcon = self._user32.LoadIconW(None, ctypes.cast(32512, wintypes.LPCWSTR))
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+        nid.uCallbackMessage = 0x8001  # WM_APP + 1
+        nid.hIcon = self._user32.LoadIconW(None, 32512)  # IDI_APPLICATION
         nid.szTip = str(tooltip or "BoteX Ears")[:127]
         return nid
 
