@@ -44,6 +44,7 @@ BoteX records its own runs and feeds the evidence back deterministically. Learni
 *   **Tethered Bots & Supervisor:** `swarm_store.py` (`SWARM_SCHEMA_VERSION=8`, versioned SQLite WAL) tracks bots, leases, and `WorkOrder` handoffs with unit-separated `CostLedger` and `botex night-pulse` + REST `/api/swarm/orders/{order_id}/fence` lifecycle controls.
 *   **Hardened Thin Edge Bridge:** Outbound compressed WSS bridge (`--edge-daemon` QoS Control Lane on `127.0.0.1` loopback), `host_os_driver` (Win64/POSIX), local capability signing (`delegate_local:<ws>`), and `verify_gate.py` (`PATHEXT`, Test-Taint Guard, `supervisor_ledger.jsonl`).
 *   **VPS Topology:** Oracle Cloud VPS (4 vCPU / 24 GB RAM) runs `botex-cloud.service` alongside the warm local llama.cpp router (`bielik.service`, dual-warm models via `deploy/oracle-vps/models-preset.ini`) without OOM, backed by a private bare Git swarm remote for epoch checkpoints.
+*   **Ops Sentinel:** Before manually diagnosing VPS deploy drift or provider outages, consult `bot_consult(bot_id="ops-sentinel", query="...")` (refreshed every 12h via `botex.ops.ops_sentinel` and post-deploy; cached locally by Edge Daemons in `~/.ai/.swarm/bot_briefs/ops-sentinel.md`).
 
 ## 2. Tools and Commands
 

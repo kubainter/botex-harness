@@ -264,6 +264,17 @@ def _task_staleness_hygiene(workspace_dir: str) -> Dict[str, Any]:
     return dict(soft_deprecate_stale_notes(workspace_dir=workspace_dir, scope="all"))
 
 
+def _task_ops_sentinel(workspace_dir: str) -> Dict[str, Any]:
+    from botex.ops.ops_sentinel import run_ops_sentinel
+
+    res = run_ops_sentinel(workspace_dir=workspace_dir)
+    return {
+        "overall_status": res.get("overall_status"),
+        "degraded_checks": res.get("degraded_checks", []),
+        "memory_id": res.get("memory_id"),
+    }
+
+
 DEFAULT_TASKS: Sequence[CuratorTask] = (
     CuratorTask("index_sync", TICK_INTERVAL_S, _task_index_sync),
     CuratorTask("frontmatter_repair", TICK_INTERVAL_S, _task_frontmatter_repair),
@@ -284,6 +295,7 @@ DEFAULT_TASKS: Sequence[CuratorTask] = (
     CuratorTask("purge_ephemeral_memories", 86400.0, _task_purge_ephemeral),
     CuratorTask("tag_taxonomy_sync", 86400.0, _task_tag_taxonomy_sync),
     CuratorTask("staleness_hygiene", 86400.0, _task_staleness_hygiene),
+    CuratorTask("ops_sentinel", 43200.0, _task_ops_sentinel),
 )
 
 
