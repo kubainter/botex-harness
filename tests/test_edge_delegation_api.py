@@ -304,9 +304,13 @@ def test_delegate_readonly_roundtrip_and_approval_gate_on_mutation(_isolated_del
         try:
 
             def _edge_responder():
-                for _ in range(2):
+                handled = 0
+                for _ in range(10):
+                    if handled >= 2:
+                        break
                     frame = ws.receive_json()
                     if frame.get("type") == "delegate_skill":
+                        handled += 1
                         ws.send_json(
                             {
                                 "type": "delegate_result",
