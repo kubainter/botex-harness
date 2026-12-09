@@ -440,7 +440,7 @@ class Win32TrayController:
         if self._backend is None:
             if sys.platform == "win32":
                 self._backend = _Win32ShellNotifyBackend(
-                    menu_provider=self.menu_items,
+                    menu_provider=self.build_menu,
                     on_menu_command=self.handle_menu_command,
                 )
             else:
