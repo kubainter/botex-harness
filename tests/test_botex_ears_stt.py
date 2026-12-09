@@ -196,8 +196,10 @@ def test_hotkey_trigger_ptt_hold_gate_and_confirm_cancel() -> None:
 def test_wake_word_trigger_slot_reserved() -> None:
     ww = WakeWordTrigger("BoteX")
     ww.register_handlers(on_trigger=lambda e: None)
-    with pytest.raises(NotImplementedError, match="Phase 3.1"):
-        ww.start()
+    # Plan 073: WakeWordTrigger is opt-in (disabled by default); start() returns False safely.
+    assert ww.enabled is False
+    assert ww.start() is False
+    assert ww.is_running is False
     assert ww.stop() is None
 
 
