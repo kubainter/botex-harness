@@ -501,9 +501,19 @@ const navItems = [
 
 const viewIds = new Set(navItems.map((item) => item.id))
 
+function parseHashRoute(rawHash: string): { view: string; query: string } {
+  const trimmed = rawHash.replace(/^#/, '')
+  const qIdx = trimmed.indexOf('?')
+  const viewPart = qIdx >= 0 ? trimmed.slice(0, qIdx) : trimmed
+  const queryPart = qIdx >= 0 ? trimmed.slice(qIdx + 1) : ''
+  if (viewIds.has(viewPart)) {
+    return { view: viewPart, query: queryPart }
+  }
+  return { view: 'chat', query: '' }
+}
+
 function viewFromHash(): string {
-  const hash = window.location.hash.replace(/^#/, '')
-  return viewIds.has(hash) ? hash : 'chat'
+  return parseHashRoute(window.location.hash).view
 }
 
 // The skip link must never write #main-content into the location hash: the hash
@@ -544,10 +554,10 @@ function onHashChange() {
 }
 
 watch(currentView, (view) => {
-  const expected = `#${view}`
-  if (window.location.hash !== expected) {
-    // Guard against the hashchange echo setting the same view back.
-    window.location.hash = expected
+  const current = parseHashRoute(window.location.hash)
+  if (current.view !== view) {
+    // Preserve query params when staying on the same deep-linked view; reset on tab switch.
+    window.location.hash = `#${view}`
   }
 })
 

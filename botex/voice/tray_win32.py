@@ -23,6 +23,8 @@ MENU_ID_MODE_WAKE_SOON = 1002
 MENU_ID_MODE_MUTED = 1003
 MENU_ID_DAEMON_STATUS = 1004
 MENU_ID_QUIT = 1005
+MENU_ID_SWARM_WATCH_DND = 1006
+MENU_ID_SWARM_WATCH_PRIVACY = 1007
 
 
 @dataclass(frozen=True)
@@ -114,17 +116,41 @@ class Win32TrayController:
         on_mode_change: Optional[Callable[[ActivationMode], None]] = None,
         on_daemon_status: Optional[Callable[[], None]] = None,
         on_quit: Optional[Callable[[], None]] = None,
+        on_dnd_toggle: Optional[Callable[[bool], None]] = None,
+        on_privacy_toggle: Optional[Callable[[bool], None]] = None,
         backend: Optional[TrayBackend] = None,
     ) -> None:
         self._on_mode_change = on_mode_change
         self._on_daemon_status = on_daemon_status
         self._on_quit = on_quit
+        self._on_dnd_toggle = on_dnd_toggle
+        self._on_privacy_toggle = on_privacy_toggle
         self._backend = backend
         self._lock = threading.Lock()
         self._mode: ActivationMode = ActivationMode.PTT
         self._daemon_connected: bool = False
+        self._dnd: bool = False
+        self._bystander_privacy: bool = False
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
+
+    @property
+    def dnd(self) -> bool:
+        with self._lock:
+            return self._dnd
+
+    @property
+    def bystander_privacy(self) -> bool:
+        with self._lock:
+            return self._bystander_privacy
+
+    def set_dnd(self, enabled: bool) -> None:
+        with self._lock:
+            self._dnd = bool(enabled)
+
+    def set_bystander_privacy(self, enabled: bool) -> None:
+        with self._lock:
+            self._bystander_privacy = bool(enabled)
 
     @property
     def mode(self) -> ActivationMode:
@@ -148,6 +174,8 @@ class Win32TrayController:
         with self._lock:
             mode = self._mode
             connected = self._daemon_connected
+            dnd = self._dnd
+            privacy = self._bystander_privacy
         return [
             TrayMenuItem(
                 MENU_ID_MODE_PTT,
@@ -166,6 +194,18 @@ class Win32TrayController:
                 "Mode: Muted",
                 enabled=True,
                 checked=(mode == ActivationMode.MUTED),
+            ),
+            TrayMenuItem(
+                MENU_ID_SWARM_WATCH_DND,
+                "Swarm Watch: Do Not Disturb",
+                enabled=True,
+                checked=dnd,
+            ),
+            TrayMenuItem(
+                MENU_ID_SWARM_WATCH_PRIVACY,
+                "Swarm Watch: Bystander Privacy",
+                enabled=True,
+                checked=privacy,
             ),
             TrayMenuItem(
                 MENU_ID_DAEMON_STATUS,
@@ -209,6 +249,20 @@ class Win32TrayController:
             if self._on_mode_change is not None:
                 self._on_mode_change(ActivationMode.MUTED)
             return True
+        if item_id == MENU_ID_SWARM_WATCH_DND:
+            with self._lock:
+                self._dnd = not self._dnd
+                new_val = self._dnd
+            if self._on_dnd_toggle is not None:
+                self._on_dnd_toggle(new_val)
+            return True
+        if item_id == MENU_ID_SWARM_WATCH_PRIVACY:
+            with self._lock:
+                self._bystander_privacy = not self._bystander_privacy
+                new_val = self._bystander_privacy
+            if self._on_privacy_toggle is not None:
+                self._on_privacy_toggle(new_val)
+            return True
         if item_id == MENU_ID_DAEMON_STATUS:
             if self._on_daemon_status is not None:
                 self._on_daemon_status()
@@ -251,6 +305,8 @@ __all__ = [
     "MENU_ID_MODE_PTT",
     "MENU_ID_MODE_WAKE_SOON",
     "MENU_ID_QUIT",
+    "MENU_ID_SWARM_WATCH_DND",
+    "MENU_ID_SWARM_WATCH_PRIVACY",
     "TrayBackend",
     "TrayMenuItem",
     "Win32TrayController",

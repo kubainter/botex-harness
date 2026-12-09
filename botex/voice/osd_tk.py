@@ -274,6 +274,7 @@ class TransientOSD:
         on_confirm: Optional[Callable[[], None]] = None,
         on_cancel: Optional[Callable[[], None]] = None,
         on_backlog: Optional[Callable[[], None]] = None,
+        on_open_link: Optional[Callable[[str], None]] = None,
         poll_ms: int = 50,
         auto_hide_ms: int = DEFAULT_AUTO_HIDE_MS,
         backend_label: str = "",
@@ -283,6 +284,7 @@ class TransientOSD:
         self._on_confirm = on_confirm
         self._on_cancel = on_cancel
         self._on_backlog = on_backlog
+        self._on_open_link = on_open_link
         self._poll_ms = max(16, int(poll_ms))
         self._auto_hide_ms = max(0, int(auto_hide_ms))
         self._backend_label = str(backend_label or "").strip()
@@ -314,6 +316,20 @@ class TransientOSD:
     def set_backend_label(self, label: str) -> None:
         """Thread-safe: update active TTS backend badge shown on the HUD."""
         self._backend_label = str(label or "").strip()
+
+    def set_on_open_link(self, cb: Optional[Callable[[str], None]]) -> None:
+        self._on_open_link = cb
+
+    def trigger_open_link(self, card: Optional[OSDContractCard] = None) -> bool:
+        """Invoke ``on_open_link`` if the active (or given) card carries a ``deep_link_hash``."""
+        target_card = card if card is not None else self.machine.card
+        if target_card is None or self._on_open_link is None:
+            return False
+        deep_link = str((target_card.metadata or {}).get("deep_link_hash") or "").strip()
+        if not deep_link:
+            return False
+        self._on_open_link(deep_link)
+        return True
 
     def post_card(self, card: OSDContractCard) -> None:
         """Thread-safe: enqueue an OSD card for the main UI thread."""
@@ -485,6 +501,7 @@ class TransientOSD:
 
         shell = tk.Frame(root, bg=surface)
         shell.pack(fill="both", expand=True, padx=1, pady=1)
+        shell.bind("<Button-1>", lambda _ev: self.trigger_open_link())
 
         accent_strip = tk.Frame(shell, bg="#38BDF8", height=3)
         accent_strip.pack(fill="x", side="top")

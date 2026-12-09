@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import logging
 import os
 import shutil
@@ -125,8 +126,23 @@ class BotexEarsApp:
         piper_model_path: Optional[str] = None,
         osd_backend: Optional[str] = None,
         earcons: Optional[EarconPlayer] = None,
+        swarm_watch_policy: Optional[Any] = None,
+        pwa_base_url: str = "",
+        open_url_fn: Optional[Callable[[str], None]] = None,
     ) -> None:
+        from botex.voice.swarm_watch import SwarmWatchFilter, SwarmWatchPolicy
+
         self.swarm_home = Path(swarm_home) if swarm_home is not None else default_swarm_home()
+        if isinstance(swarm_watch_policy, SwarmWatchPolicy):
+            sw_policy = swarm_watch_policy
+        elif isinstance(swarm_watch_policy, dict):
+            sw_policy = SwarmWatchPolicy.from_dict(swarm_watch_policy)
+        else:
+            sw_policy = SwarmWatchPolicy()
+        self.swarm_watch = SwarmWatchFilter(sw_policy)
+        self._pwa_base_url = str(pwa_base_url or os.environ.get("BOTEX_PWA_URL") or "").strip()
+        self._open_url_fn = open_url_fn
+        self._watch_thread: Optional[threading.Thread] = None
         self.trigger: TriggerSource = trigger or HotkeyTrigger()
         self.recorder = recorder or MicrophoneRecorder()
         self.stt = stt or WhisperSTT(bot_slugs=_read_local_bot_slugs(self.swarm_home))
@@ -158,12 +174,16 @@ class BotexEarsApp:
             self.osd = osd
         if active_tts and hasattr(self.osd, "set_backend_label"):
             self.osd.set_backend_label(active_tts)
+        if hasattr(self.osd, "set_on_open_link"):
+            self.osd.set_on_open_link(self.open_swarm_watch_link)
         if hasattr(self.recorder, "set_on_level") and hasattr(self.osd, "post_level"):
             self.recorder.set_on_level(self.osd.post_level)
         self.tray = tray or Win32TrayController(
             on_mode_change=self.set_mode,
             on_daemon_status=self.refresh_daemon_status,
             on_quit=self.stop,
+            on_dnd_toggle=self.set_swarm_watch_dnd,
+            on_privacy_toggle=self.set_swarm_watch_privacy,
         )
         self._foreground_title_fn = foreground_title_fn
         self._workspace_id = workspace_id
@@ -565,12 +585,177 @@ class BotexEarsApp:
             if self.tts is not None:
                 self.tts.speak(f"Zlecenie odrzucone: {msg}")
 
+    def open_swarm_watch_link(self, deep_link_hash: str) -> bool:
+        """Open a validated ``http(s)`` PWA deep-link in the system browser."""
+        import webbrowser
+
+        from botex.voice.swarm_watch import build_safe_pwa_url
+
+        url = build_safe_pwa_url(self._pwa_base_url, deep_link_hash)
+        if not url:
+            return False
+        opener = self._open_url_fn or webbrowser.open
+        opener(url)
+        return True
+
+    def _sync_swarm_watch_policy_to_daemon(self, patch: Dict[str, Any]) -> None:
+        """Best-effort loopback PUT ``/assistant/watch-policy`` (zero Cloud creds)."""
+        import urllib.request
+
+        info = discover_edge_daemon(self.swarm_home)
+        if info is None:
+            return
+        try:
+            data = json.dumps(patch).encode("utf-8")
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{info.port}/assistant/watch-policy",
+                data=data,
+                method="PUT",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Botex-Loopback-Token": info.token,
+                },
+            )
+            with urllib.request.urlopen(req, timeout=3.0):
+                pass
+        except Exception:
+            pass
+
+    def set_swarm_watch_dnd(self, enabled: bool) -> None:
+        from botex.voice.swarm_watch import SwarmWatchPolicy
+
+        cur = self.swarm_watch.policy.to_dict()
+        cur["dnd"] = bool(enabled)
+        self.swarm_watch.update_policy(SwarmWatchPolicy.from_dict(cur))
+        self.tray.set_dnd(bool(enabled))
+        self._sync_swarm_watch_policy_to_daemon({"dnd": bool(enabled)})
+
+    def set_swarm_watch_privacy(self, enabled: bool) -> None:
+        from botex.voice.swarm_watch import SwarmWatchPolicy
+
+        cur = self.swarm_watch.policy.to_dict()
+        cur["bystander_privacy"] = bool(enabled)
+        self.swarm_watch.update_policy(SwarmWatchPolicy.from_dict(cur))
+        self.tray.set_bystander_privacy(bool(enabled))
+        self._sync_swarm_watch_policy_to_daemon({"bystander_privacy": bool(enabled)})
+
+    def handle_swarm_watch_frame(
+        self,
+        frame: Dict[str, Any],
+        *,
+        now_ts: Optional[float] = None,
+        now_minutes: Optional[int] = None,
+    ) -> Any:
+        """Process a ``swarm_watch_event`` or ``swarm_watch_policy`` frame from Edge loopback."""
+        from botex.voice.swarm_watch import SwarmWatchEvent, SwarmWatchPolicy
+
+        if not isinstance(frame, dict):
+            return None
+        ftype = str(frame.get("type") or "").strip()
+        if ftype == "swarm_watch_policy":
+            pol_raw = frame.get("policy")
+            if isinstance(pol_raw, dict):
+                pol = SwarmWatchPolicy.from_dict(pol_raw)
+                self.swarm_watch.update_policy(pol)
+                self.tray.set_dnd(pol.dnd)
+                self.tray.set_bystander_privacy(pol.bystander_privacy)
+            return None
+        if ftype != "swarm_watch_event":
+            return None
+        event = SwarmWatchEvent.from_dict(frame)
+        if event is None:
+            return None
+        decision = self.swarm_watch.evaluate(event, now_ts=now_ts, now_minutes=now_minutes)
+        if not decision.deliver:
+            return decision
+        if event.kind == "order_blocked":
+            osd_state = VoiceEventName.ERROR
+        elif event.kind == "approval_required":
+            osd_state = VoiceEventName.CONTRACT
+        else:
+            osd_state = VoiceEventName.DISPATCHED
+        self.osd.post_card(
+            OSDContractCard(
+                state=osd_state,
+                title=decision.osd_title,
+                body=decision.osd_body,
+                order_id=event.order_id,
+                metadata={
+                    "swarm_watch": True,
+                    "kind": event.kind,
+                    "deep_link_hash": decision.deep_link_hash,
+                    "bundled_count": decision.bundled_count,
+                },
+            )
+        )
+        if decision.delivery_mode in ("chime_osd", "spoken") and self.mode != ActivationMode.MUTED:
+            try:
+                self.earcons.play("done" if event.kind == "order_done" else "error")
+            except Exception:
+                pass
+        if (
+            decision.delivery_mode == "spoken"
+            and decision.tts_text
+            and self.tts is not None
+            and self.mode != ActivationMode.MUTED
+        ):
+            self.tts.speak(decision.tts_text)
+        return decision
+
+    def _swarm_watch_sse_loop(self) -> None:
+        """Background SSE subscriber to Edge Daemon ``GET /assistant/events`` with backoff."""
+        import urllib.request
+
+        backoff_s = 1.0
+        while not self._stopped.is_set():
+            info = discover_edge_daemon(self.swarm_home)
+            if info is None:
+                self._stopped.wait(backoff_s)
+                backoff_s = min(30.0, backoff_s * 2.0)
+                continue
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{info.port}/assistant/events",
+                method="GET",
+                headers={
+                    "Accept": "text/event-stream",
+                    "X-Botex-Loopback-Token": info.token,
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=30.0) as resp:
+                    backoff_s = 1.0
+                    for raw_line in resp:
+                        if self._stopped.is_set():
+                            break
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line.startswith("data:"):
+                            continue
+                        payload_str = line[5:].strip()
+                        if not payload_str:
+                            continue
+                        try:
+                            frame = json.loads(payload_str)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(frame, dict):
+                            self.handle_swarm_watch_frame(frame)
+            except Exception:
+                if not self._stopped.is_set():
+                    self._stopped.wait(backoff_s)
+                    backoff_s = min(30.0, backoff_s * 2.0)
+
     def run(self) -> None:
         require_voice_environment(require_win32=True)
         self._stopped.clear()
         self.refresh_daemon_status()
         self.trigger.register_handlers(on_trigger=self.handle_trigger_event)
         self.tray.start()
+        self._watch_thread = threading.Thread(
+            target=self._swarm_watch_sse_loop,
+            name="botex-ears-swarm-watch",
+            daemon=True,
+        )
+        self._watch_thread.start()
         try:
             self.trigger.start()
         except HotkeyRegistrationError as exc:

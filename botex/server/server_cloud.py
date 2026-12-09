@@ -326,7 +326,19 @@ def _spawn_bg_task(
 
 
 def _broadcast_approval_request(action: PendingAction) -> None:
-    """Notify connected WebSockets when an action requires operator approval."""
+    """Notify connected WebSockets and live Edge Daemons when an action requires approval."""
+    # Zero Data Retention: mask secrets in approval preview and params (CWE-312)
+    masked_action = botex_server.mask_secrets_recursive(action.to_dict())
+    action_id = str(masked_action.get("id") or masked_action.get("action_id") or "").strip()
+    tool_name = str(masked_action.get("tool") or masked_action.get("name") or "akcja").strip()
+    _emit_swarm_watch_to_edge(
+        kind="approval_required",
+        severity="action",
+        title=f"Wymagane zatwierdzenie: {tool_name}",
+        summary=str(masked_action.get("reason") or masked_action.get("description") or ""),
+        deep_link_hash=f"#approvals?id={action_id}" if action_id else "#approvals",
+        order_id=action_id,
+    )
     if not _ACTIVE_WEBSOCKETS:
         return
     try:
@@ -335,10 +347,9 @@ def _broadcast_approval_request(action: PendingAction) -> None:
         logger.debug("No active event loop to broadcast approval request")
         return
 
-    # Zero Data Retention: mask secrets in approval preview and params (CWE-312)
     payload = {
         "type": "approval_required",
-        "action": botex_server.mask_secrets_recursive(action.to_dict()),
+        "action": masked_action,
     }
     for ws in list(_ACTIVE_WEBSOCKETS.keys()):
         _spawn_bg_task(_send_ws_json_safe(ws, payload), loop=loop)
@@ -348,7 +359,9 @@ default_approval_manager.add_listener(_broadcast_approval_request)
 
 
 def _broadcast_swarm_event(event_type: str, payload: Dict[str, Any]) -> None:
-    """Best-effort fan-out of a realtime swarm event to connected PWA WebSockets."""
+    """Best-effort fan-out of a realtime swarm event to connected PWA WebSockets and Edge Watch."""
+    masked = botex_server.mask_secrets_recursive(payload)
+    _maybe_emit_swarm_watch_from_broadcast(event_type, masked if isinstance(masked, dict) else {})
     if not _ACTIVE_WEBSOCKETS:
         return
     try:
@@ -356,7 +369,6 @@ def _broadcast_swarm_event(event_type: str, payload: Dict[str, Any]) -> None:
     except RuntimeError:
         logger.debug("No active event loop to broadcast swarm event")
         return
-    masked = botex_server.mask_secrets_recursive(payload)
     # ``type`` is the envelope discriminator; payload keys may never shadow it.
     envelope: Dict[str, Any] = {"type": event_type}
     if isinstance(masked, dict):
@@ -1101,6 +1113,153 @@ class _EdgeSession:
 
 
 _EDGE_SESSIONS: Dict[str, _EdgeSession] = {}
+
+_SWARM_WATCH_POLICY_LOCK = threading.Lock()
+_SWARM_WATCH_POLICY_CACHE: Optional[Dict[str, Any]] = None
+_SWARM_WATCH_ORDER_STATUS_MAP: Dict[str, tuple[str, str, str]] = {
+    "DONE": ("order_done", "info", "Zlecenie ukończone"),
+    "BLOCKED": ("order_blocked", "warning", "Zlecenie zablokowane"),
+    "NEEDS_APPROVAL": ("approval_required", "action", "Zlecenie wymaga zatwierdzenia"),
+}
+
+
+def _swarm_watch_policy_path() -> Path:
+    override = str(os.environ.get("BOTEX_SWARM_WATCH_POLICY_PATH") or "").strip()
+    if override:
+        return Path(override)
+    return Path.home() / ".botex" / "swarm_watch_policy.json"
+
+
+def get_swarm_watch_policy() -> Dict[str, Any]:
+    """Return the normalized Swarm Watch policy (cached, backed by local JSON)."""
+    from botex.voice.swarm_watch import SwarmWatchPolicy
+
+    global _SWARM_WATCH_POLICY_CACHE
+    with _SWARM_WATCH_POLICY_LOCK:
+        path = _swarm_watch_policy_path()
+        if _SWARM_WATCH_POLICY_CACHE is not None and not os.environ.get(
+            "BOTEX_SWARM_WATCH_POLICY_PATH"
+        ):
+            return dict(_SWARM_WATCH_POLICY_CACHE)
+        raw: Dict[str, Any] = {}
+        try:
+            if path.is_file():
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    raw = loaded
+        except Exception:
+            raw = {}
+        policy = SwarmWatchPolicy.from_dict(raw).to_dict()
+        _SWARM_WATCH_POLICY_CACHE = dict(policy)
+        return dict(policy)
+
+
+def save_swarm_watch_policy(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate, atomically persist, and push an updated Swarm Watch policy to Edge sessions."""
+    from botex.voice.swarm_watch import SwarmWatchPolicy
+
+    global _SWARM_WATCH_POLICY_CACHE
+    merged = get_swarm_watch_policy()
+    if isinstance(data, dict):
+        merged.update(
+            {k: v for k, v in data.items() if v is not None or k.startswith("quiet_hours_")}
+        )
+    policy = SwarmWatchPolicy.from_dict(merged).to_dict()
+    with _SWARM_WATCH_POLICY_LOCK:
+        path = _swarm_watch_policy_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(policy, indent=2, sort_keys=True), encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+        _SWARM_WATCH_POLICY_CACHE = dict(policy)
+    _push_frame_to_edge_devices({"type": "swarm_watch_policy", "policy": policy})
+    return dict(policy)
+
+
+def _push_frame_to_edge_devices(frame: Dict[str, Any]) -> int:
+    """Fan out a compact frame to live Edge Daemon sessions (deduped per device_id)."""
+    if not _EDGE_SESSIONS:
+        return 0
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return 0
+    sent_devices: set[str] = set()
+    sent_count = 0
+    for session in list(_EDGE_SESSIONS.values()):
+        if not session.is_live() or session.device_id in sent_devices:
+            continue
+        sent_devices.add(session.device_id)
+        try:
+            session.enqueue_frame(dict(frame), priority=1)
+            sent_count += 1
+        except Exception:
+            logger.debug("Failed to enqueue Swarm Watch frame for %s", session.device_id)
+    return sent_count
+
+
+def _emit_swarm_watch_to_edge(
+    *,
+    kind: str,
+    severity: str,
+    title: str,
+    summary: str = "",
+    deep_link_hash: str = "",
+    order_id: str = "",
+) -> bool:
+    """Filter, mask, and push a compact ``swarm_watch_event`` to connected Edge Daemons."""
+    from botex.voice.swarm_watch import SwarmWatchEvent
+
+    policy = get_swarm_watch_policy()
+    if not policy.get("enabled", True):
+        return False
+    allowed = policy.get("allowed_kinds") or []
+    if kind not in allowed:
+        return False
+    now = time.time()
+    event = SwarmWatchEvent.from_dict(
+        {
+            "event_id": f"sw_{uuid.uuid4().hex[:12]}",
+            "kind": kind,
+            "severity": severity,
+            "title": title,
+            "summary": summary,
+            "deep_link_hash": deep_link_hash,
+            "order_id": order_id,
+            "created_at": now,
+        }
+    )
+    if event is None:
+        return False
+    return _push_frame_to_edge_devices(event.to_dict()) > 0
+
+
+def _maybe_emit_swarm_watch_from_broadcast(event_type: str, payload: Dict[str, Any]) -> None:
+    if event_type not in ("work_order_update", "order_update"):
+        return
+    status_norm = str(payload.get("status") or "").strip().upper()
+    spec = _SWARM_WATCH_ORDER_STATUS_MAP.get(status_norm)
+    if spec is None:
+        return
+    kind, severity, label = spec
+    order_id = sanitize_identifier(str(payload.get("order_id") or ""))
+    order_obj = payload.get("order") if isinstance(payload.get("order"), dict) else {}
+    reason = str(order_obj.get("status_reason") or payload.get("reason") or "").strip()
+    title = f"{label}: {order_id}" if order_id else label
+    deep_link = f"#tasks?order={order_id}" if order_id else "#tasks"
+    _emit_swarm_watch_to_edge(
+        kind=kind,
+        severity=severity,
+        title=title,
+        summary=reason,
+        deep_link_hash=deep_link,
+        order_id=order_id,
+    )
+
 
 _EDGE_TOKEN_STORE_SINGLETON: Optional[DeviceTokenStore] = None
 
@@ -3412,6 +3571,33 @@ def _fanout_brief_result(res: Dict[str, Any]) -> None:
         )
     else:
         _fanout_edge_brief_sync([{"slug": res["slug"], "status": bot_status}])
+
+
+class SwarmWatchPolicyUpdateRequest(BaseModel):
+    enabled: Optional[bool] = None
+    dnd: Optional[bool] = None
+    delivery_mode: Optional[str] = None
+    bystander_privacy: Optional[bool] = None
+    quiet_hours_start: Optional[str] = None
+    quiet_hours_end: Optional[str] = None
+    rate_limit_seconds: Optional[int] = None
+    allowed_kinds: Optional[List[str]] = None
+
+
+@app.get("/api/swarm/watch/policy")
+async def get_swarm_watch_policy_endpoint() -> Dict[str, Any]:
+    """Return the shared Swarm Watch notification policy."""
+    return {"ok": True, "policy": get_swarm_watch_policy()}
+
+
+@app.put("/api/swarm/watch/policy")
+async def put_swarm_watch_policy_endpoint(
+    body: SwarmWatchPolicyUpdateRequest,
+) -> Dict[str, Any]:
+    """Update the shared Swarm Watch notification policy and push to live Edge Daemons."""
+    patch = body.model_dump(exclude_unset=True)
+    policy = save_swarm_watch_policy(patch)
+    return {"ok": True, "policy": policy}
 
 
 @app.put("/api/bots/{slug}/brief")
@@ -7507,6 +7693,23 @@ async def edge_bridge_websocket(websocket: WebSocket) -> None:
                         )
             elif ftype == "assistant_chat_req":
                 await _handle_edge_assistant_chat_frame(session, frame)
+            elif ftype == "swarm_watch_policy_req":
+                req_id = str(frame.get("request_id") or "").strip()
+                action = str(frame.get("action") or "get").strip().lower()
+                patch = frame.get("policy") if isinstance(frame.get("policy"), dict) else {}
+                if action == "set":
+                    pol = save_swarm_watch_policy(patch)
+                else:
+                    pol = get_swarm_watch_policy()
+                await session.send_frame(
+                    {
+                        "type": "swarm_watch_policy_res",
+                        "request_id": req_id,
+                        "ok": True,
+                        "policy": pol,
+                    },
+                    priority=0,
+                )
             elif ftype == "register_work_order":
                 await session.send_frame(
                     await _register_edge_work_order(session, frame), priority=0
