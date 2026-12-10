@@ -1,27 +1,22 @@
 <template>
-  <div class="h-full flex flex-col overflow-y-auto bg-botex-950 p-4 sm:p-6 space-y-6">
+  <div class="flex h-full flex-col overflow-hidden bg-botex-950">
     <!-- View Header -->
-    <div class="flex flex-wrap items-center justify-between gap-4 border-b border-botex-800 pb-4">
-      <div>
-        <h2 class="text-xl font-bold text-slate-100 flex items-center space-x-2">
-          <CpuIcon class="w-5 h-5 text-cyan-400" aria-hidden="true" />
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-botex-800 px-4 py-3 sm:px-6">
+      <div class="min-w-0">
+        <h2 class="flex items-center space-x-2 text-xl font-bold text-slate-100">
+          <CpuIcon class="h-5 w-5 shrink-0 text-cyan-400" aria-hidden="true" />
           <span>{{ t('tasksTitle') }}</span>
         </h2>
-        <p class="text-xs text-slate-300 mt-1">
-          {{ t('tasksSubtitle') }}
-        </p>
+        <p class="mt-1 hidden text-xs text-slate-300 sm:block">{{ t('tasksSubtitle') }}</p>
       </div>
 
-      <div class="flex items-center space-x-2">
-        <div class="flex rounded-lg border border-botex-700 bg-botex-900 overflow-hidden" role="tablist">
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="flex overflow-hidden rounded-lg border border-botex-700 bg-botex-900" role="tablist">
           <button
             type="button"
             role="tab"
             :aria-selected="activeTab === 'tasks'"
-            :class="[
-              'min-h-[44px] lg:min-h-[36px] px-3 py-1.5 text-xs font-medium transition',
-              activeTab === 'tasks' ? 'bg-botex-800 text-sky-300' : 'text-slate-300 hover:text-white'
-            ]"
+            :class="tabClass(activeTab === 'tasks')"
             @click="activeTab = 'tasks'"
           >
             {{ t('tasksTitle') }}
@@ -30,10 +25,7 @@
             type="button"
             role="tab"
             :aria-selected="activeTab === 'orders'"
-            :class="[
-              'min-h-[44px] lg:min-h-[36px] px-3 py-1.5 text-xs font-medium transition',
-              activeTab === 'orders' ? 'bg-botex-800 text-sky-300' : 'text-slate-300 hover:text-white'
-            ]"
+            :class="tabClass(activeTab === 'orders')"
             @click="activeTab = 'orders'"
           >
             {{ t('orders.title') }}
@@ -41,486 +33,392 @@
         </div>
         <button
           type="button"
-          class="min-h-[44px] lg:min-h-[36px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-200 transition flex items-center space-x-1.5"
-          @click="activeTab === 'orders' ? refreshOrders() : tasksStore.fetchTasks()"
+          class="flex min-h-[44px] items-center space-x-1.5 rounded-lg border border-botex-700 bg-botex-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-botex-800 lg:min-h-[36px]"
+          @click="refreshCurrent"
         >
-          <RefreshCwIcon class="w-3.5 h-3.5" :class="{ 'animate-spin': activeTab === 'orders' ? loadingOrders : tasksStore.isLoading }" aria-hidden="true" />
+          <RefreshCwIcon class="h-3.5 w-3.5" :class="{ 'animate-spin': isRefreshing }" aria-hidden="true" />
           <span>{{ t('refresh') }}</span>
         </button>
         <button
           v-if="activeTab === 'tasks'"
           type="button"
-          class="min-h-[44px] lg:min-h-[36px] px-4 py-1.5 rounded-lg bg-brand-blue hover:bg-blue-600 text-xs font-semibold text-white transition flex items-center space-x-1.5"
+          class="flex min-h-[44px] items-center space-x-1.5 rounded-lg bg-brand-blue px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-blue-600 lg:min-h-[36px]"
           @click="showCreateModal = true"
         >
-          <PlusIcon class="w-4 h-4" aria-hidden="true" />
+          <PlusIcon class="h-4 w-4" aria-hidden="true" />
           <span>{{ t('newTask') }}</span>
         </button>
       </div>
     </div>
 
-    <template v-if="activeTab === 'tasks'">
-
     <!-- Error notice -->
     <div
-      v-if="tasksStore.errorMessage"
+      v-if="activeError"
       role="alert"
-      class="p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-3"
+      class="mx-4 mt-3 flex shrink-0 items-center justify-between gap-3 rounded-xl border border-rose-700/60 bg-rose-950/50 p-3 text-xs text-rose-200 sm:mx-6"
     >
-      <span class="font-mono truncate">{{ apiErrorMessage(tasksStore.errorMessage, t) }}</span>
-      <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="tasksStore.fetchTasks()">{{ t('refresh') }}</button>
+      <span class="min-w-0 truncate font-mono">{{ apiErrorMessage(activeError, t) }}</span>
+      <button type="button" class="min-h-[44px] shrink-0 px-2 underline hover:text-white" @click="refreshCurrent">
+        {{ t('refresh') }}
+      </button>
     </div>
 
-    <!-- Connected Devices Strip -->
-    <div v-if="connectedDevices.length > 0" class="rounded-xl border border-botex-800 bg-botex-900/70 p-3 space-y-2">
-      <div class="flex items-center justify-between text-xs">
-        <span class="font-mono font-semibold uppercase tracking-wider text-slate-300">
-          {{ t('connectedDevices') }} ({{ connectedDevices.length }})
-        </span>
-        <button
-          type="button"
-          class="text-xs text-cyan-400 hover:text-cyan-300 font-mono"
-          @click="refreshConnectedDevices"
-        >
-          {{ t('refresh') }}
-        </button>
-      </div>
-      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
-        <div
-          v-for="dev in connectedDevices"
-          :key="`${dev.device_id}:${dev.workspace_id}`"
-          class="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-botex-950 border border-botex-800 text-xs"
-        >
-          <div class="min-w-0">
-            <div class="flex items-center space-x-1.5">
-              <span :class="['w-2 h-2 rounded-full shrink-0', dev.healthy ? 'bg-emerald-400' : 'bg-amber-400']" aria-hidden="true"></span>
-              <span class="font-mono font-semibold text-slate-100 truncate">{{ dev.device_id }}</span>
-              <Badge :variant="dev.healthy ? 'success' : 'warning'">
-                {{ dev.healthy ? t('deviceOnline') : t('deviceStale') }}
-              </Badge>
-            </div>
-            <p class="font-mono text-slate-400 truncate mt-0.5">{{ safeDeviceWorkspaceLabel(dev.workspace_id) }}</p>
-          </div>
-          <button
-            v-if="dev.can_delegate"
-            type="button"
-            class="shrink-0 min-h-[44px] lg:min-h-[36px] px-2.5 py-1 rounded bg-botex-800 hover:bg-botex-700 border border-cyan-500/40 text-cyan-300 font-medium transition"
-            @click="openDeviceDelegateModal(dev)"
-          >
-            {{ t('delegateDeviceTitle') }}
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Active Task Banner / Quick Card if any is running -->
-    <div v-if="activeRunningTask" class="rounded-xl border border-cyan-500/40 bg-cyan-950/20 p-4 relative overflow-hidden">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex items-center space-x-3">
-          <div class="p-2 rounded-lg bg-cyan-500/20 text-cyan-300">
-            <Loader2Icon class="w-5 h-5 animate-spin" aria-hidden="true" />
-          </div>
-          <div>
-            <div class="flex items-center space-x-2">
-              <span class="text-xs font-mono font-bold text-cyan-300 uppercase tracking-wider">{{ t('activeExecution') }}</span>
-              <Badge variant="info">{{ activeRunningTask.status }}</Badge>
-            </div>
-            <p class="text-xs text-slate-200 font-mono mt-0.5">Task ID: {{ activeRunningTask.task_id }}</p>
-          </div>
-        </div>
-
-        <div class="flex items-center space-x-2">
-          <button
-            type="button"
-            class="min-h-[44px] lg:min-h-[36px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-cyan-300 transition"
-            @click="inspectTask(activeRunningTask.task_id)"
-          >
-            {{ locale === 'pl' ? 'Podgląd' : 'Inspect' }}
-          </button>
-          <button
-            type="button"
-            class="min-h-[44px] lg:min-h-[36px] px-3 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 text-rose-200 border border-rose-700/60 text-xs font-medium transition"
-            @click="cancelTask(activeRunningTask.task_id)"
-          >
-            {{ t('abortTask') }}
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Tasks List Grid -->
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 flex-1">
-      <!-- Task List (2 cols on large screen) -->
-      <div class="lg:col-span-2 space-y-3">
-        <div class="flex items-center justify-between text-xs text-slate-300 px-1">
-          <span class="font-semibold uppercase tracking-wider font-mono">{{ t('taskHistory') }} ({{ tasks.length }})</span>
-          <span class="text-slate-400">{{ locale === 'pl' ? 'Najnowsze przebiegi' : 'Latest runs' }}</span>
-        </div>
-
-        <!-- Skeleton Loader -->
-        <div v-if="tasksStore.isLoading && tasks.length === 0" class="space-y-3" aria-hidden="true">
-          <div
-            v-for="idx in 3"
-            :key="idx"
-            class="p-4 rounded-xl border border-botex-800 bg-botex-900/60 animate-pulse flex items-center justify-between"
-          >
-            <div class="space-y-2">
-              <div class="h-4 w-36 bg-botex-800 rounded"></div>
-              <div class="h-3 w-48 bg-botex-800/70 rounded"></div>
-            </div>
-            <div class="h-5 w-16 bg-botex-800 rounded"></div>
-          </div>
-        </div>
-
-        <div
-          v-else-if="tasks.length === 0"
-          class="rounded-xl border border-botex-800 bg-botex-900/50 p-8 text-center space-y-3"
-        >
-          <p class="text-slate-300 text-sm">{{ t('noTasksYet') }}</p>
-          <button
-            type="button"
-            class="inline-flex items-center space-x-1.5 min-h-[44px] px-3.5 py-2 rounded-lg bg-botex-800 hover:bg-botex-700 border border-botex-700 text-xs font-medium text-slate-100 transition"
-            @click="showCreateModal = true"
-          >
-            <PlusIcon class="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
-            <span>{{ t('newTask') }}</span>
-          </button>
-        </div>
-
-        <div
-          v-for="taskItem in tasks"
-          :key="taskItem.task_id"
-          :class="[
-            'p-4 rounded-xl border transition-all bg-botex-900 hover:border-slate-600 flex flex-wrap items-center justify-between gap-3',
-            selectedTaskId === taskItem.task_id ? 'border-cyan-500 ring-1 ring-cyan-500/20' : 'border-botex-800'
-          ]"
-        >
-          <button
-            type="button"
-            class="flex-1 min-w-0 flex items-center space-x-3 text-left rounded-lg"
-            @click="inspectTask(taskItem.task_id)"
-          >
-            <span :class="['w-2.5 h-2.5 rounded-full shrink-0', statusDotColor(taskItem.status)]" aria-hidden="true"></span>
-            <span class="min-w-0">
-              <span class="flex items-center space-x-2">
-                <span class="text-sm font-semibold text-slate-100 font-mono">{{ taskItem.task_id }}</span>
-                <Badge :variant="statusBadgeVariant(taskItem.status)">{{ taskItem.status }}</Badge>
-              </span>
-              <span class="block text-xs text-slate-300 mt-0.5 font-mono">
-                {{ formatDate(taskItem.created_at) }}
-                <span v-if="taskItem.finished_at" class="ml-2 text-slate-400">
-                  ({{ formatDuration(taskItem.created_at, taskItem.finished_at) }})
-                </span>
-              </span>
-            </span>
-          </button>
-
-          <div class="flex items-center space-x-2">
-            <button
-              v-if="taskItem.status === 'RUNNING' || taskItem.status === 'QUEUED'"
-              type="button"
-              class="min-h-[44px] lg:min-h-[36px] px-2.5 py-1 rounded bg-rose-950/60 hover:bg-rose-900/70 text-rose-200 text-xs border border-rose-700/60 transition"
-              @click.stop="cancelTask(taskItem.task_id)"
-            >
-              {{ t('cancel') }}
-            </button>
-            <ChevronRightIcon class="w-4 h-4 text-slate-400" aria-hidden="true" />
-          </div>
-        </div>
-      </div>
-
-      <!-- Detail Panel (1 col, desktop side column only) -->
-      <div class="lg:col-span-1 hidden lg:block">
-        <div v-if="currentTask" class="rounded-xl border border-botex-800 bg-botex-900 p-5 space-y-4 sticky top-4">
-          <div class="flex items-center justify-between border-b border-botex-800 pb-3">
-            <div class="min-w-0">
-              <h3 class="text-sm font-bold text-slate-100 font-mono truncate">{{ currentTask.task_id }}</h3>
-              <p class="text-xs text-slate-300 font-mono">{{ formatDate(currentTask.created_at) }}</p>
-            </div>
-            <Badge :variant="statusBadgeVariant(currentTask.status)">{{ currentTask.status }}</Badge>
-          </div>
-
-          <TaskDetailPanel
-            :task="currentTask"
-            @cancel="cancelTask"
-            @retry="retryTask"
-          />
-        </div>
-
-        <div v-else class="rounded-xl border border-botex-800 bg-botex-900/50 p-6 text-center text-slate-300 text-xs">
-          {{ t('selectTaskPrompt') }}
-        </div>
-      </div>
-    </div>
-    </template>
-
-    <!-- WorkOrder Queue -->
-    <template v-else>
-      <div
-        v-if="swarmError"
-        role="alert"
-        class="p-3 rounded-xl bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-3"
+    <!-- Body: rail (list) + live workspace inspector -->
+    <div class="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] gap-4 p-3 sm:p-4 lg:grid-cols-12 lg:gap-5 lg:overflow-hidden">
+      <!-- Rail -->
+      <section
+        :class="['min-h-0 flex-col gap-3 lg:col-span-4', mobileShowsDetail ? 'hidden lg:flex' : 'flex']"
+        :aria-label="activeTab === 'tasks' ? t('tasks.list.label') : t('orders.list.label')"
       >
-        <span class="font-mono truncate">{{ apiErrorMessage(swarmError, t) }}</span>
-        <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="refreshOrders">{{ t('refresh') }}</button>
-      </div>
-
-      <div class="flex items-center justify-between text-xs text-slate-300 px-1">
-        <span class="font-semibold uppercase tracking-wider font-mono">{{ t('orders.title') }} ({{ orders.length }})</span>
-        <span class="text-slate-400">{{ t('orders.subtitle') }}</span>
-      </div>
-
-      <!-- Skeleton Loader -->
-      <div v-if="loadingOrders && orders.length === 0" class="space-y-3" aria-hidden="true">
+        <!-- Connected Devices (tasks tab) -->
         <div
-          v-for="idx in 3"
-          :key="idx"
-          class="p-4 rounded-xl border border-botex-800 bg-botex-900/60 animate-pulse flex items-center justify-between"
+          v-if="activeTab === 'tasks' && connectedDevices.length > 0"
+          class="shrink-0 rounded-xl border border-botex-800 bg-botex-900/70"
         >
-          <div class="space-y-2">
-            <div class="h-4 w-44 bg-botex-800 rounded"></div>
-            <div class="h-3 w-56 bg-botex-800/70 rounded"></div>
-          </div>
-          <div class="h-5 w-20 bg-botex-800 rounded"></div>
-        </div>
-      </div>
-
-      <div
-        v-else-if="orders.length === 0"
-        class="rounded-xl border border-botex-800 bg-botex-900/50 p-8 text-center text-slate-300 text-sm"
-      >
-        {{ t('orders.empty') }}
-      </div>
-
-      <template v-else>
-      <div
-        v-for="order in orders"
-        :key="order.order_id"
-        class="p-4 rounded-xl border border-botex-800 bg-botex-900 hover:border-slate-600 transition-all space-y-3"
-      >
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="min-w-0 space-y-1">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="text-sm font-semibold text-slate-100 font-mono truncate">{{ order.order_id }}</span>
-              <Badge :variant="orderBadgeVariant(order)">{{ order.status }}</Badge>
-              <Badge v-if="order.verification_pending && !isTerminalOrder(order)" variant="info">
-                {{ t('orders.verificationPending') }}
-              </Badge>
-            </div>
-            <div class="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-slate-300 font-mono">
-              <span>{{ t('orders.bot') }}: <span class="text-cyan-300">{{ order.bot_slug }}</span></span>
-              <span>{{ t('orders.epoch') }}: <span class="text-slate-100">{{ order.epoch }}</span></span>
-              <span v-if="order.host_id" class="truncate">{{ t('orders.host') }}: <span class="text-slate-100">{{ order.host_id }}</span></span>
-              <span v-if="safeOrderWorkspaceId(order)" class="truncate">
-                {{ t('orders.workspace') }}: <span class="text-slate-100">{{ safeOrderWorkspaceId(order) }}</span>
-              </span>
-              <span v-if="order.harness_id" class="truncate">
-                {{ t('orders.harness') }}: <span class="text-slate-100">{{ order.harness_id }}</span>
-              </span>
-              <span v-if="order.last_event_kind" class="truncate">
-                {{ t('orders.lastEvent') }}: <span class="text-slate-200">{{ order.last_event_kind }}</span>
-              </span>
-              <span v-if="formatOrderBudget(order)" class="truncate">
-                {{ t('orders.cost') }}: <span class="text-emerald-300">{{ formatOrderBudget(order) }}</span>
-              </span>
-            </div>
-            <p v-if="order.status_reason" class="text-xs text-amber-300/90 font-mono truncate">
-              {{ t('orders.reason') }}: {{ order.status_reason }}
-            </p>
-          </div>
-
-          <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <div class="flex items-center justify-between gap-2 px-3 py-1 text-xs">
             <button
-              v-if="order.status === 'RUNNING'"
               type="button"
-              :disabled="mutatingOrderId === order.order_id"
-              class="min-h-[44px] lg:min-h-[36px] px-2.5 py-1 rounded bg-amber-950/60 hover:bg-amber-900/70 text-amber-200 text-xs border border-amber-700/60 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center space-x-1.5"
-              @click="pauseOrder(order)"
+              class="flex min-h-[44px] flex-1 items-center justify-between gap-2 text-left font-mono font-semibold uppercase tracking-wider text-slate-300 hover:text-white lg:min-h-[36px]"
+              :aria-expanded="devicesOpen"
+              @click="devicesOpen = !devicesOpen"
             >
-              <PauseIcon class="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{{ t('orders.pause') }}</span>
+              <span>{{ t('connectedDevices') }} ({{ connectedDevices.length }})</span>
+              <ChevronDownIcon
+                :class="['h-4 w-4 transition-transform', devicesOpen ? 'rotate-180' : '']"
+                aria-hidden="true"
+              />
             </button>
             <button
-              v-if="order.status === 'PAUSED'"
               type="button"
-              :disabled="mutatingOrderId === order.order_id"
-              class="min-h-[44px] lg:min-h-[36px] px-2.5 py-1 rounded bg-emerald-950/60 hover:bg-emerald-900/70 text-emerald-200 text-xs border border-emerald-700/60 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center space-x-1.5"
-              @click="resumeOrder(order)"
+              class="min-h-[44px] px-2 font-mono text-cyan-400 hover:text-cyan-300 lg:min-h-[36px]"
+              @click="refreshConnectedDevices"
             >
-              <PlayIcon class="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{{ t('orders.resume') }}</span>
-            </button>
-            <button
-              v-if="!isTerminalOrder(order)"
-              type="button"
-              :disabled="mutatingOrderId === order.order_id"
-              class="min-h-[44px] lg:min-h-[36px] px-2.5 py-1 rounded bg-sky-950/60 hover:bg-sky-900/70 text-sky-200 text-xs border border-sky-700/60 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center space-x-1.5"
-              @click="fenceOrder(order)"
-            >
-              <FenceIcon class="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{{ t('orders.fence') }}</span>
-            </button>
-            <button
-              v-if="!isTerminalOrder(order)"
-              type="button"
-              :disabled="mutatingOrderId === order.order_id"
-              class="min-h-[44px] lg:min-h-[36px] px-2.5 py-1 rounded bg-rose-950/60 hover:bg-rose-900/70 text-rose-200 text-xs border border-rose-700/60 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center space-x-1.5"
-              @click="cancelOrder(order)"
-            >
-              <Loader2Icon v-if="mutatingOrderId === order.order_id" class="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-              <BanIcon v-else class="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{{ t('orders.cancel') }}</span>
+              {{ t('refresh') }}
             </button>
           </div>
-        </div>
-
-        <!-- Inline dispatch controls for QUEUED orders -->
-        <div
-          v-if="order.status === 'QUEUED'"
-          class="pt-3 border-t border-botex-800 space-y-2"
-        >
-          <div class="flex items-center justify-between gap-2 text-xs font-mono text-slate-300">
-            <span class="uppercase tracking-wider font-semibold text-cyan-300">{{ t('orders.dispatch.title') }}</span>
-            <span
-              v-if="dispatchDraft(order).host_id && isHostInventoryLoading(dispatchDraft(order).host_id)"
-              class="flex items-center gap-1.5 text-slate-400"
+          <ul v-if="devicesOpen" class="space-y-2 border-t border-botex-800 p-3">
+            <li
+              v-for="dev in connectedDevices"
+              :key="`${dev.device_id}:${dev.workspace_id}`"
+              class="flex items-center justify-between gap-2 rounded-lg border border-botex-800 bg-botex-950 px-3 py-2 text-xs"
             >
-              <Loader2Icon class="w-3 h-3 animate-spin text-cyan-400" aria-hidden="true" />
-              <span>{{ t('orders.dispatch.loadingInventory') }}</span>
-            </span>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end text-xs">
-            <div>
-              <label :for="`dispatch-host-${order.order_id}`" class="block text-xs font-mono text-slate-400 mb-1">
-                {{ t('orders.host') }}
-              </label>
-              <select
-                :id="`dispatch-host-${order.order_id}`"
-                :value="dispatchDraft(order).host_id"
-                class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg px-2.5 py-1.5 text-base sm:text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500"
-                @change="onDispatchHostSelect(order.order_id, ($event.target as HTMLSelectElement).value)"
-              >
-                <option value="">
-                  {{ dispatchHosts.length ? t('orders.dispatch.selectHost') : t('orders.dispatch.noHosts') }}
-                </option>
-                <option v-for="h in dispatchHosts" :key="h.host_id" :value="h.host_id">
-                  {{ h.host_id }}
-                </option>
-              </select>
-            </div>
-
-            <div>
-              <label :for="`dispatch-ws-${order.order_id}`" class="block text-xs font-mono text-slate-400 mb-1">
-                {{ t('orders.workspace') }}
-              </label>
-              <select
-                :id="`dispatch-ws-${order.order_id}`"
-                :value="dispatchDraft(order).workspace_id"
-                :disabled="!dispatchDraft(order).host_id"
-                class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg px-2.5 py-1.5 text-base sm:text-xs text-slate-100 font-mono disabled:opacity-50 focus:outline-none focus:border-cyan-500"
-                @change="onDispatchFieldChange(order.order_id, 'workspace_id', ($event.target as HTMLSelectElement).value)"
-              >
-                <option value="">
-                  {{
-                    !dispatchDraft(order).host_id || dispatchWorkspacesForHost(dispatchDraft(order).host_id).length
-                      ? t('orders.dispatch.selectWorkspace')
-                      : t('orders.dispatch.noWorkspaces')
-                  }}
-                </option>
-                <option
-                  v-for="ws in dispatchWorkspacesForHost(dispatchDraft(order).host_id)"
-                  :key="ws.workspace_id"
-                  :value="ws.workspace_id"
-                >
-                  {{ formatDispatchWorkspaceOption(ws) }}
-                </option>
-              </select>
-            </div>
-
-            <div>
-              <label :for="`dispatch-harness-${order.order_id}`" class="block text-xs font-mono text-slate-400 mb-1">
-                {{ t('orders.harness') }}
-              </label>
-              <select
-                :id="`dispatch-harness-${order.order_id}`"
-                :value="dispatchDraft(order).harness_id"
-                :disabled="!dispatchDraft(order).host_id"
-                class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg px-2.5 py-1.5 text-base sm:text-xs text-slate-100 font-mono disabled:opacity-50 focus:outline-none focus:border-cyan-500"
-                @change="onDispatchFieldChange(order.order_id, 'harness_id', ($event.target as HTMLSelectElement).value)"
-              >
-                <option value="">
-                  {{
-                    !dispatchDraft(order).host_id || dispatchHarnessesForHost(dispatchDraft(order).host_id).length
-                      ? t('orders.dispatch.selectHarness')
-                      : t('orders.dispatch.noHarnesses')
-                  }}
-                </option>
-                <option
-                  v-for="h in dispatchHarnessesForHost(dispatchDraft(order).host_id)"
-                  :key="h.harness_id"
-                  :value="h.harness_id"
-                >
-                  {{ formatDispatchHarnessOption(h) }}
-                </option>
-              </select>
-            </div>
-
-            <div>
+              <div class="min-w-0">
+                <div class="flex items-center space-x-1.5">
+                  <span
+                    :class="['h-2 w-2 shrink-0 rounded-full', dev.healthy ? 'bg-emerald-400' : 'bg-amber-400']"
+                    aria-hidden="true"
+                  ></span>
+                  <span class="truncate font-mono font-semibold text-slate-100">{{ dev.device_id }}</span>
+                  <Badge :variant="dev.healthy ? 'success' : 'warning'">
+                    {{ dev.healthy ? t('deviceOnline') : t('deviceStale') }}
+                  </Badge>
+                </div>
+                <p class="mt-0.5 truncate font-mono text-slate-400">{{ safeDeviceWorkspaceLabel(dev.workspace_id) }}</p>
+              </div>
               <button
+                v-if="dev.can_delegate"
                 type="button"
-                :disabled="!canSubmitDispatch(order)"
-                class="w-full min-h-[44px] lg:min-h-[36px] px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center space-x-1.5"
-                @click="submitOrderDispatch(order)"
+                class="min-h-[44px] shrink-0 rounded border border-cyan-500/40 bg-botex-800 px-2.5 py-1 font-medium text-cyan-300 transition hover:bg-botex-700 lg:min-h-[36px]"
+                @click="openDeviceDelegateModal(dev)"
               >
-                <Loader2Icon
-                  v-if="dispatchingOrderId === order.order_id || mutatingOrderId === order.order_id"
-                  class="w-3.5 h-3.5 animate-spin"
-                  aria-hidden="true"
-                />
-                <SendIcon v-else class="w-3.5 h-3.5" aria-hidden="true" />
-                <span>
-                  {{
-                    dispatchingOrderId === order.order_id
-                      ? t('orders.dispatch.submitting')
-                      : t('orders.dispatch.submit')
-                  }}
-                </span>
+                {{ t('delegateDeviceTitle') }}
               </button>
+            </li>
+          </ul>
+        </div>
+
+        <!-- Filter pills + search -->
+        <div class="shrink-0 space-y-2">
+          <div
+            class="flex overflow-x-auto rounded-lg border border-botex-700 bg-botex-900"
+            role="group"
+            :aria-label="t('tasks.filter.label')"
+          >
+            <button
+              v-for="option in filterOptions"
+              :key="option.value"
+              type="button"
+              :aria-pressed="statusFilter === option.value"
+              :class="pillClass(statusFilter === option.value)"
+              @click="statusFilter = option.value"
+            >
+              {{ t(option.labelKey) }}
+            </button>
+          </div>
+          <div class="relative">
+            <SearchIcon
+              class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+              aria-hidden="true"
+            />
+            <input
+              v-model="search"
+              type="search"
+              :aria-label="t('tasks.search.label')"
+              :placeholder="t('tasks.search.placeholder')"
+              class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 py-1.5 pl-8 pr-3 text-base text-slate-100 placeholder:text-slate-400 focus:border-cyan-500 focus:outline-none sm:text-xs lg:min-h-[36px]"
+            />
+          </div>
+        </div>
+
+        <!-- Bounded list: active runs pinned above history -->
+        <div class="min-h-0 flex-1 overflow-y-auto">
+          <div v-if="isListLoading && !filteredRows.length" class="space-y-2" aria-hidden="true">
+            <div
+              v-for="idx in 3"
+              :key="idx"
+              class="flex animate-pulse items-center justify-between rounded-lg border border-botex-800 bg-botex-900/60 p-3"
+            >
+              <div class="space-y-2">
+                <div class="h-4 w-32 rounded bg-botex-800"></div>
+                <div class="h-3 w-44 rounded bg-botex-800/70"></div>
+              </div>
+              <div class="h-5 w-16 rounded bg-botex-800"></div>
             </div>
           </div>
 
-          <p
-            v-if="dispatchErrorByOrder[order.order_id]"
-            role="alert"
-            class="text-xs font-mono text-rose-300 bg-rose-950/40 border border-rose-700/50 rounded-lg px-2.5 py-1.5"
+          <div
+            v-else-if="!listGroups.length"
+            class="rounded-xl border border-botex-800 bg-botex-900/50 p-6 text-center"
           >
-            {{ apiErrorMessage(dispatchErrorByOrder[order.order_id], t) }}
-          </p>
-        </div>
-      </div>
-      </template>
-    </template>
+            <p class="text-sm text-slate-300">{{ hasFilter ? t('tasks.empty.filter') : emptyListLabel }}</p>
+            <button
+              v-if="activeTab === 'tasks' && !hasFilter"
+              type="button"
+              class="mt-3 inline-flex min-h-[44px] items-center space-x-1.5 rounded-lg border border-botex-700 bg-botex-800 px-3.5 py-2 text-xs font-medium text-slate-100 transition hover:bg-botex-700 lg:min-h-[36px]"
+              @click="showCreateModal = true"
+            >
+              <PlusIcon class="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+              <span>{{ t('newTask') }}</span>
+            </button>
+          </div>
 
-    <!-- Task Detail as bottom-sheet modal on mobile (<lg): tapping a card
-         opens the sheet immediately instead of pinning the panel under the
-         whole list at the bottom of the page. -->
-    <Modal
-      :is-open="showDetailModal && Boolean(currentTask)"
-      :title="currentTask?.task_id || ''"
-      :subtitle="currentTask ? formatDate(currentTask.created_at) : ''"
-      max-width="lg"
-      @close="showDetailModal = false"
-    >
-      <div v-if="currentTask" class="space-y-4">
-        <Badge :variant="statusBadgeVariant(currentTask.status)">{{ currentTask.status }}</Badge>
-        <TaskDetailPanel
-          :task="currentTask"
-          @cancel="(id) => { cancelTask(id); showDetailModal = false }"
-          @retry="(task) => { retryTask(task); showDetailModal = false }"
-        />
-      </div>
-    </Modal>
+          <section
+            v-for="group in listGroups"
+            :key="group.key"
+            class="space-y-1"
+            :class="{ 'mt-4': group.key === 'history' }"
+            :aria-label="group.label"
+          >
+            <h3
+              :class="[
+                'sticky top-0 z-10 bg-botex-950 px-1 py-1 font-mono text-xs font-semibold uppercase tracking-wider',
+                group.key === 'active' ? 'text-cyan-300' : 'text-slate-300'
+              ]"
+            >
+              {{ group.label }} ({{ group.count }})
+            </h3>
+            <ul class="space-y-1">
+              <li v-for="row in group.rows" :key="row.id">
+                <button
+                  type="button"
+                  :aria-current="row.id === selectedId ? 'true' : undefined"
+                  :class="rowClass(row.id === selectedId)"
+                  @click="selectRow(row.id)"
+                >
+                  <span class="flex min-w-0 items-center gap-2">
+                    <span :class="['h-2.5 w-2.5 shrink-0 rounded-full', dotClass(row.status)]" aria-hidden="true"></span>
+                    <span class="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-slate-100">{{ row.id }}</span>
+                    <Badge :variant="row.variant">{{ row.status }}</Badge>
+                  </span>
+                  <span class="mt-1 block truncate font-mono text-xs text-slate-400">{{ row.meta }}</span>
+                </button>
+              </li>
+            </ul>
+            <button
+              v-if="group.key === 'history' && historyLimit < filteredHistory.length"
+              type="button"
+              class="mt-1 min-h-[44px] w-full rounded-lg border border-transparent px-3 py-2 text-left text-xs font-medium text-cyan-300 transition hover:border-botex-700 hover:bg-botex-900 lg:min-h-[36px]"
+              @click="historyLimit += HISTORY_PAGE"
+            >
+              {{ tc('tasks.show_more', filteredHistory.length - historyLimit) }}
+            </button>
+          </section>
+        </div>
+      </section>
+
+      <!-- Live Workspace Inspector -->
+      <section
+        :class="['min-h-0 flex-col gap-3 lg:col-span-8', mobileShowsDetail ? 'flex' : 'hidden lg:flex']"
+        :aria-label="activeTab === 'tasks' ? t('tasks.inspector.label') : t('orders.inspector.label')"
+      >
+        <div class="shrink-0 lg:hidden">
+          <button
+            type="button"
+            class="inline-flex min-h-[44px] items-center space-x-1.5 rounded-lg border border-botex-700 bg-botex-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:text-white"
+            @click="mobileDetailOpen = false"
+          >
+            <ArrowLeftIcon class="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{{ t('tasks.back') }}</span>
+          </button>
+        </div>
+
+        <div class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-botex-800 bg-botex-900">
+          <template v-if="activeTab === 'tasks'">
+            <div v-if="selectedTask" class="flex min-h-0 flex-1 flex-col overflow-y-auto">
+              <div class="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-botex-800 bg-botex-900 px-5 py-3">
+                <div class="min-w-0">
+                  <h3 class="break-words font-mono text-sm font-bold text-slate-100">{{ selectedTask.task_id }}</h3>
+                  <p class="mt-0.5 font-mono text-xs text-slate-400">{{ formatDate(selectedTask.created_at) }}</p>
+                </div>
+                <Badge :variant="statusBadgeVariant(selectedTask.status)">{{ selectedTask.status }}</Badge>
+              </div>
+              <div class="p-5">
+                <TaskDetailPanel :task="selectedTask" @cancel="cancelTask" @retry="retryTask" />
+              </div>
+            </div>
+            <div v-else-if="selectedTaskId" class="p-6 text-center text-xs text-slate-400" role="status">
+              {{ t('tasks.loading_detail') }}
+            </div>
+            <div v-else class="rounded-xl border border-botex-800 bg-botex-900/50 p-6 text-center text-xs text-slate-300">
+              {{ t('selectTaskPrompt') }}
+            </div>
+          </template>
+
+          <template v-else>
+            <div v-if="selectedOrder" class="min-h-0 flex-1 overflow-y-auto">
+              <WorkOrderDetailPanel
+                :order="selectedOrder"
+                :busy="mutatingOrderId === selectedOrder.order_id"
+                @pause="pauseOrder"
+                @resume="resumeOrder"
+                @cancel="cancelOrder"
+                @fence="fenceOrder"
+              >
+                <template #dispatch="{ order }">
+                  <!-- Inline dispatch controls for QUEUED orders -->
+                  <div v-if="order.status === 'QUEUED'" class="space-y-3 rounded-xl border border-botex-800 bg-botex-950/60 p-4">
+                    <div class="flex items-center justify-between gap-2 font-mono text-xs text-slate-300">
+                      <span class="font-semibold uppercase tracking-wider text-cyan-300">{{ t('orders.dispatch.title') }}</span>
+                      <span
+                        v-if="dispatchDraft(order).host_id && isHostInventoryLoading(dispatchDraft(order).host_id)"
+                        class="flex items-center gap-1.5 text-slate-400"
+                      >
+                        <Loader2Icon class="h-3 w-3 animate-spin text-cyan-400" aria-hidden="true" />
+                        <span>{{ t('orders.dispatch.loadingInventory') }}</span>
+                      </span>
+                    </div>
+
+                    <div class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                      <div>
+                        <label :for="`dispatch-host-${order.order_id}`" class="mb-1 block font-mono text-xs text-slate-400">
+                          {{ t('orders.host') }}
+                        </label>
+                        <select
+                          :id="`dispatch-host-${order.order_id}`"
+                          :value="dispatchDraft(order).host_id"
+                          class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 px-2.5 py-1.5 font-mono text-base text-slate-100 focus:border-cyan-500 focus:outline-none sm:text-xs lg:min-h-[36px]"
+                          @change="onDispatchHostSelect(order.order_id, ($event.target as HTMLSelectElement).value)"
+                        >
+                          <option value="">
+                            {{ dispatchHosts.length ? t('orders.dispatch.selectHost') : t('orders.dispatch.noHosts') }}
+                          </option>
+                          <option v-for="h in dispatchHosts" :key="h.host_id" :value="h.host_id">
+                            {{ h.host_id }}
+                          </option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label :for="`dispatch-ws-${order.order_id}`" class="mb-1 block font-mono text-xs text-slate-400">
+                          {{ t('orders.workspace') }}
+                        </label>
+                        <select
+                          :id="`dispatch-ws-${order.order_id}`"
+                          :value="dispatchDraft(order).workspace_id"
+                          :disabled="!dispatchDraft(order).host_id"
+                          class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 px-2.5 py-1.5 font-mono text-base text-slate-100 focus:border-cyan-500 focus:outline-none disabled:opacity-50 sm:text-xs lg:min-h-[36px]"
+                          @change="onDispatchFieldChange(order.order_id, 'workspace_id', ($event.target as HTMLSelectElement).value)"
+                        >
+                          <option value="">
+                            {{
+                              !dispatchDraft(order).host_id || dispatchWorkspacesForHost(dispatchDraft(order).host_id).length
+                                ? t('orders.dispatch.selectWorkspace')
+                                : t('orders.dispatch.noWorkspaces')
+                            }}
+                          </option>
+                          <option
+                            v-for="ws in dispatchWorkspacesForHost(dispatchDraft(order).host_id)"
+                            :key="ws.workspace_id"
+                            :value="ws.workspace_id"
+                          >
+                            {{ formatDispatchWorkspaceOption(ws) }}
+                          </option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label :for="`dispatch-harness-${order.order_id}`" class="mb-1 block font-mono text-xs text-slate-400">
+                          {{ t('orders.harness') }}
+                        </label>
+                        <select
+                          :id="`dispatch-harness-${order.order_id}`"
+                          :value="dispatchDraft(order).harness_id"
+                          :disabled="!dispatchDraft(order).host_id"
+                          class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 px-2.5 py-1.5 font-mono text-base text-slate-100 focus:border-cyan-500 focus:outline-none disabled:opacity-50 sm:text-xs lg:min-h-[36px]"
+                          @change="onDispatchFieldChange(order.order_id, 'harness_id', ($event.target as HTMLSelectElement).value)"
+                        >
+                          <option value="">
+                            {{
+                              !dispatchDraft(order).host_id || dispatchHarnessesForHost(dispatchDraft(order).host_id).length
+                                ? t('orders.dispatch.selectHarness')
+                                : t('orders.dispatch.noHarnesses')
+                            }}
+                          </option>
+                          <option
+                            v-for="h in dispatchHarnessesForHost(dispatchDraft(order).host_id)"
+                            :key="h.harness_id"
+                            :value="h.harness_id"
+                          >
+                            {{ formatDispatchHarnessOption(h) }}
+                          </option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <button
+                          type="button"
+                          :disabled="!canSubmitDispatch(order)"
+                          class="flex min-h-[44px] w-full items-center justify-center space-x-1.5 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-50 lg:min-h-[36px]"
+                          @click="submitOrderDispatch(order)"
+                        >
+                          <Loader2Icon
+                            v-if="dispatchingOrderId === order.order_id || mutatingOrderId === order.order_id"
+                            class="h-3.5 w-3.5 animate-spin"
+                            aria-hidden="true"
+                          />
+                          <SendIcon v-else class="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>
+                            {{
+                              dispatchingOrderId === order.order_id
+                                ? t('orders.dispatch.submitting')
+                                : t('orders.dispatch.submit')
+                            }}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <p
+                      v-if="dispatchErrorByOrder[order.order_id]"
+                      role="alert"
+                      class="rounded-lg border border-rose-700/50 bg-rose-950/40 px-2.5 py-1.5 font-mono text-xs text-rose-300"
+                    >
+                      {{ apiErrorMessage(dispatchErrorByOrder[order.order_id], t) }}
+                    </p>
+                  </div>
+                </template>
+              </WorkOrderDetailPanel>
+            </div>
+            <div v-else-if="swarmStore.selectedOrderId" class="p-6 text-center text-xs text-slate-400" role="status">
+              {{ t('orders.loading_detail') }}
+            </div>
+            <div v-else class="rounded-xl border border-botex-800 bg-botex-900/50 p-6 text-center text-xs text-slate-300">
+              {{ t('orders.select_prompt') }}
+            </div>
+          </template>
+        </div>
+      </section>
+    </div>
 
     <!-- Create Task Modal -->
     <Modal
@@ -530,28 +428,28 @@
       max-width="2xl"
       @close="showCreateModal = false"
     >
-      <form @submit.prevent="handleCreateTask" class="space-y-4 text-xs">
+      <form class="space-y-4 text-xs" @submit.prevent="handleCreateTask">
         <!-- Task Prompt -->
         <div>
-          <label for="task-spec" class="block font-medium text-slate-200 mb-1">{{ t('taskSpecLabel') }}</label>
+          <label for="task-spec" class="mb-1 block font-medium text-slate-200">{{ t('taskSpecLabel') }}</label>
           <textarea
             id="task-spec"
             v-model="newTask.task"
             rows="4"
             :required="selectedExecutorMode !== 'device'"
             :placeholder="t('taskSpecPlaceholder')"
-            class="w-full rounded-lg bg-botex-950 border border-botex-700 text-slate-100 placeholder-slate-400 p-2.5 text-base sm:text-xs font-sans focus:outline-none focus:border-cyan-500"
+            class="w-full rounded-lg border border-botex-700 bg-botex-950 p-2.5 font-sans text-base text-slate-100 placeholder-slate-400 focus:border-cyan-500 focus:outline-none sm:text-xs"
           ></textarea>
         </div>
 
         <!-- Executor & Model/Agent -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label for="task-executor" class="block font-medium text-slate-200 mb-1">{{ t('executorLabel') }}</label>
+            <label for="task-executor" class="mb-1 block font-medium text-slate-200">{{ t('executorLabel') }}</label>
             <select
               id="task-executor"
               v-model="selectedExecutorMode"
-              class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg p-2 text-base sm:text-xs text-slate-100"
+              class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 p-2 text-base text-slate-100 lg:min-h-[36px] sm:text-xs"
             >
               <option value="botex">{{ t('executorBotex') }}</option>
               <option value="device">
@@ -561,11 +459,11 @@
           </div>
 
           <div v-if="selectedExecutorMode === 'device'">
-            <label for="task-device" class="block font-medium text-slate-200 mb-1">{{ t('targetDeviceLabel') }}</label>
+            <label for="task-device" class="mb-1 block font-medium text-slate-200">{{ t('targetDeviceLabel') }}</label>
             <select
               id="task-device"
               v-model="selectedDeviceKey"
-              class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg p-2 text-base sm:text-xs text-slate-100"
+              class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 p-2 text-base text-slate-100 lg:min-h-[36px] sm:text-xs"
             >
               <option v-if="connectedDevices.length === 0" value="" disabled>{{ t('noDevicesConnected') }}</option>
               <option
@@ -573,38 +471,38 @@
                 :key="`${dev.device_id}:${dev.workspace_id}`"
                 :value="`${dev.device_id}:${dev.workspace_id}`"
               >
-                {{ dev.device_id }} · {{ safeDeviceWorkspaceLabel(dev.workspace_id) }}{{ dev.can_delegate ? '' : ' (locked)' }}
+                {{ dev.device_id }} · {{ safeDeviceWorkspaceLabel(dev.workspace_id) }}{{ dev.can_delegate ? '' : ` (${t('tasks.device_locked')})` }}
               </option>
             </select>
           </div>
 
           <div v-else>
-            <span class="block font-medium text-slate-200 mb-1">{{ t('execModelLabel') }}</span>
+            <span class="mb-1 block font-medium text-slate-200">{{ t('execModelLabel') }}</span>
             <button
               type="button"
-              class="w-full min-h-[44px] lg:min-h-[36px] flex items-center justify-between px-3 py-2 rounded-lg bg-botex-950 hover:bg-botex-900 border border-botex-700 text-left transition"
+              class="flex min-h-[44px] w-full items-center justify-between rounded-lg border border-botex-700 bg-botex-950 px-3 py-2 text-left transition hover:bg-botex-900 lg:min-h-[36px]"
               :aria-label="`${t('execModelLabel')}: ${newTask.model} (${newTask.provider || 'openrouter'})`"
               @click="showModelSelector = true"
             >
               <div class="min-w-0 pr-2">
-                <div class="text-xs font-mono text-slate-100 truncate">{{ newTask.model }}</div>
-                <div class="text-xs font-mono text-slate-400 uppercase">{{ newTask.provider || 'openrouter' }}</div>
+                <div class="truncate font-mono text-xs text-slate-100">{{ newTask.model }}</div>
+                <div class="font-mono text-xs uppercase text-slate-400">{{ newTask.provider || 'openrouter' }}</div>
               </div>
-              <span class="px-2 py-0.5 rounded bg-botex-800 border border-botex-700 text-xs font-mono text-cyan-300 shrink-0">
-                {{ locale === 'pl' ? 'Zmień' : 'Browse' }}
+              <span class="shrink-0 rounded border border-botex-700 bg-botex-800 px-2 py-0.5 font-mono text-xs text-cyan-300">
+                {{ t('tasks.browse_model') }}
               </span>
             </button>
           </div>
         </div>
 
         <!-- Controlled Device Delegation Panel -->
-        <div v-if="selectedExecutorMode === 'device'" class="space-y-3 p-3 bg-botex-950 rounded-lg border border-botex-800">
-          <div v-if="!selectedDevice || !selectedDevice.can_delegate" class="text-xs text-amber-300 font-mono">
+        <div v-if="selectedExecutorMode === 'device'" class="space-y-3 rounded-lg border border-botex-800 bg-botex-950 p-3">
+          <div v-if="!selectedDevice || !selectedDevice.can_delegate" class="font-mono text-xs text-amber-300">
             {{ t('deviceOptInDisabled') }}
           </div>
           <template v-else>
             <div>
-              <div class="flex items-center justify-between mb-1">
+              <div class="mb-1 flex items-center justify-between">
                 <label for="task-device-skill" class="font-medium text-slate-200">{{ t('deviceSkillLabel') }}</label>
                 <Badge v-if="selectedDeviceSkill" :variant="selectedDeviceSkill.read_only ? 'success' : 'warning'">
                   {{ selectedDeviceSkill.read_only ? t('deviceReadOnlyBadge') : t('deviceMutationBadge') }}
@@ -613,50 +511,50 @@
               <select
                 id="task-device-skill"
                 v-model="deviceDelegateForm.skill"
-                class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-900 border border-botex-700 rounded-lg p-2 text-base sm:text-xs text-slate-100"
+                class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-900 p-2 text-base text-slate-100 lg:min-h-[36px] sm:text-xs"
               >
                 <option v-if="availableDeviceSkills.length === 0" value="" disabled>{{ t('deviceNoSkills') }}</option>
                 <option v-for="sk in availableDeviceSkills" :key="sk.name" :value="sk.name">
                   {{ sk.name }}{{ sk.description ? ` — ${sk.description}` : '' }}
                 </option>
               </select>
-              <p v-if="selectedDeviceSkill" class="mt-1 text-xs font-mono text-slate-400">
+              <p v-if="selectedDeviceSkill" class="mt-1 font-mono text-xs text-slate-400">
                 {{ t('deviceSkillDigest') }}: {{ selectedDeviceSkill.sha256.slice(0, 16) }}…
               </p>
             </div>
 
             <div>
-              <label for="task-device-params" class="block font-medium text-slate-200 mb-1">{{ t('deviceParamsLabel') }}</label>
+              <label for="task-device-params" class="mb-1 block font-medium text-slate-200">{{ t('deviceParamsLabel') }}</label>
               <textarea
                 id="task-device-params"
                 v-model="deviceDelegateForm.paramsJson"
                 rows="3"
                 placeholder="{}"
-                class="w-full rounded-lg bg-botex-900 border border-botex-700 text-slate-100 placeholder-slate-500 p-2 text-base sm:text-xs font-mono focus:outline-none focus:border-cyan-500"
+                class="w-full rounded-lg border border-botex-700 bg-botex-900 p-2 font-mono text-base text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none sm:text-xs"
               ></textarea>
             </div>
 
-            <label class="inline-flex items-center space-x-2 text-slate-200 cursor-pointer min-h-[44px] lg:min-h-[36px]">
+            <label class="inline-flex min-h-[44px] cursor-pointer items-center space-x-2 text-slate-200 lg:min-h-[36px]">
               <input
                 v-model="deviceDelegateForm.requireApproval"
                 :disabled="selectedDeviceSkill ? !selectedDeviceSkill.read_only : false"
                 type="checkbox"
-                class="w-5 h-5 rounded bg-botex-900 border-botex-700 text-cyan-500"
+                class="h-5 w-5 rounded border-botex-700 bg-botex-900 text-cyan-500"
               />
               <span>{{ t('deviceRequireApproval') }}</span>
             </label>
           </template>
-          <p v-if="deviceDelegateError" role="alert" class="text-xs font-mono text-rose-400">{{ apiErrorMessage(deviceDelegateError, t) }}</p>
+          <p v-if="deviceDelegateError" role="alert" class="font-mono text-xs text-rose-400">{{ apiErrorMessage(deviceDelegateError, t) }}</p>
         </div>
 
         <!-- Mode (botex executor only) -->
-        <div v-if="selectedExecutorMode === 'botex'" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div v-if="selectedExecutorMode === 'botex'" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label for="task-perm-mode" class="block font-medium text-slate-200 mb-1">{{ t('permModeLabel') }}</label>
+            <label for="task-perm-mode" class="mb-1 block font-medium text-slate-200">{{ t('permModeLabel') }}</label>
             <select
               id="task-perm-mode"
               v-model="newTask.mode"
-              class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg p-2 text-base sm:text-xs text-slate-100"
+              class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 p-2 text-base text-slate-100 lg:min-h-[36px] sm:text-xs"
             >
               <option value="edit">{{ t('tasks.capability.edit') }}</option>
               <option value="readonly">{{ t('tasks.capability.readonly') }}</option>
@@ -667,41 +565,41 @@
         </div>
 
         <!-- Capability Toggles (botex executor only) -->
-        <div v-if="selectedExecutorMode === 'botex'" class="p-3 bg-botex-950 rounded-lg border border-botex-800 space-y-2">
-          <span class="block font-mono text-xs font-semibold text-slate-300 uppercase">
-            {{ locale === 'pl' ? 'Uprawnienia wykonawcze' : 'Capabilities & Guards' }}
+        <div v-if="selectedExecutorMode === 'botex'" class="space-y-2 rounded-lg border border-botex-800 bg-botex-950 p-3">
+          <span class="block font-mono text-xs font-semibold uppercase text-slate-300">
+            {{ t('tasks.capabilities_title') }}
           </span>
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <label class="inline-flex items-center space-x-2 text-slate-200 cursor-pointer min-h-[44px] lg:min-h-[36px]">
-              <input v-model="newTask.allow_exec" type="checkbox" class="w-5 h-5 shrink-0 rounded bg-botex-900 border-botex-700 text-cyan-500" />
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <label class="inline-flex min-h-[44px] cursor-pointer items-center space-x-2 text-slate-200 lg:min-h-[36px]">
+              <input v-model="newTask.allow_exec" type="checkbox" class="h-5 w-5 shrink-0 rounded border-botex-700 bg-botex-900 text-cyan-500" />
               <span>{{ t('tasks.allow_exec') }}</span>
             </label>
-            <label class="inline-flex items-center space-x-2 text-slate-200 cursor-pointer min-h-[44px] lg:min-h-[36px]">
-              <input v-model="newTask.allow_net" type="checkbox" class="w-5 h-5 shrink-0 rounded bg-botex-900 border-botex-700 text-cyan-500" />
+            <label class="inline-flex min-h-[44px] cursor-pointer items-center space-x-2 text-slate-200 lg:min-h-[36px]">
+              <input v-model="newTask.allow_net" type="checkbox" class="h-5 w-5 shrink-0 rounded border-botex-700 bg-botex-900 text-cyan-500" />
               <span>{{ t('tasks.allow_net') }}</span>
             </label>
-            <label class="inline-flex items-center space-x-2 text-slate-200 cursor-pointer min-h-[44px] lg:min-h-[36px]">
-              <input v-model="newTask.allow_destructive" type="checkbox" class="w-5 h-5 shrink-0 rounded bg-botex-900 border-botex-700 text-rose-500" />
+            <label class="inline-flex min-h-[44px] cursor-pointer items-center space-x-2 text-slate-200 lg:min-h-[36px]">
+              <input v-model="newTask.allow_destructive" type="checkbox" class="h-5 w-5 shrink-0 rounded border-botex-700 bg-botex-900 text-rose-500" />
               <span class="text-rose-300">{{ t('tasks.allow_destructive') }}</span>
             </label>
           </div>
         </div>
 
         <!-- Budget & Turns (botex executor only) -->
-        <div v-if="selectedExecutorMode === 'botex'" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div v-if="selectedExecutorMode === 'botex'" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Input
             v-model="newTask.budget_limit_usd"
             type="number"
             :label="t('budgetLimitLabel')"
-            placeholder="0.50 (-1 = no limit)"
-            hint="-1 = no limit"
+            :placeholder="t('tasks.budget.placeholder')"
+            :hint="t('tasks.budget.hint')"
           />
           <Input
             v-model="newTask.max_turns"
             type="number"
             :label="t('maxTurnsLabel')"
-            placeholder="20 (0 = default)"
-            hint="0 = harness default"
+            :placeholder="t('tasks.turns.placeholder')"
+            :hint="t('tasks.turns.hint')"
           />
         </div>
       </form>
@@ -743,6 +641,7 @@ import { useChatStore } from '../stores/chat'
 import { useApprovalsStore } from '../stores/approvals'
 import { useSwarmStore } from '../stores/swarm'
 import { useI18n } from '../i18n'
+import { parseHashQuery, parseHashRoute } from '../utils/hashRoute'
 import type {
   CatalogModel,
   ConnectedDeviceInfo,
@@ -751,7 +650,6 @@ import type {
   HostWorkspace,
   TaskCreateRequest,
   TaskDetail,
-  TaskSummary,
   WorkOrderDispatchPayload,
   WorkOrderInfo
 } from '../api/types'
@@ -762,19 +660,32 @@ import Badge from '../components/common/Badge.vue'
 import Input from '../components/common/Input.vue'
 import ModelSelectorModal from '../components/chat/ModelSelectorModal.vue'
 import TaskDetailPanel from '../components/tasks/TaskDetailPanel.vue'
-import { statusDotColor, statusBadgeVariant } from '../components/tasks/statusMaps'
+import WorkOrderDetailPanel from '../components/tasks/WorkOrderDetailPanel.vue'
 import {
+  ACTIVE_STATUSES,
+  ERROR_STATUSES,
+  isTaskErrorStatus,
+  orderBadgeVariant,
+  orderDotColor,
+  statusBadgeVariant,
+  statusDotColor,
+  type BadgeVariant
+} from '../components/tasks/statusMaps'
+import {
+  ArrowLeft as ArrowLeftIcon,
+  ChevronDown as ChevronDownIcon,
   Cpu as CpuIcon,
+  Loader2 as Loader2Icon,
   Plus as PlusIcon,
   RefreshCw as RefreshCwIcon,
-  Loader2 as Loader2Icon,
-  ChevronRight as ChevronRightIcon,
-  Pause as PauseIcon,
-  Play as PlayIcon,
-  Ban as BanIcon,
-  Fence as FenceIcon,
+  Search as SearchIcon,
   Send as SendIcon
 } from 'lucide-vue-next'
+
+const HISTORY_PAGE = 10
+// Only `#tasks…` deep links belong to this view; anything else is left to the shell.
+const TASKS_ROUTE_VIEWS = new Set(['tasks'])
+const OPAQUE_WS_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 
 const tasksStore = useTasksStore()
 const chatStore = useChatStore()
@@ -782,51 +693,225 @@ const approvalsStore = useApprovalsStore()
 const swarmStore = useSwarmStore()
 const { tasks, currentTask } = storeToRefs(tasksStore)
 const { orders, loadingOrders, mutatingOrderId, error: swarmError } = storeToRefs(swarmStore)
-const { locale, t } = useI18n()
+const { t, tc } = useI18n()
 
 const activeTab = ref<'tasks' | 'orders'>('tasks')
 
-const ORDER_TERMINAL_STATUSES = new Set(['DONE', 'FAILED', 'CANCELLED'])
-const OPAQUE_WS_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+// --- Rail: filter, search, bounded history ----------------------------------
 
-// CostLedger units are strictly separated — display each present unit, never a sum.
-function formatOrderBudget(order: WorkOrderInfo): string {
-  const b = order.budget
-  if (!b) return ''
-  const parts: string[] = []
-  if (b.usd > 0) parts.push(`$${b.usd.toFixed(4)}`)
-  if (b.acu > 0) parts.push(`${b.acu} ACU`)
-  if (b.quota_units > 0) parts.push(`${b.quota_units} quota`)
-  if (b.turns > 0) parts.push(`${b.turns} ${t('orders.turns')}`)
-  return parts.join(' · ')
+type StatusFilter = 'active' | 'all' | 'errors'
+
+const filterOptions: ReadonlyArray<{ value: StatusFilter; labelKey: string }> = [
+  { value: 'active', labelKey: 'tasks.filter.active' },
+  { value: 'all', labelKey: 'tasks.filter.all' },
+  { value: 'errors', labelKey: 'tasks.filter.errors' }
+]
+
+interface RailRow {
+  id: string
+  status: string
+  meta: string
+  active: boolean
+  error: boolean
+  variant: BadgeVariant
 }
 
-function isTerminalOrder(order: WorkOrderInfo): boolean {
-  return ORDER_TERMINAL_STATUSES.has(order.status)
-}
+const statusFilter = ref<StatusFilter>('active')
+const search = ref('')
+const historyLimit = ref(HISTORY_PAGE)
+const devicesOpen = ref(false)
 
-function safeOrderWorkspaceId(order: WorkOrderInfo): string {
-  const ws = typeof order.workspace_id === 'string' ? order.workspace_id.trim() : ''
-  return OPAQUE_WS_ID_RE.test(ws) ? ws : ''
+// Identifiers only: a value that is not an opaque id is left out of the rail.
+function safeId(value: unknown): string {
+  const text = typeof value === 'string' ? value.trim() : ''
+  return OPAQUE_WS_ID_RE.test(text) ? text : ''
 }
 
 function safeDeviceWorkspaceLabel(wsId: unknown): string {
-  const ws = typeof wsId === 'string' ? wsId.trim() : ''
-  return OPAQUE_WS_ID_RE.test(ws) ? ws : 'workspace'
+  return safeId(wsId) || 'workspace'
 }
 
-function orderBadgeVariant(order: WorkOrderInfo): 'default' | 'success' | 'warning' | 'danger' | 'info' | 'purple' {
-  switch (order.status) {
-    case 'DONE': return 'success'
-    case 'RUNNING': return 'info'
-    case 'QUEUED': return 'warning'
-    case 'PAUSED': return 'warning'
-    case 'FENCED': return 'purple'
-    case 'FAILED': return 'danger'
-    case 'BLOCKED': return 'warning'
-    default: return 'default'
+function formatDuration(start: number, end: number | null): string {
+  if (!end) return t('tasks.duration_running')
+  return `${Math.max(0, Math.round(end - start))}s`
+}
+
+function formatDate(ts?: number | null): string {
+  if (!ts) return '—'
+  const date = new Date(ts * 1000)
+  const sameDay = date.toDateString() === new Date().toDateString()
+  return date.toLocaleString(
+    [],
+    sameDay
+      ? { hour: '2-digit', minute: '2-digit', second: '2-digit' }
+      : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+  )
+}
+
+const taskRows = computed<RailRow[]>(() =>
+  tasks.value.map((item) => ({
+    id: item.task_id,
+    status: item.status,
+    meta: `${formatDate(item.created_at)} · ${formatDuration(item.created_at, item.finished_at)}`,
+    active: item.status === 'RUNNING' || item.status === 'QUEUED',
+    error: isTaskErrorStatus(item.status),
+    variant: statusBadgeVariant(item.status)
+  }))
+)
+
+const orderRows = computed<RailRow[]>(() =>
+  orders.value.map((order) => ({
+    id: order.order_id,
+    status: order.status,
+    meta: [safeId(order.bot_slug), safeId(order.host_id), safeId(order.last_event_kind)]
+      .filter(Boolean)
+      .join(' · '),
+    active: ACTIVE_STATUSES.has(order.status),
+    error: ERROR_STATUSES.has(order.status),
+    variant: orderBadgeVariant(order.status)
+  }))
+)
+
+const normalizedSearch = computed(() => search.value.trim().toLowerCase())
+
+function matchesFilter(row: RailRow): boolean {
+  if (statusFilter.value === 'active' && !row.active) return false
+  if (statusFilter.value === 'errors' && !row.error) return false
+  if (!normalizedSearch.value) return true
+  return `${row.id} ${row.meta}`.toLowerCase().includes(normalizedSearch.value)
+}
+
+const filteredRows = computed<RailRow[]>(() =>
+  (activeTab.value === 'tasks' ? taskRows.value : orderRows.value).filter(matchesFilter)
+)
+const visibleActive = computed(() => filteredRows.value.filter((row) => row.active))
+const filteredHistory = computed(() => filteredRows.value.filter((row) => !row.active))
+const hasFilter = computed(() => statusFilter.value !== 'all' || normalizedSearch.value !== '')
+
+// Counts follow the filter; history keeps counting rows that wait behind "show more".
+const listGroups = computed(() => {
+  const groups = [
+    { key: 'active', label: t('tasks.section.active'), rows: visibleActive.value, count: visibleActive.value.length },
+    { key: 'history', label: t('tasks.section.history'), rows: filteredHistory.value.slice(0, historyLimit.value), count: filteredHistory.value.length }
+  ]
+  return groups.filter((group) => group.rows.length > 0)
+})
+
+const isListLoading = computed(() => (activeTab.value === 'tasks' ? tasksStore.isLoading : loadingOrders.value))
+const isRefreshing = isListLoading
+const activeError = computed(() => (activeTab.value === 'tasks' ? tasksStore.errorMessage : swarmError.value))
+const emptyListLabel = computed(() => (activeTab.value === 'tasks' ? t('noTasksYet') : t('orders.empty')))
+
+// --- Selection, deep links & mobile navigation -------------------------------
+
+const selectedTaskId = ref<string>('')
+const showCreateModal = ref(false)
+const showModelSelector = ref(false)
+
+// <lg the inspector replaces the list; >=lg both are visible side by side.
+const lgQuery = typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)') : null
+const isDesktop = ref<boolean>(lgQuery?.matches ?? true)
+const onLgChange = (e: MediaQueryListEvent) => {
+  isDesktop.value = e.matches
+}
+const mobileDetailOpen = ref(false)
+
+const selectedId = computed(() =>
+  activeTab.value === 'tasks' ? selectedTaskId.value : (swarmStore.selectedOrderId ?? '')
+)
+const mobileShowsDetail = computed(() => !isDesktop.value && mobileDetailOpen.value && selectedId.value !== '')
+const selectedTask = computed<TaskDetail | null>(() =>
+  currentTask.value && currentTask.value.task_id === selectedTaskId.value ? currentTask.value : null
+)
+const selectedOrder = computed<WorkOrderInfo | null>(
+  () => orders.value.find((o) => o.order_id === swarmStore.selectedOrderId) ?? null
+)
+
+// Keeps the URL shareable without firing a hashchange round-trip.
+function syncSelectionHash(): void {
+  if (parseHashRoute(window.location.hash, TASKS_ROUTE_VIEWS).view !== 'tasks') return
+  const query = selectedId.value
+    ? `${activeTab.value === 'tasks' ? 'task' : 'order'}=${encodeURIComponent(selectedId.value)}`
+    : ''
+  const next = `#tasks${query ? `?${query}` : ''}`
+  if (window.location.hash !== next) window.history.replaceState(null, '', next)
+}
+
+function selectTask(id: string): void {
+  selectedTaskId.value = id
+  syncSelectionHash()
+  void tasksStore.fetchTask(id)
+}
+
+async function selectOrder(orderId: string): Promise<void> {
+  swarmStore.selectOrder(orderId)
+  syncSelectionHash()
+  await swarmStore.fetchOrderDetail(orderId)
+}
+
+function selectRow(id: string): void {
+  mobileDetailOpen.value = true
+  if (activeTab.value === 'tasks') selectTask(id)
+  else void selectOrder(id)
+}
+
+// `#tasks?order=<id>` and `#tasks?task=<id>` (also the target of Swarm Watch toasts).
+function applyDeepLink(): void {
+  const route = parseHashRoute(window.location.hash, TASKS_ROUTE_VIEWS)
+  if (route.view !== 'tasks') return
+  const params = parseHashQuery(route.query, ['order', 'task'])
+  if (params.order) {
+    activeTab.value = 'orders'
+    void selectOrder(params.order)
+    mobileDetailOpen.value = true
+  } else if (params.task) {
+    activeTab.value = 'tasks'
+    selectTask(params.task)
+    mobileDetailOpen.value = true
   }
 }
+
+// Auto-select the run that is executing right now when nothing is selected.
+function ensureAutoSelection(): void {
+  if (activeTab.value === 'tasks') {
+    if (selectedTaskId.value) return
+    const firstActive = tasks.value.find((item) => item.status === 'RUNNING' || item.status === 'QUEUED')
+    if (firstActive) selectTask(firstActive.task_id)
+    return
+  }
+  if (swarmStore.selectedOrderId) return
+  const firstActive =
+    orders.value.find((o) => o.status === 'RUNNING') ?? orders.value.find((o) => o.status === 'QUEUED')
+  if (firstActive) void selectOrder(firstActive.order_id)
+}
+
+async function refreshCurrent(): Promise<void> {
+  if (activeTab.value === 'tasks') await tasksStore.fetchTasks()
+  else await refreshOrders()
+}
+
+// --- WorkOrder lifecycle -----------------------------------------------------
+
+async function pauseOrder(order: WorkOrderInfo) {
+  await swarmStore.pauseOrder(order.order_id, { reason: 'paused from cockpit' })
+}
+
+async function resumeOrder(order: WorkOrderInfo) {
+  await swarmStore.resumeOrder(order.order_id, { reason: 'resumed from cockpit' })
+}
+
+async function cancelOrder(order: WorkOrderInfo) {
+  if (!window.confirm(t('orders.confirm.cancel').replace('{id}', order.order_id))) return
+  await swarmStore.cancelOrder(order.order_id, { reason: 'cancelled from cockpit' })
+}
+
+async function fenceOrder(order: WorkOrderInfo) {
+  const prompt = t('orders.confirm.fence').replace('{id}', order.order_id).replace('{epoch}', String(order.epoch))
+  if (!window.confirm(prompt)) return
+  await swarmStore.fenceOrder(order.order_id, { expected_epoch: order.epoch, reason: 'fenced from cockpit' })
+}
+
+// --- WorkOrder dispatch (host inventory) -------------------------------------
 
 interface DispatchHostOption {
   host_id: string
@@ -1016,43 +1101,26 @@ watch(
 )
 
 watch(activeTab, (tab) => {
+  mobileDetailOpen.value = false
+  historyLimit.value = HISTORY_PAGE
   if (tab === 'orders') {
     void swarmStore.fetchHosts()
   }
+  ensureAutoSelection()
+  syncSelectionHash()
+})
+
+watch([tasks, orders], ensureAutoSelection)
+
+watch([statusFilter, search], () => {
+  historyLimit.value = HISTORY_PAGE
 })
 
 async function refreshOrders() {
   await Promise.all([swarmStore.fetchOrders(), swarmStore.fetchHosts()])
 }
 
-async function pauseOrder(order: WorkOrderInfo) {
-  await swarmStore.pauseOrder(order.order_id, { reason: 'paused from cockpit' })
-}
-
-async function resumeOrder(order: WorkOrderInfo) {
-  await swarmStore.resumeOrder(order.order_id, { reason: 'resumed from cockpit' })
-}
-
-async function cancelOrder(order: WorkOrderInfo) {
-  await swarmStore.cancelOrder(order.order_id, { reason: 'cancelled from cockpit' })
-}
-
-async function fenceOrder(order: WorkOrderInfo) {
-  await swarmStore.fenceOrder(order.order_id, { expected_epoch: order.epoch, reason: 'fenced from cockpit' })
-}
-
-const showCreateModal = ref(false)
-const showModelSelector = ref(false)
-const showDetailModal = ref(false)
-const selectedTaskId = ref<string>('')
-
-// <lg the detail lives in a bottom-sheet modal; >=lg it pins in the side column.
-const lgQuery = typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)') : null
-const isDesktop = ref<boolean>(lgQuery?.matches ?? true)
-const onLgChange = (e: MediaQueryListEvent) => {
-  isDesktop.value = e.matches
-  if (e.matches) showDetailModal.value = false
-}
+// --- Task creation & device delegation ---------------------------------------
 
 const newTask = ref<TaskCreateRequest>({
   task: chatStore.pendingTaskDraft || '',
@@ -1150,6 +1218,8 @@ watch(showCreateModal, (open) => {
 
 onMounted(() => {
   lgQuery?.addEventListener('change', onLgChange)
+  window.addEventListener('hashchange', applyDeepLink)
+  applyDeepLink()
   tasksStore.fetchTasks()
   tasksStore.startPolling()
   refreshOrders()
@@ -1169,11 +1239,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   lgQuery?.removeEventListener('change', onLgChange)
+  window.removeEventListener('hashchange', applyDeepLink)
   tasksStore.stopPolling()
-})
-
-const activeRunningTask = computed(() => {
-  return tasks.value.find((taskItem: TaskSummary) => taskItem.status === 'RUNNING' || taskItem.status === 'QUEUED')
 })
 
 function onSelectTaskModel(model: CatalogModel) {
@@ -1183,14 +1250,8 @@ function onSelectTaskModel(model: CatalogModel) {
   chatStore.selectModel(model.id, model.provider)
 }
 
-function inspectTask(id: string) {
-  selectedTaskId.value = id
-  tasksStore.fetchTask(id)
-  if (!isDesktop.value) showDetailModal.value = true
-}
-
 async function cancelTask(id: string) {
-  if (confirm(`Abort task ${id}?`)) {
+  if (window.confirm(t('tasks.abort_confirm').replace('{id}', id))) {
     await tasksStore.cancelTask(id)
   }
 }
@@ -1247,16 +1308,16 @@ async function handleCreateTask() {
       const rawText = (deviceDelegateForm.value.paramsJson || '{}').trim() || '{}'
       const parsed = JSON.parse(rawText)
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        deviceDelegateError.value = 'Parameters must be a JSON object.'
+        deviceDelegateError.value = t('tasks.params.not_object')
         return
       }
       if (hasForbiddenCommandKey(parsed)) {
-        deviceDelegateError.value = 'Forbidden parameter key rejected.'
+        deviceDelegateError.value = t('tasks.params.forbidden_key')
         return
       }
       parsedParams = parsed as Record<string, unknown>
     } catch {
-      deviceDelegateError.value = 'Invalid JSON parameters.'
+      deviceDelegateError.value = t('tasks.params.invalid_json')
       return
     }
     try {
@@ -1270,14 +1331,16 @@ async function handleCreateTask() {
         require_approval: deviceDelegateForm.value.requireApproval
       })
       showCreateModal.value = false
-      selectedTaskId.value = res.task_id
+      selectTask(res.task_id)
+      mobileDetailOpen.value = true
       await tasksStore.fetchTasks()
       await tasksStore.fetchTask(res.task_id)
       if (res.approval_required) {
         await approvalsStore.fetchApprovals(res.task_id)
       }
-    } catch (err: any) {
-      deviceDelegateError.value = err?.detail || err?.message || 'Delegation failed.'
+    } catch (err: unknown) {
+      const apiErr = err as { detail?: unknown; message?: unknown }
+      deviceDelegateError.value = String(apiErr.detail || apiErr.message || t('tasks.delegation_failed'))
     }
     return
   }
@@ -1291,18 +1354,35 @@ async function handleCreateTask() {
   })
   if (createdId) {
     showCreateModal.value = false
-    selectedTaskId.value = createdId
+    selectTask(createdId)
+    mobileDetailOpen.value = true
   }
 }
 
-function formatDate(ts?: number | null) {
-  if (!ts) return '-'
-  return new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+// --- Class helpers -----------------------------------------------------------
+
+function tabClass(active: boolean): string[] {
+  return [
+    'min-h-[44px] px-3 py-1.5 text-xs font-medium transition lg:min-h-[36px]',
+    active ? 'bg-botex-800 text-sky-300' : 'text-slate-300 hover:text-white'
+  ]
 }
 
-function formatDuration(start: number, end: number | null) {
-  if (!end) return 'running'
-  const diff = Math.max(0, Math.round(end - start))
-  return `${diff}s`
+function pillClass(active: boolean): string[] {
+  return [
+    'min-h-[44px] shrink-0 px-3 py-1.5 text-xs font-medium transition lg:min-h-[36px]',
+    active ? 'bg-botex-800 text-sky-300' : 'text-slate-300 hover:text-white'
+  ]
+}
+
+function rowClass(selected: boolean): string[] {
+  return [
+    'w-full min-h-[44px] rounded-lg border px-3 py-2 text-left transition',
+    selected ? 'border-cyan-500 bg-botex-800/70' : 'border-transparent hover:border-botex-700 hover:bg-botex-900'
+  ]
+}
+
+function dotClass(status: string): string {
+  return activeTab.value === 'tasks' ? statusDotColor(status) : orderDotColor(status)
 }
 </script>

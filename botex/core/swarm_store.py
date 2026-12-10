@@ -1770,19 +1770,34 @@ def list_work_order_events(
     *,
     limit: int = 200,
     db_path: Optional[Path] = None,
+    newest_first: bool = False,
 ) -> list[dict]:
-    """Return stored events for ``order_id`` ordered by ``seq`` ascending."""
+    """Return stored events for ``order_id`` ordered by ``seq`` ascending.
+
+    ``newest_first`` selects the *newest* ``limit`` events instead of the
+    oldest window; the output stays ascending either way.
+    """
     clean_id = sanitize_identifier(str(order_id or ""))
     if not clean_id:
         return []
     lim = max(1, min(_coerce_int(limit, 200), 1000))
     conn = get_swarm_store_conn(db_path)
-    rows = conn.execute(
-        "SELECT order_id, workspace_id, seq, kind, ts, data_json"
-        " FROM work_order_events WHERE order_id = ?"
-        " ORDER BY seq ASC LIMIT ?;",
-        (clean_id, lim),
-    ).fetchall()
+    if newest_first:
+        # Two literal statements, never interpolated, keeps taint tooling calm.
+        rows = conn.execute(
+            "SELECT order_id, workspace_id, seq, kind, ts, data_json"
+            " FROM work_order_events WHERE order_id = ?"
+            " ORDER BY seq DESC LIMIT ?;",
+            (clean_id, lim),
+        ).fetchall()
+        rows.reverse()
+    else:
+        rows = conn.execute(
+            "SELECT order_id, workspace_id, seq, kind, ts, data_json"
+            " FROM work_order_events WHERE order_id = ?"
+            " ORDER BY seq ASC LIMIT ?;",
+            (clean_id, lim),
+        ).fetchall()
     out: list[dict] = []
     for row in rows:
         item = dict(row)

@@ -402,7 +402,7 @@
               <component :is="item.icon" class="w-4 h-4 shrink-0 text-sky-400" aria-hidden="true" />
               <span class="truncate">
                 {{ t(item.labelKey) }}
-                <span v-if="item.id === 'truth' && navBadgeCount(item) > 0" class="block text-[10px] font-normal text-amber-300/80">{{ t('nav.truth.pending') }}</span>
+                <span v-if="item.id === 'truth' && navBadgeCount(item) > 0" class="block text-[11px] font-normal text-amber-300/80">{{ t('nav.truth.pending') }}</span>
               </span>
               <span
                 v-if="navBadgeCount(item) > 0"
@@ -425,6 +425,9 @@
       @decide="onModalDecide"
     />
 
+    <!-- Swarm Watch: in-app toasts for finished, blocked and approval-pending work -->
+    <ToastStack />
+
     <!-- Polite live region for realtime announcements (focus never moves) -->
     <div class="sr-only" aria-live="polite" aria-atomic="true">{{ announcement }}</div>
   </div>
@@ -441,8 +444,10 @@ import { useChatStore } from './stores/chat'
 import { useWalletStore } from './stores/wallet'
 import { useThemeStore } from './stores/theme'
 import { useSwarmStore } from './stores/swarm'
+import { useNotificationsStore } from './stores/notifications'
 import { useAnnouncer } from './composables/useAnnouncer'
 import { useI18n } from './i18n'
+import { isSkipLinkHash, parseHashRoute } from './utils/hashRoute'
 import ChatView from './views/ChatView.vue'
 import TasksView from './views/TasksView.vue'
 import BotsView from './views/BotsView.vue'
@@ -454,6 +459,7 @@ import MemoryView from './views/MemoryView.vue'
 import WalletView from './views/WalletView.vue'
 import SettingsView from './views/SettingsView.vue'
 import ApprovalModal from './components/approvals/ApprovalModal.vue'
+import ToastStack from './components/common/ToastStack.vue'
 import {
   MessageSquare as MessageSquareIcon,
   Cpu as CpuIcon,
@@ -478,6 +484,7 @@ const chatStore = useChatStore()
 const walletStore = useWalletStore()
 const themeStore = useThemeStore()
 const swarm = useSwarmStore()
+const notifications = useNotificationsStore()
 const { lang, setUiLang, t } = useI18n()
 const { message: announcement } = useAnnouncer()
 
@@ -501,19 +508,8 @@ const navItems = [
 
 const viewIds = new Set(navItems.map((item) => item.id))
 
-function parseHashRoute(rawHash: string): { view: string; query: string } {
-  const trimmed = rawHash.replace(/^#/, '')
-  const qIdx = trimmed.indexOf('?')
-  const viewPart = qIdx >= 0 ? trimmed.slice(0, qIdx) : trimmed
-  const queryPart = qIdx >= 0 ? trimmed.slice(qIdx + 1) : ''
-  if (viewIds.has(viewPart)) {
-    return { view: viewPart, query: queryPart }
-  }
-  return { view: 'chat', query: '' }
-}
-
 function viewFromHash(): string {
-  return parseHashRoute(window.location.hash).view
+  return parseHashRoute(window.location.hash, viewIds).view
 }
 
 // The skip link must never write #main-content into the location hash: the hash
@@ -533,6 +529,7 @@ const currentView = ref<string>(viewFromHash())
 const sidebarCollapsed = ref<boolean>(false)
 const showMobileMore = ref<boolean>(false)
 let stopSwarmRealtime: (() => void) | null = null
+let stopNotifications: (() => void) | null = null
 
 const primaryNavIds = new Set(['chat', 'tasks', 'approvals', 'memory', 'wallet'])
 const primaryNavItems = navItems.filter((item) => primaryNavIds.has(item.id))
@@ -549,12 +546,14 @@ const secondaryBadgeTotal = computed(() =>
 )
 
 function onHashChange() {
+  // The skip link's target is an anchor, not a route: never let it eject the user from the view.
+  if (isSkipLinkHash(window.location.hash)) return
   const view = viewFromHash()
   if (currentView.value !== view) currentView.value = view
 }
 
 watch(currentView, (view) => {
-  const current = parseHashRoute(window.location.hash)
+  const current = parseHashRoute(window.location.hash, viewIds)
   if (current.view !== view) {
     // Preserve query params when staying on the same deep-linked view; reset on tab switch.
     window.location.hash = `#${view}`
@@ -629,12 +628,15 @@ onMounted(() => {
   chatStore.init()
   walletStore.fetchWallet()
   stopSwarmRealtime = swarm.initRealtime()
+  stopNotifications = notifications.init()
 })
 
 onUnmounted(() => {
   window.removeEventListener('hashchange', onHashChange)
   stopSwarmRealtime?.()
   stopSwarmRealtime = null
+  stopNotifications?.()
+  stopNotifications = null
 })
 
 function onNavigate(viewName: string) {

@@ -40,16 +40,8 @@ export const useApprovalsStore = defineStore('approvals', () => {
     if (!activeModalAction.value) {
       activeModalAction.value = action
     }
-
-    // Try desktop notification if permitted
-    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-      try {
-        new Notification(`BoteX Approval Needed: ${action.tool_name}`, {
-          body: `Risk: ${action.risk_level || 'UNKNOWN'}. Action requires operator sign-off.`,
-          icon: '/icon-192.png'
-        })
-      } catch {}
-    }
+    // OS notifications are not raised here: the notifications store applies the
+    // shared Swarm Watch policy (DND, quiet hours, bystander privacy) to them.
   }
 
   async function fetchApprovals(taskId?: string) {
@@ -94,11 +86,7 @@ export const useApprovalsStore = defineStore('approvals', () => {
       handleRealtimeApproval(action)
     })
     fetchApprovals()
-
-    // Request notification permission if default
-    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-      Notification.requestPermission().catch(() => {})
-    }
+    // Notification permission is requested only from an explicit click in Settings (Swarm Watch).
   }
 
   return {

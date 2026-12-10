@@ -209,6 +209,155 @@
       </div>
     </div>
 
+    <!-- Swarm Watch: one notification policy for this app and the desktop HUD -->
+    <div class="rounded-xl border border-botex-800 bg-botex-900 p-5 space-y-4 shadow-sm">
+      <div class="flex items-center space-x-2 border-b border-botex-800 pb-3">
+        <BellRingIcon class="w-4 h-4 text-cyan-400" aria-hidden="true" />
+        <h3 class="text-sm font-semibold text-slate-100">{{ t('settings.watch.title') }}</h3>
+        <span v-if="watchSaveState" class="ml-auto text-xs text-slate-300" role="status">{{ watchSaveState }}</span>
+      </div>
+      <p class="text-xs text-slate-300">{{ t('settings.watch.subtitle') }}</p>
+
+      <div
+        v-if="watchPolicyError"
+        role="alert"
+        class="p-3 rounded-lg border text-xs bg-rose-950/40 border-rose-700 text-rose-200 flex flex-wrap items-center justify-between gap-3"
+      >
+        <span class="min-w-0 break-words font-mono">
+          {{ t(watchSaveFailed ? 'settings.watch.save_failed' : 'settings.watch.load_failed') }}
+          {{ apiErrorMessage(watchPolicyError, t) }}
+        </span>
+        <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] px-2" @click="refreshWatchPolicy">
+          {{ t('refresh') }}
+        </button>
+      </div>
+
+      <div class="space-y-1">
+        <label class="flex items-center justify-between gap-3 cursor-pointer min-h-[44px] lg:min-h-[36px]">
+          <span class="min-w-0 text-xs font-medium text-slate-100">{{ t('settings.watch.enabled') }}</span>
+          <input
+            type="checkbox"
+            class="h-5 w-5 shrink-0 rounded border-botex-700 bg-botex-900 text-cyan-500"
+            :checked="watchPolicy.enabled"
+            :disabled="watchSaving"
+            @change="setWatchPolicy({ enabled: ($event.target as HTMLInputElement).checked })"
+          />
+        </label>
+
+        <label class="flex items-center justify-between gap-3 cursor-pointer min-h-[44px] lg:min-h-[36px]">
+          <span class="min-w-0">
+            <span class="block text-xs font-medium text-slate-100">{{ t('settings.watch.dnd') }}</span>
+            <span class="block text-xs text-slate-300">{{ t('settings.watch.dnd.hint') }}</span>
+          </span>
+          <input
+            type="checkbox"
+            class="h-5 w-5 shrink-0 rounded border-botex-700 bg-botex-900 text-cyan-500"
+            :checked="watchPolicy.dnd"
+            :disabled="watchSaving"
+            @change="setWatchPolicy({ dnd: ($event.target as HTMLInputElement).checked })"
+          />
+        </label>
+
+        <label class="flex items-center justify-between gap-3 cursor-pointer min-h-[44px] lg:min-h-[36px]">
+          <span class="min-w-0">
+            <span class="block text-xs font-medium text-slate-100">{{ t('settings.watch.bystander') }}</span>
+            <span class="block text-xs text-slate-300">{{ t('settings.watch.bystander.hint') }}</span>
+          </span>
+          <input
+            type="checkbox"
+            class="h-5 w-5 shrink-0 rounded border-botex-700 bg-botex-900 text-cyan-500"
+            :checked="watchPolicy.bystander_privacy"
+            :disabled="watchSaving"
+            @change="setWatchPolicy({ bystander_privacy: ($event.target as HTMLInputElement).checked })"
+          />
+        </label>
+      </div>
+
+      <div class="space-y-2">
+        <span class="block text-xs font-medium text-slate-100">{{ t('settings.watch.quiet_hours') }}</span>
+        <div class="grid grid-cols-2 gap-3 sm:max-w-sm">
+          <div>
+            <label for="watch-quiet-start" class="mb-1 block font-mono text-xs text-slate-400">
+              {{ t('settings.watch.quiet_hours.start') }}
+            </label>
+            <input
+              id="watch-quiet-start"
+              type="time"
+              :value="watchPolicy.quiet_hours_start ?? ''"
+              :disabled="watchSaving"
+              class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 px-2.5 py-1.5 font-mono text-base text-slate-100 focus:border-cyan-500 focus:outline-none disabled:opacity-50 sm:text-xs lg:min-h-[36px]"
+              @change="setWatchPolicy({ quiet_hours_start: ($event.target as HTMLInputElement).value || null })"
+            />
+          </div>
+          <div>
+            <label for="watch-quiet-end" class="mb-1 block font-mono text-xs text-slate-400">
+              {{ t('settings.watch.quiet_hours.end') }}
+            </label>
+            <input
+              id="watch-quiet-end"
+              type="time"
+              :value="watchPolicy.quiet_hours_end ?? ''"
+              :disabled="watchSaving"
+              class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 px-2.5 py-1.5 font-mono text-base text-slate-100 focus:border-cyan-500 focus:outline-none disabled:opacity-50 sm:text-xs lg:min-h-[36px]"
+              @change="setWatchPolicy({ quiet_hours_end: ($event.target as HTMLInputElement).value || null })"
+            />
+          </div>
+        </div>
+        <p class="text-xs text-slate-300">{{ t('settings.watch.quiet_hours.hint') }}</p>
+      </div>
+
+      <fieldset class="space-y-2" :disabled="watchSaving">
+        <legend class="text-xs font-medium text-slate-100">{{ t('settings.watch.kinds') }}</legend>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <label
+            v-for="option in watchKindOptions"
+            :key="option.value"
+            class="flex items-center space-x-2 cursor-pointer min-h-[44px] lg:min-h-[36px] rounded-lg border border-botex-800 bg-botex-950 px-3 text-slate-200"
+          >
+            <input
+              type="checkbox"
+              class="h-5 w-5 shrink-0 rounded border-botex-700 bg-botex-900 text-cyan-500"
+              :checked="watchPolicy.allowed_kinds.includes(option.value)"
+              @change="toggleWatchKind(option.value, ($event.target as HTMLInputElement).checked)"
+            />
+            <span class="text-xs">{{ t(option.labelKey) }}</span>
+          </label>
+        </div>
+      </fieldset>
+
+      <div class="pt-3 border-t border-botex-800 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0">
+            <span class="block text-xs font-medium text-slate-100">{{ t('settings.watch.browser') }}</span>
+            <p class="text-xs text-slate-300">{{ t('settings.watch.browser.hint') }}</p>
+          </div>
+          <span v-if="browserPermission === 'unsupported'" class="text-xs font-mono text-amber-300">
+            {{ t('settings.watch.browser.unsupported') }}
+          </span>
+          <template v-else-if="browserOptIn">
+            <span
+              class="text-xs font-mono"
+              :class="browserPermission === 'granted' ? 'text-emerald-300' : 'text-amber-300'"
+            >
+              {{ browserPermission === 'granted' ? t('settings.watch.browser.enabled') : t('settings.watch.browser.denied') }}
+            </span>
+            <Button variant="secondary" size="sm" @click="notifications.disableBrowserNotifications()">
+              {{ t('settings.watch.browser.disable') }}
+            </Button>
+          </template>
+          <Button
+            v-else
+            variant="primary"
+            size="sm"
+            :loading="enablingBrowserNotifications"
+            @click="enableBrowserNotifications"
+          >
+            {{ t('settings.watch.browser.enable') }}
+          </Button>
+        </div>
+      </div>
+    </div>
+
     <!-- Progressive Web App Info -->
     <div class="rounded-xl border border-botex-800 bg-botex-900 p-5 space-y-4 shadow-sm">
       <div class="flex items-center justify-between border-b border-botex-800 pb-3">
@@ -725,14 +874,16 @@
 <script setup lang="ts">
 import { apiErrorMessage } from '../api/errors'
 import { ref, computed, onMounted } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useAuthStore } from '../stores/auth'
 import { useThemeStore } from '../stores/theme'
 import { usePluginsStore } from '../stores/plugins'
 import { useChatStore } from '../stores/chat'
 import { useWalletStore } from '../stores/wallet'
+import { useNotificationsStore } from '../stores/notifications'
 import { useI18n } from '../i18n'
-import { api } from '../api/client'
-import type { SkillCatalogItem, SkillDetail } from '../api/types'
+import { api, ApiError } from '../api/client'
+import type { SkillCatalogItem, SkillDetail, SwarmWatchKind, SwarmWatchPolicyPatch } from '../api/types'
 import Badge from '../components/common/Badge.vue'
 import Button from '../components/common/Button.vue'
 import Modal from '../components/common/Modal.vue'
@@ -746,6 +897,7 @@ import {
   Smartphone as SmartphoneIcon,
   BookOpen as BookOpenIcon,
   Blocks as BlocksIcon,
+  BellRing as BellRingIcon,
   RefreshCw as RefreshCwIcon,
   Plus as PlusIcon,
   Trash2 as Trash2Icon,
@@ -757,7 +909,17 @@ const themeStore = useThemeStore()
 const pluginsStore = usePluginsStore()
 const chatStore = useChatStore()
 const walletStore = useWalletStore()
+const notifications = useNotificationsStore()
 const { locale, setLocale, t } = useI18n()
+
+const { policy: watchPolicy, policyError: watchPolicyError, savingPolicy: watchSaving, browserOptIn, permission: browserPermission } = storeToRefs(notifications)
+
+// Unknown error -> readable text, falling back to a caller-supplied default.
+function errorText(err: unknown, fallback = ''): string {
+  if (err instanceof Error) return err.message || fallback
+  if (typeof err === 'string') return err || fallback
+  return fallback
+}
 
 const urlInput = ref(authStore.backendUrl)
 const tokenInput = ref(authStore.accessToken)
@@ -787,8 +949,8 @@ async function testConnection() {
     try {
       const wallet = await api.getWallet()
       walletMsg = `Wallet: $${wallet.balance_usd ?? '0.00'} (${wallet.label})`
-    } catch (e: any) {
-      walletMsg = `Wallet notice: ${e.message}`
+    } catch (e: unknown) {
+      walletMsg = `Wallet notice: ${errorText(e)}`
     }
 
     testResult.value = {
@@ -796,14 +958,60 @@ async function testConnection() {
       title: locale.value === 'pl' ? 'Połączenie aktywne' : 'Connection Verified',
       detail: `Health: ${health.status} v${health.version} (uptime ${health.uptime_s}s) | ${walletMsg}`
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     testResult.value = {
       ok: false,
       title: locale.value === 'pl' ? 'Błąd połączenia' : 'Connection Failed',
-      detail: err?.message || 'Server did not respond to the health check.'
+      detail: errorText(err, 'Server did not respond to the health check.')
     }
   } finally {
     testingConnection.value = false
+  }
+}
+
+// Swarm Watch: shared notification policy (optimistic save with rollback)
+const watchKindOptions: ReadonlyArray<{ value: SwarmWatchKind; labelKey: string }> = [
+  { value: 'order_done', labelKey: 'settings.watch.kinds.order_done' },
+  { value: 'order_blocked', labelKey: 'settings.watch.kinds.order_blocked' },
+  { value: 'approval_required', labelKey: 'settings.watch.kinds.approval_required' }
+]
+const watchSaveFailed = ref(false)
+const watchSavedFlash = ref(false)
+const enablingBrowserNotifications = ref(false)
+
+const watchSaveState = computed(() => {
+  if (watchSaving.value) return t('settings.watch.saving')
+  return watchSavedFlash.value ? t('settings.watch.saved') : ''
+})
+
+async function setWatchPolicy(patch: SwarmWatchPolicyPatch): Promise<void> {
+  watchSaveFailed.value = !(await notifications.updatePolicy(patch))
+  if (!watchSaveFailed.value) {
+    watchSavedFlash.value = true
+    setTimeout(() => {
+      watchSavedFlash.value = false
+    }, 2000)
+  }
+}
+
+function toggleWatchKind(kind: SwarmWatchKind, enabled: boolean): void {
+  const current = watchPolicy.value.allowed_kinds
+  const next = enabled ? Array.from(new Set([...current, kind])) : current.filter((k) => k !== kind)
+  void setWatchPolicy({ allowed_kinds: next })
+}
+
+async function refreshWatchPolicy(): Promise<void> {
+  watchSaveFailed.value = false
+  await notifications.fetchPolicy()
+}
+
+async function enableBrowserNotifications(): Promise<void> {
+  // Explicit user action: the only path that may prompt for notification permission.
+  enablingBrowserNotifications.value = true
+  try {
+    await notifications.enableBrowserNotifications()
+  } finally {
+    enablingBrowserNotifications.value = false
   }
 }
 
@@ -856,8 +1064,8 @@ async function fetchSkills() {
     const res = await api.getSkills()
     if (!res.ok) throw new Error('Failed to load skills catalog')
     skillsList.value = res.skills || []
-  } catch (err: any) {
-    skillStatusBanner.value = { ok: false, message: err?.message || 'Failed to load skills catalog' }
+  } catch (err: unknown) {
+    skillStatusBanner.value = { ok: false, message: errorText(err, 'Failed to load skills catalog') }
     console.warn('Failed to fetch skills catalog:', err)
   } finally {
     skillsLoading.value = false
@@ -872,10 +1080,10 @@ async function openSkillPreview(skillName: string) {
       activeSkillDetail.value = res.skill
       showSkillPreviewModal.value = true
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     skillStatusBanner.value = {
       ok: false,
-      message: err?.message || 'Failed to load skill details'
+      message: errorText(err, 'Failed to load skill details')
     }
   }
 }
@@ -922,15 +1130,15 @@ async function handleInstallSkill() {
       }
       await fetchSkills()
     }
-  } catch (err: any) {
-    let errMsg = err?.message || 'Failed to install skill'
-    if (err?.payload && typeof err.payload === 'object') {
-      const p = err.payload as any
-      if (p.audit?.reason) {
-        errMsg = `${locale.value === 'pl' ? 'Odrzucono przez SkillSpector' : 'Rejected by SkillSpector'}: ${p.audit.reason}`
-      } else if (p.error) {
-        errMsg = p.error
-      }
+  } catch (err: unknown) {
+    let errMsg = errorText(err, 'Failed to install skill')
+    const payload: unknown = err instanceof ApiError ? err.payload : undefined
+    const audit = (payload as { audit?: { reason?: unknown } } | null | undefined)?.audit
+    const serverError = (payload as { error?: unknown } | null | undefined)?.error
+    if (typeof audit?.reason === 'string' && audit.reason) {
+      errMsg = `${locale.value === 'pl' ? 'Odrzucono przez SkillSpector' : 'Rejected by SkillSpector'}: ${audit.reason}`
+    } else if (typeof serverError === 'string' && serverError) {
+      errMsg = serverError
     }
     skillStatusBanner.value = {
       ok: false,
@@ -953,10 +1161,10 @@ async function handleDeleteSkill(skillName: string) {
         message: locale.value === 'pl' ? `Usunięto skill '${skillName}'.` : `Deleted skill '${skillName}'.`
       }
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     skillStatusBanner.value = {
       ok: false,
-      message: err?.message || 'Failed to delete skill'
+      message: errorText(err, 'Failed to delete skill')
     }
   }
 }
@@ -978,5 +1186,7 @@ function formatJson(value: unknown): string {
 onMounted(() => {
   fetchSkills()
   pluginsStore.fetchPlugins()
+  // Already loaded at app start; refreshed here so changes made on another device show up.
+  void notifications.fetchPolicy()
 })
 </script>

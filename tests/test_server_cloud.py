@@ -2096,6 +2096,53 @@ def test_swarm_orders_rest_crud_pause_resume_cancel_and_lease_freeze(client, mon
     assert r_after.status_code == 409
 
 
+def test_swarm_order_detail_backfills_newest_persisted_events(client, monkeypatch, tmp_path):
+    """Plan 099: GET /api/swarm/orders/{id} feeds the live inspector's event ring buffer."""
+    from botex.core import swarm_store
+
+    db_file = tmp_path / "swarm_order_detail_events.db"
+    monkeypatch.setattr(swarm_store, "_swarm_store_db_path", lambda: db_file)
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "swarm-secret-token")
+    hdrs = {"Authorization": "Bearer swarm-secret-token"}
+
+    assert client.get("/api/swarm/orders/ord-ev-detail", headers=hdrs).status_code == 404
+
+    created = swarm_store.create_work_order(
+        {
+            "order_id": "ord-ev-detail",
+            "bot_slug": "bot-alpha",
+            "host_id": "host-1",
+            "status": "QUEUED",
+        },
+        db_path=db_file,
+    )
+    assert created["ok"] is True
+    for seq in range(1, 1206):
+        recorded = swarm_store.record_work_order_event(
+            "ord-ev-detail",
+            workspace_id="ws-1",
+            seq=seq,
+            kind="started",
+            ts=f"2026-12-10T00:00:{seq % 60:02d}Z",
+            data={"seq": seq},
+            db_path=db_file,
+        )
+        assert recorded["ok"] is True
+
+    res = client.get("/api/swarm/orders/ord-ev-detail", headers=hdrs)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["ok"] is True
+    assert body["order"]["order_id"] == "ord-ev-detail"
+    events = body["events"]
+    # Beyond the store's 1000-row read window: still the newest bounded tail,
+    # ascending by seq, with parsed payloads.
+    assert [e["seq"] for e in events] == list(range(1006, 1206))
+    assert events[-1]["kind"] == "started"
+    assert events[-1]["data"] == {"seq": 1205}
+    assert "data_json" not in events[-1]
+
+
 def test_swarm_order_create_whitelists_initial_status(client, monkeypatch, tmp_path):
     from botex.core import swarm_store
 
