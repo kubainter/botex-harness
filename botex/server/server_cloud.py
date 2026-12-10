@@ -129,6 +129,7 @@ from botex.core.swarm_store import (
     list_host_harnesses,
     list_host_workspaces,
     list_stale_queued_orders,
+    list_work_order_events,
     list_work_orders,
     pause_bot,
     post_channel_message,
@@ -1119,7 +1120,7 @@ _SWARM_WATCH_POLICY_CACHE: Optional[Dict[str, Any]] = None
 _SWARM_WATCH_ORDER_STATUS_MAP: Dict[str, tuple[str, str, str]] = {
     "DONE": ("order_done", "info", "Zlecenie ukończone"),
     "BLOCKED": ("order_blocked", "warning", "Zlecenie zablokowane"),
-    "NEEDS_APPROVAL": ("approval_required", "action", "Zlecenie wymaga zatwierdzenia"),
+    "NEEDS_HUMAN": ("approval_required", "action", "Zlecenie wymaga zatwierdzenia"),
 }
 
 
@@ -4977,21 +4978,42 @@ async def reconcile_swarm_orders_endpoint(
     )
 
 
+_WORK_ORDER_EVENT_BACKFILL_LIMIT = 200
+
+
+def _load_order_with_events(
+    order_id: str,
+) -> tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Load one order with the newest persisted lifecycle events (ring-buffer tail)."""
+    order = get_work_order(order_id)
+    if order is None:
+        return None, []
+    # A plain limit reads the OLDEST window; ask for the newest tail directly.
+    events = list_work_order_events(
+        order_id, limit=_WORK_ORDER_EVENT_BACKFILL_LIMIT, newest_first=True
+    )
+    # Mirror the realtime frame shape: parsed `data` only, without the raw column.
+    for event in events:
+        event.pop("data_json", None)
+    return order, events
+
+
 @app.get("/api/swarm/orders/{order_id}")
 async def get_swarm_order_endpoint(order_id: str) -> Dict[str, Any]:
+    """Return one WorkOrder plus its newest lifecycle events for the live inspector."""
     clean_order = sanitize_identifier(order_id)
     if not clean_order or clean_order != str(order_id).strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid order_id format.",
         )
-    order = await asyncio.to_thread(get_work_order, clean_order)
+    order, events = await asyncio.to_thread(_load_order_with_events, clean_order)
     if order is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"WorkOrder '{clean_order}' not found.",
         )
-    return botex_server.mask_secrets_recursive({"ok": True, "order": order})
+    return botex_server.mask_secrets_recursive({"ok": True, "order": order, "events": events})
 
 
 @app.post("/api/swarm/orders/{order_id}/pause")
