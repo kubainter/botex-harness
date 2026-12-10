@@ -606,7 +606,7 @@ def test_maybe_emit_from_broadcast_maps_order_status(monkeypatch) -> None:
                         "order": {"status_reason": f"quota {_SK}"},
                     },
                 ),
-                ("work_order_update", {"status": "needs_approval", "order_id": "wo_125"}),
+                ("work_order_update", {"status": "needs_human", "order_id": "wo_125"}),
                 ("work_order_update", {"status": "RUNNING", "order_id": "wo_126"}),
                 ("work_order_update", {"order_id": "wo_127"}),
                 ("bot_paused", {"status": "DONE", "order_id": "wo_128"}),
