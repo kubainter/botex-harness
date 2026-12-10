@@ -1,65 +1,58 @@
 <template>
   <div class="space-y-4">
-    <div v-if="task.status === 'RUNNING' || task.status === 'QUEUED'" role="status" class="p-3 rounded-lg bg-cyan-950/40 border border-cyan-800/50 flex items-center space-x-3">
-      <Loader2Icon class="w-4 h-4 text-cyan-400 animate-spin" aria-hidden="true" />
-      <span class="text-xs text-cyan-200">
-        {{ locale === 'pl' ? 'Zadanie działa w tle...' : 'Task running in background harness...' }}
-      </span>
+    <div
+      v-if="isActive"
+      role="status"
+      class="flex items-center space-x-3 rounded-lg border border-cyan-800/50 bg-cyan-950/40 p-3"
+    >
+      <Loader2Icon class="h-4 w-4 shrink-0 animate-spin text-cyan-400" aria-hidden="true" />
+      <span class="text-xs text-cyan-200">{{ t('task.running_notice') }}</span>
     </div>
 
-    <!-- Live progress strip -->
-    <div v-if="task.progress" class="grid grid-cols-3 gap-2 text-center">
-      <div class="p-2 rounded-lg bg-botex-950 border border-botex-800 min-w-0">
-        <div class="text-xs text-slate-400 font-mono uppercase truncate">{{ t('progressTurn') }}</div>
-        <div class="text-sm font-bold text-slate-100 font-mono">
-          {{ task.progress.turn ?? '—' }}<span v-if="task.progress.max_turns" class="text-slate-400">/{{ task.progress.max_turns }}</span>
+    <!-- Phase / turn / cost / state -->
+    <div class="grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
+      <div class="min-w-0 rounded-lg border border-botex-800 bg-botex-950 p-2">
+        <div class="truncate font-mono text-xs uppercase text-slate-400">{{ t('task.phase') }}</div>
+        <div class="truncate text-sm font-bold text-slate-100">{{ task.status }}</div>
+      </div>
+      <div class="min-w-0 rounded-lg border border-botex-800 bg-botex-950 p-2">
+        <div class="truncate font-mono text-xs uppercase text-slate-400">{{ t('progressTurn') }}</div>
+        <div class="truncate text-sm font-bold tabular-nums text-slate-100">
+          {{ task.progress?.turn ?? '—' }}<span v-if="task.progress?.max_turns" class="text-slate-400">/{{ task.progress.max_turns }}</span>
         </div>
       </div>
-      <div class="p-2 rounded-lg bg-botex-950 border border-botex-800 min-w-0">
-        <div class="text-xs text-slate-400 font-mono uppercase truncate">{{ t('progressCost') }}</div>
-        <div class="text-sm font-bold text-slate-100 font-mono">
-          ${{ (task.progress.cost_usd ?? 0).toFixed(4) }}
+      <div class="min-w-0 rounded-lg border border-botex-800 bg-botex-950 p-2">
+        <div class="truncate font-mono text-xs uppercase text-slate-400">{{ t('progressCost') }}</div>
+        <div class="truncate text-sm font-bold tabular-nums text-slate-100">
+          ${{ (task.progress?.cost_usd ?? 0).toFixed(4) }}
         </div>
       </div>
-      <div class="p-2 rounded-lg border min-w-0" :class="task.progress.waiting_for ? 'bg-amber-950/40 border-amber-700/50' : 'bg-botex-950 border-botex-800'">
-        <div class="text-xs text-slate-400 font-mono uppercase truncate">{{ locale === 'pl' ? 'Stan' : 'State' }}</div>
-        <div class="text-xs font-semibold truncate" :class="task.progress.waiting_for ? 'text-amber-300' : 'text-slate-300'">
+      <div
+        class="min-w-0 rounded-lg border p-2"
+        :class="task.progress?.waiting_for ? 'border-amber-700/50 bg-amber-950/40' : 'border-botex-800 bg-botex-950'"
+      >
+        <div class="truncate font-mono text-xs uppercase text-slate-400">{{ t('progressState') }}</div>
+        <div class="truncate text-xs font-semibold" :class="task.progress?.waiting_for ? 'text-amber-300' : 'text-slate-300'">
           {{ waitingLabel }}
         </div>
       </div>
     </div>
 
     <!-- Live events feed -->
-    <div v-if="task.status === 'RUNNING' || task.status === 'QUEUED' || events.length" class="space-y-1.5">
-      <span class="block text-xs font-semibold text-slate-200 uppercase font-mono">
-        {{ t('taskEventsTitle') }}
-      </span>
-      <div
-        v-if="eventMeta.dropped > 0"
-        class="px-2 py-1 rounded bg-amber-950/40 border border-amber-700/50 text-xs text-amber-300 font-mono"
-      >
-        {{ eventMeta.dropped }} {{ t('taskEventsDropped') }}
-      </div>
-      <div role="log" class="rounded-lg bg-botex-950 border border-botex-800 max-h-64 overflow-y-auto font-mono text-xs divide-y divide-botex-800/60">
-        <div v-if="!events.length" class="p-3 text-slate-400">{{ t('taskEventsEmpty') }}</div>
-        <div
-          v-for="ev in visibleEvents"
-          :key="ev.seq"
-          class="px-2.5 py-1.5 flex items-start space-x-2"
-        >
-          <span class="text-slate-500 shrink-0 w-14">{{ formatTs(ev.ts) }}</span>
-          <span :class="['shrink-0 w-28 truncate font-semibold', kindColor(ev.kind)]">{{ ev.kind }}</span>
-          <span class="text-slate-300 break-all min-w-0">{{ describe(ev) }}</span>
-        </div>
-      </div>
-    </div>
+    <LiveEventLog
+      v-if="isActive || events.length"
+      :rows="logRows"
+      :dropped="eventMeta.dropped"
+      :title="t('taskEventsTitle')"
+      :empty-label="t('taskEventsEmpty')"
+    />
 
     <!-- Structured Result -->
     <div v-if="task.result" class="space-y-1.5">
-      <span class="block text-xs font-semibold text-slate-200 uppercase font-mono">
-        {{ locale === 'pl' ? 'Wynik zadania' : 'Summary Result' }}
+      <span class="block font-mono text-xs font-semibold uppercase text-slate-200">
+        {{ t('task.result_title') }}
       </span>
-      <div class="p-3 rounded-lg bg-botex-950 border border-botex-800 text-xs text-slate-200 max-h-48 overflow-y-auto whitespace-pre-wrap break-words">
+      <div class="max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-botex-800 bg-botex-950 p-3 text-xs text-slate-200">
         {{ task.result }}
       </div>
     </div>
@@ -67,55 +60,53 @@
     <!-- Creator Mode & Temporal Snapshots Telemetry -->
     <div
       v-if="synthesizedPlugins.length > 0 || stagedPluginsList.length > 0 || stepSnapshotsList.length > 0"
-      class="p-3 rounded-lg bg-botex-950 border border-botex-800 space-y-2 text-xs"
+      class="space-y-2 rounded-lg border border-botex-800 bg-botex-950 p-3 text-xs"
     >
-      <div class="font-semibold text-slate-200">
-        <span>{{ locale === 'pl' ? 'Utworzone wtyczki i migawki kroków' : 'Created plugins and step snapshots' }}</span>
-      </div>
+      <div class="font-semibold text-slate-200">{{ t('task.telemetry.title') }}</div>
       <div v-if="synthesizedPlugins.length > 0" class="flex flex-wrap items-center gap-1.5">
-        <span class="text-slate-400">{{ locale === 'pl' ? 'Wtyczki z tego zadania:' : 'Task plugins:' }}</span>
+        <span class="text-slate-400">{{ t('task.telemetry.plugins') }}</span>
         <code
           v-for="pl in synthesizedPlugins"
           :key="pl"
-          class="px-2 py-0.5 rounded bg-sky-950/60 border border-sky-500/40 text-sky-200"
+          class="rounded border border-sky-500/40 bg-sky-950/60 px-2 py-0.5 text-sky-200"
         >
           {{ pl }}
         </code>
       </div>
       <div v-if="stagedPluginsList.length > 0" class="flex flex-wrap items-center gap-1.5">
-        <span class="text-amber-300">{{ locale === 'pl' ? 'Czekają w poczekalni:' : 'Waiting in staging:' }}</span>
+        <span class="text-amber-300">{{ t('task.telemetry.staged') }}</span>
         <code
           v-for="st in stagedPluginsList"
           :key="st"
-          class="px-2 py-0.5 rounded bg-amber-950/60 border border-amber-500/40 text-amber-200"
+          class="rounded border border-amber-500/40 bg-amber-950/60 px-2 py-0.5 text-amber-200"
         >
           {{ st }}
         </code>
       </div>
       <div v-if="stepSnapshotsList.length > 0" class="flex flex-wrap items-center gap-1.5 tabular-nums">
-        <span class="text-emerald-300">{{ locale === 'pl' ? 'Migawki kroków:' : 'Step snapshots:' }}</span>
+        <span class="text-emerald-300">{{ t('task.telemetry.snapshots') }}</span>
         <code
           v-for="(snap, idx) in stepSnapshotsList"
           :key="idx"
-          class="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/40 text-emerald-200"
+          class="rounded border border-emerald-500/40 bg-emerald-950/60 px-2 py-0.5 text-emerald-200"
         >
-          {{ locale === 'pl' ? 'Krok' : 'Step' }} #{{ snap.step ?? idx + 1 }}
+          {{ t('task.telemetry.step') }} #{{ snap.step ?? idx + 1 }}
         </code>
       </div>
     </div>
 
     <!-- Result Data JSON -->
     <div v-if="task.result_data" class="space-y-1.5">
-      <span class="block text-xs font-semibold text-slate-200 uppercase font-mono">
-        {{ locale === 'pl' ? 'Weryfikacja kontraktu' : 'Contract Verification Data' }}
+      <span class="block font-mono text-xs font-semibold uppercase text-slate-200">
+        {{ t('task.result_data_title') }}
       </span>
-      <div class="p-3 rounded-lg bg-botex-950 border border-botex-800 font-mono text-xs text-slate-300 max-h-56 overflow-auto">
-        <pre class="m-0">{{ JSON.stringify(task.result_data, null, 2) }}</pre>
+      <div class="max-h-56 overflow-auto rounded-lg border border-botex-800 bg-botex-950 p-3 font-mono text-xs text-slate-300">
+        <pre class="m-0 whitespace-pre-wrap break-words">{{ JSON.stringify(task.result_data, null, 2) }}</pre>
       </div>
     </div>
 
     <!-- Cancel Action -->
-    <div v-if="task.status === 'RUNNING' || task.status === 'QUEUED'" class="pt-2">
+    <div v-if="isActive" class="pt-2">
       <Button
         variant="danger"
         size="sm"
@@ -148,7 +139,17 @@ import { useI18n } from '../../i18n'
 import { useTasksStore } from '../../stores/tasks'
 import { wsManager } from '../../api/ws'
 import Button from '../common/Button.vue'
+import LiveEventLog from './LiveEventLog.vue'
+import { eventKindColor } from './statusMaps'
 import { Loader2 as Loader2Icon } from 'lucide-vue-next'
+
+interface LogRow {
+  key: string | number
+  time: string
+  kind: string
+  color: string
+  message: string
+}
 
 const props = defineProps<{
   task: TaskDetail
@@ -159,9 +160,11 @@ const emit = defineEmits<{
   (e: 'retry', task: TaskDetail): void
 }>()
 
-const { locale, t } = useI18n()
+const { t } = useI18n()
 const tasksStore = useTasksStore()
 const { taskEvents, taskEventMeta } = storeToRefs(tasksStore)
+
+const isActive = computed(() => props.task.status === 'RUNNING' || props.task.status === 'QUEUED')
 
 const inFlight = computed<Record<string, any>>(() => props.task.result_data?.in_flight_state || {})
 const synthesizedPlugins = computed<string[]>(() => {
@@ -196,6 +199,15 @@ const eventMeta = computed(
     }
 )
 const visibleEvents = computed(() => events.value.slice(-200))
+const logRows = computed<LogRow[]>(() =>
+  visibleEvents.value.map((ev) => ({
+    key: ev.seq,
+    time: formatTs(ev.ts),
+    kind: ev.kind,
+    color: eventKindColor(ev.kind),
+    message: describe(ev)
+  }))
+)
 
 const WAITING_KEYS: Record<string, string> = {
   approval: 'waitingApproval',
@@ -204,27 +216,10 @@ const WAITING_KEYS: Record<string, string> = {
   model: 'waitingModel'
 }
 const waitingLabel = computed(() => {
-  const w = props.task.progress?.waiting_for
-  return w ? t(WAITING_KEYS[w] || w) : props.task.status
+  const waiting = props.task.progress?.waiting_for
+  if (waiting) return t(WAITING_KEYS[waiting] || waiting)
+  return isActive.value ? t('task.state.working') : '—'
 })
-
-const KIND_COLORS: Record<string, string> = {
-  provider_resolved: 'text-cyan-300',
-  attempt_start: 'text-sky-300',
-  attempt_end: 'text-sky-400',
-  tool_call: 'text-teal-300',
-  completion_parse: 'text-emerald-300',
-  contract_gate: 'text-amber-300',
-  retry_wait: 'text-amber-400',
-  approval_wait: 'text-rose-300',
-  usage: 'text-slate-400',
-  no_progress: 'text-rose-400',
-  devin_update: 'text-teal-300',
-  waiting_for_input: 'text-amber-300',
-  task_state: 'text-cyan-200',
-  error: 'text-rose-400'
-}
-const kindColor = (kind: string) => KIND_COLORS[kind] || 'text-slate-400'
 
 function describe(ev: TaskEvent): string {
   const d = (ev.data || {}) as Record<string, any>
@@ -257,7 +252,7 @@ function describe(ev: TaskEvent): string {
       return Object.entries(d)
         .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`)
         .join(' ')
-        .slice(0, 140)
+        .slice(0, 280)
   }
 }
 

@@ -18,10 +18,16 @@
 // Auth mirrors production: every /api/* except /api/health requires
 // `Authorization: Bearer <token>`; missing/wrong -> 401 {detail: ...}.
 // Unimplemented /api/* -> 404 {detail:'mock-unimplemented ...'} — visible, not silent.
-// WS upgrade requests are refused; the UI shows "disconnected" (expected in audits).
+//
+// Realtime: a minimal WebSocket server answers /api/chat/ws so the live event
+// feeds, toasts and reconnect paths can be audited. RUNNING work orders and tasks
+// emit one lifecycle event every 5s; `POST /api/mock/emit` pushes a chosen frame:
+//   { type: 'approval_required', tool_name?, task_id? }
+//   { type: 'work_order_update', order_id, status }
+//   { type: 'work_order_event', order_id, kind, data? }
 
 import http from 'node:http'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 const args = process.argv.slice(2)
 const argVal = (name, dflt) => {
@@ -240,20 +246,175 @@ const TRUTH_STATS = {
   gate: { ok: true, mode: 'review', reason: 'accept_rate above threshold', prompt_version: 'v3', decided: 15, accept_rate: 0.8, min_reviews: 10 },
 }
 
-const TASKS = {
-  tasks: [
-    { task_id: 'task_9f2c', status: 'DONE', created_at: now - 7200e3, finished_at: now - 3600e3 },
-    { task_id: 'task_8e1b', status: 'RUNNING', created_at: now - 5400e3, finished_at: null },
-    { task_id: 'task_7d4a', status: 'FAILED', created_at: now - 14400e3, finished_at: now - 14300e3 },
-    { task_id: 'task_6c9f', status: 'DONE', created_at: now - 28800e3, finished_at: now - 28500e3 },
-  ],
-  count: 4,
+// --- Tasks & WorkOrders -----------------------------------------------------
+// Shapes mirror the real backend exactly: tasks carry epoch SECONDS, orders carry ISO strings.
+const epochS = (msAgo) => (now - msAgo) / 1000
+
+const TASK_ROWS = [
+  { task_id: 'task_a3f7', status: 'QUEUED', created_at: epochS(120e3), finished_at: null },
+  { task_id: 'task_8e1b', status: 'RUNNING', created_at: epochS(5400e3), finished_at: null },
+  { task_id: 'task_9f2c', status: 'DONE', created_at: epochS(7200e3), finished_at: epochS(3600e3) },
+  { task_id: 'task_7d4a', status: 'FAILED', created_at: epochS(14400e3), finished_at: epochS(14300e3) },
+  { task_id: 'task_6c9f', status: 'DONE', created_at: epochS(28800e3), finished_at: epochS(28500e3) },
+  { task_id: 'task_5b8e', status: 'CANCELLED', created_at: epochS(43200e3), finished_at: epochS(43100e3) },
+  { task_id: 'task_497d', status: 'DONE', created_at: epochS(86400e3), finished_at: epochS(86000e3) },
+  { task_id: 'task_386c', status: 'FAILED', created_at: epochS(2 * 86400e3), finished_at: epochS(2 * 86400e3 - 300e3) },
+  { task_id: 'task_275b', status: 'DONE', created_at: epochS(3 * 86400e3), finished_at: epochS(3 * 86400e3 - 900e3) },
+  { task_id: 'task_164a', status: 'DONE', created_at: epochS(4 * 86400e3), finished_at: epochS(4 * 86400e3 - 600e3) },
+  { task_id: 'task_0539', status: 'DONE', created_at: epochS(5 * 86400e3), finished_at: epochS(5 * 86400e3 - 400e3) },
+  { task_id: 'task_9428', status: 'DONE', created_at: epochS(6 * 86400e3), finished_at: epochS(6 * 86400e3 - 700e3) },
+  { task_id: 'task_8317', status: 'CANCELLED', created_at: epochS(7 * 86400e3), finished_at: epochS(7 * 86400e3 - 60e3) },
+  { task_id: 'task_7206', status: 'DONE', created_at: epochS(8 * 86400e3), finished_at: epochS(8 * 86400e3 - 500e3) },
+]
+const TASKS = { tasks: TASK_ROWS, count: TASK_ROWS.length }
+
+const TASK_PROMPTS = {
+  task_8e1b: 'Refaktor widoku #tasks na master-detail z paginacją historii (plan 099)',
+  task_a3f7: 'Dodać testy jednostkowe routingu hash w PWA (plan 101)',
+  task_9f2c: 'Wprowadzić politykę Swarm Watch i deep-linki #tasks?order= (plan 072)',
+  task_7d4a: 'Przebudować oś czasu WorkOrder — nieudany kontrakt wyniku',
+}
+
+function taskDetail(row) {
+  const active = row.status === 'RUNNING' || row.status === 'QUEUED'
+  const prompt = TASK_PROMPTS[row.task_id] || `Zadanie ${row.task_id} (mock)`
+  return {
+    ...row,
+    task: prompt,
+    result: row.status === 'DONE'
+      ? 'Zaimplementowano zmiany, testy jednostkowe przechodzą, raport DoD dopisany do planu. (mock)'
+      : row.status === 'FAILED'
+        ? 'FAIL: brakujące pola kontraktu wyniku (result_data.status) po 3 próbach. (mock)'
+        : null,
+    result_data: null,
+    request: {
+      task: prompt,
+      model: 'qwen/qwen3-coder',
+      provider: 'openrouter',
+      mode: 'edit',
+      workspace_dir: '.',
+      allow_exec: false,
+      allow_net: false,
+      allow_destructive: false,
+      max_turns: 20,
+      executor: 'botex',
+    },
+    progress: active
+      ? { turn: row.status === 'RUNNING' ? 6 : null, max_turns: 20, cost_usd: row.status === 'RUNNING' ? 0.0123 : 0, waiting_for: null }
+      : null,
+    executor: 'botex',
+    turns: [],
+  }
+}
+const TASK_DETAILS = Object.fromEntries(TASK_ROWS.map((row) => [row.task_id, taskDetail(row)]))
+
+const TASK_EVENTS = (() => {
+  const started = epochS(5400e3)
+  const mk = (seq, kind, data) => ({ seq, ts: started + seq * 41, kind, data })
+  const events = [
+    mk(1, 'task_started', { task_id: 'task_8e1b', mode: 'edit' }),
+    mk(2, 'provider_resolved', { provider: 'openrouter', candidates: ['qwen/qwen3-coder', 'openai/gpt-oss-120b'] }),
+    mk(3, 'attempt_start', { model: 'qwen/qwen3-coder', attempt_index: 1, attempt_count: 3 }),
+  ]
+  let seq = 3
+  for (let turn = 1; turn <= 5; turn += 1) {
+    events.push(mk(++seq, 'turn_started', { turn }))
+    for (const tool of ['read_file', 'search', 'write_file', 'run_command']) {
+      events.push(mk(++seq, 'tool_call', { tool, ok: true }))
+      events.push(mk(++seq, 'tool_result', {
+        tool,
+        ok: true,
+        path: 'web/src/views/TasksView.vue',
+        note: 'diff zastosowany bez konfliktów; długi token bez spacji dla testu zawijania: ' + 'x'.repeat(96),
+      }))
+    }
+    events.push(mk(++seq, 'usage', { turn, max_turns: 20, cost_usd: 0.0021 * turn }))
+    events.push(mk(++seq, 'turn_completed', { turn, ok: true }))
+  }
+  return { task_8e1b: events }
+})()
+
+// Order rows mirror the stored row: payload keys merged with the table columns.
+const orderRow = (order_id, status, msAgo, extra = {}) => ({
+  order_id,
+  bot_slug: 'sentinel',
+  status,
+  epoch: 1,
+  created_at: iso(msAgo),
+  updated_at: iso(msAgo),
+  budget: null,
+  ...extra,
+})
+
+const WORK_ORDERS = [
+  orderRow('wo_5f3a9c', 'RUNNING', 52 * 60e3, { bot_slug: 'web-pwa-polisher', epoch: 4, host_id: 'desktop-kubai-win', workspace_id: 'ws_web_pwa', harness_id: 'devin', pid: 48212, fencing_token: 27, last_event_kind: 'tool_result', last_event_ts: iso(4e3), last_event_seq: 38, updated_at: iso(4e3), budget: { usd: 0.118, acu: 0, quota_units: 0, turns: 9 } }),
+  orderRow('wo_2b7de1', 'QUEUED', 9 * 60e3, { host_id: 'desktop-kubai-win', workspace_id: 'ws_harness', budget: { usd: 0.05, acu: 0, quota_units: 3, turns: 4 } }),
+  orderRow('wo_9c4f02', 'QUEUED', 14 * 60e3, { bot_slug: 'curator-nightly' }),
+  orderRow('wo_7a1e58', 'PAUSED', 31 * 60e3, { epoch: 3, host_id: 'oracle-vps-1', workspace_id: 'ws_swarm', harness_id: 'botex', pid: 9041, fencing_token: 12, status_reason: 'paused from cockpit', updated_at: iso(6 * 60e3), budget: { usd: 0.031, acu: 0, quota_units: 0, turns: 2 } }),
+  orderRow('wo_d2b673', 'BLOCKED', 47 * 60e3, { epoch: 2, bot_slug: 'web-pwa-polisher', host_id: 'desktop-kubai-win', workspace_id: 'ws_harness', harness_id: 'zcode', pid: 51007, fencing_token: 19, status_reason: 'approval_required: exec not granted', last_event_kind: 'waiting_for_input', last_event_ts: iso(40 * 60e3), last_event_seq: 9, updated_at: iso(40 * 60e3) }),
+  orderRow('wo_6c95b4', 'NEEDS_HUMAN', 22 * 60e3, { epoch: 2, host_id: 'oracle-vps-1', workspace_id: 'ws_swarm', harness_id: 'botex', status_reason: 'awaiting operator approval', last_event_kind: 'approval_requested', last_event_ts: iso(3 * 60e3), last_event_seq: 5, updated_at: iso(3 * 60e3) }),
+  orderRow('wo_e08a17', 'DONE', 3 * 3600e3, { epoch: 2, host_id: 'desktop-kubai-win', workspace_id: 'ws_harness', harness_id: 'devin', last_event_kind: 'exited', last_event_ts: iso(3 * 3600e3 - 60e3), last_event_seq: 21, budget: { usd: 0.204, acu: 0, quota_units: 0, turns: 12 } }),
+  orderRow('wo_3f51d0', 'DONE', 7 * 3600e3, { epoch: 1, host_id: 'oracle-vps-1', workspace_id: 'ws_swarm', harness_id: 'botex', last_event_kind: 'exited', last_event_ts: iso(7 * 3600e3 - 30e3), last_event_seq: 14, budget: { usd: 0.077, acu: 0, quota_units: 0, turns: 6 } }),
+  orderRow('wo_b9c4e2', 'FAILED', 11 * 3600e3, { epoch: 3, bot_slug: 'web-pwa-polisher', host_id: 'desktop-kubai-win', workspace_id: 'ws_web_pwa', harness_id: 'devin', status_reason: 'exit_code=2 after 3 attempts', last_event_kind: 'exited', last_event_ts: iso(11 * 3600e3 - 5e3), last_event_seq: 17 }),
+  orderRow('wo_47d7f5', 'CANCELLED', 26 * 3600e3, { epoch: 2, status_reason: 'cancelled from cockpit', last_event_kind: 'harness_cancel_task', last_event_ts: iso(26 * 3600e3 - 10e3), last_event_seq: 6 }),
+  orderRow('wo_a16e08', 'FENCED', 2 * 86400e3, { epoch: 6, host_id: 'laptop-kubai-roam', workspace_id: 'ws_harness', harness_id: 'devin', status_reason: 'stale epoch rejected', last_event_kind: 'fenced', last_event_seq: 11 }),
+  orderRow('wo_5823ba', 'DONE', 3 * 86400e3, { epoch: 1, host_id: 'oracle-vps-1', workspace_id: 'ws_swarm', harness_id: 'botex', last_event_kind: 'exited', last_event_seq: 9, budget: { usd: 0.012, acu: 0, quota_units: 0, turns: 2 } }),
+]
+
+const WORK_ORDER_EVENTS = (() => {
+  const mk = (order_id, workspace_id, seq, sAgo, kind, data = {}) => ({ order_id, workspace_id, seq, kind, ts: new Date(now - sAgo * 1000).toISOString(), data })
+  const running = [
+    mk('wo_5f3a9c', 'ws_web_pwa', 1, 3120, 'dispatched', { harness_id: 'devin', epoch: 4 }),
+    mk('wo_5f3a9c', 'ws_web_pwa', 2, 3118, 'spawned', { harness_id: 'devin', pid: 48212, mode: 'edit' }),
+  ]
+  let seq = 2
+  for (let turn = 1; turn <= 7; turn += 1) {
+    for (const [kind, data] of [
+      ['turn_started', { turn }],
+      ['tool_call', { tool: turn % 2 ? 'read_file' : 'write_file', target: 'web/src/views/TasksView.vue' }],
+      ['tool_result', { ok: true, note: turn === 3 ? 'długi identyfikator bez spacji dla testu zawijania: ' + 'z'.repeat(110) : 'ok' }],
+      ['usage', { turn, cost_usd: 0.013 * turn }],
+      ['turn_completed', { turn }],
+    ]) {
+      seq += 1
+      running.push(mk('wo_5f3a9c', 'ws_web_pwa', seq, 3100 - seq * 80, kind, data))
+    }
+  }
+  return {
+    wo_5f3a9c: running,
+    wo_d2b673: [
+      mk('wo_d2b673', 'ws_harness', 1, 2820, 'dispatched', { harness_id: 'zcode', epoch: 2 }),
+      mk('wo_d2b673', 'ws_harness', 2, 2819, 'spawned', { harness_id: 'zcode', pid: 51007 }),
+      mk('wo_d2b673', 'ws_harness', 3, 2400, 'waiting_for_input', { reason: 'approval_required: exec not granted' }),
+    ],
+    wo_e08a17: [
+      mk('wo_e08a17', 'ws_harness', 1, 3 * 3600 - 20, 'dispatched', { harness_id: 'devin', epoch: 2 }),
+      mk('wo_e08a17', 'ws_harness', 2, 3 * 3600 - 60, 'exited', { returncode: 0 }),
+    ],
+  }
+})()
+
+function storeOrderEvent(ev) {
+  const list = (WORK_ORDER_EVENTS[ev.order_id] ||= [])
+  const { host_id: _host, ...stored } = ev
+  list.push(stored)
+  if (list.length > 200) list.splice(0, list.length - 200)
+}
+
+const WATCH_POLICY = {
+  enabled: true,
+  dnd: false,
+  delivery_mode: 'silent_osd',
+  bystander_privacy: false,
+  quiet_hours_start: null,
+  quiet_hours_end: null,
+  rate_limit_seconds: 30,
+  allowed_kinds: ['order_done', 'order_blocked', 'approval_required'],
 }
 
 // --- Edge hosts / swarm fixtures -------------------------------------------
 // Shapes mirror the real backend exactly: devices/tokens/leases carry epoch
 // SECONDS (floats, time.time()), harnesses/workspaces carry ISO strings.
-const epochS = (msAgo) => (now - msAgo) / 1000
 
 const EDGE_DEVICES = [
   { device_id: 'desktop-kubai-win', workspace_id: 'ws_harness', jti: 'jti_a1', healthy: true, can_delegate: true, connected_at: epochS(3 * 3600e3), last_seen_at: epochS(15e3), pending_calls: 2, protocol_version: '1.4', client_version: 'botex-edge/2.2.5 win64', capabilities: { allow_exec: true, allow_destructive: false, harness_spawn: true, max_output_bytes: 65536, allowed_tools: ['exec_command', 'read_file', 'patch_file'], delegation: { enabled: true, skills: [{ name: 'build-resolver', sha256: 'ab12cd', read_only: false }] } } },
@@ -430,6 +591,65 @@ function route(method, pathname, query, body, res) {
   if (method === 'DELETE' && pathname.startsWith('/api/chat/sessions/')) return json(res, 200, { ok: true, session_id: pathname.split('/').pop() })
   if (method === 'POST' && pathname.endsWith('/save_to_memory')) return json(res, 200, { ok: true, memory_id: 'mem_' + randomUUID().slice(0, 6), path: '.botex/memory/export.md' })
   if (method === 'GET' && pathname === '/api/tasks') return json(res, 200, TASKS)
+  const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)(\/events|\/cancel)?$/)
+  if (taskMatch) {
+    const id = decodeURIComponent(taskMatch[1])
+    const row = TASK_ROWS.find((t) => t.task_id === id)
+    if (!row) return json(res, 404, { detail: `Task '${id}' not found.` })
+    if (method === 'GET' && !taskMatch[2]) return json(res, 200, TASK_DETAILS[id])
+    if (method === 'GET' && taskMatch[2] === '/events') {
+      const since = Number(query.get('since'))
+      const all = TASK_EVENTS[id] || []
+      const events = since > 0 ? all.filter((e) => e.seq > since) : all
+      return json(res, 200, { events, min_seq: all.length ? all[0].seq : null, dropped: 0 })
+    }
+    if (method === 'POST' && taskMatch[2] === '/cancel') {
+      row.status = 'CANCELLED'
+      row.finished_at = Date.now() / 1000
+      return json(res, 200, { ok: true, task_id: id, status: 'CANCELLED', message: 'Cancelled (mock).' })
+    }
+  }
+  if (method === 'GET' && pathname === '/api/swarm/orders') {
+    let list = WORK_ORDERS
+    const status = query.get('status')
+    const botSlug = query.get('bot_slug')
+    if (status) list = list.filter((o) => o.status === status.toUpperCase())
+    if (botSlug) list = list.filter((o) => o.bot_slug === botSlug)
+    list = list.slice(0, Math.max(1, Number(query.get('limit') || 100)))
+    return json(res, 200, { ok: true, orders: list, count: list.length })
+  }
+  const orderMatch = pathname.match(/^\/api\/swarm\/orders\/([^/]+)(\/(pause|resume|cancel|fence|dispatch))?$/)
+  if (orderMatch) {
+    const id = decodeURIComponent(orderMatch[1])
+    const o = WORK_ORDERS.find((x) => x.order_id === id)
+    if (!o) return json(res, 404, { detail: `WorkOrder '${id}' not found.` })
+    const action = orderMatch[3]
+    if (method === 'GET' && !action) {
+      return json(res, 200, { ok: true, order: { ...o }, events: (WORK_ORDER_EVENTS[id] || []).slice(-200) })
+    }
+    if (method === 'POST' && action) {
+      const ts = new Date().toISOString()
+      if (action === 'dispatch') {
+        Object.assign(o, { host_id: body.host_id, workspace_id: body.workspace_id, harness_id: body.harness_id, status: 'RUNNING', epoch: o.epoch + 1, verification_pending: false, updated_at: ts })
+      } else if (action === 'fence') {
+        Object.assign(o, { status: body.status || 'FENCED', epoch: o.epoch + 1, status_reason: body.reason || 'fenced from cockpit', updated_at: ts })
+        return json(res, 200, { ok: true, order_id: id, epoch: o.epoch, status: o.status })
+      } else {
+        Object.assign(o, { status: { pause: 'PAUSED', resume: 'RUNNING', cancel: 'CANCELLED' }[action], epoch: o.epoch + 1, updated_at: ts })
+      }
+      return json(res, 200, { ok: true, order: { ...o } })
+    }
+  }
+  if (method === 'GET' && pathname === '/api/swarm/watch/policy') return json(res, 200, { ok: true, policy: WATCH_POLICY })
+  if (method === 'PUT' && pathname === '/api/swarm/watch/policy') {
+    for (const [k, v] of Object.entries(body || {})) {
+      if (!(k in WATCH_POLICY)) continue
+      if (v === null && !k.startsWith('quiet_hours_')) continue
+      WATCH_POLICY[k] = v
+    }
+    return json(res, 200, { ok: true, policy: WATCH_POLICY })
+  }
+  if (method === 'POST' && pathname === '/api/mock/emit') return json(res, 200, emitRealtime(body))
   if (method === 'GET' && pathname === '/api/skills') return json(res, 200, { ok: true, count: 0, skills: [], skills_dir: '.botex/skills' })
   if (method === 'GET' && pathname === '/api/plugins') return json(res, 200, { ok: true, plugins: { local: [], global: [], staging: [] }, index_markdown: { local: '', global: '' } })
   if (method === 'GET' && pathname === '/api/edge/devices') return json(res, 200, { ok: true, devices: EDGE_DEVICES })
@@ -499,7 +719,7 @@ function streamChat(res, body) {
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, `http://${req.headers.host || 'localhost'}`)
   const pathname = u.pathname
-  if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS', 'Access-Control-Allow-Headers': '*' }); return res.end() }
+  if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS', 'Access-Control-Allow-Headers': '*' }); return res.end() }
 
   const isApi = pathname.startsWith('/api/')
   const auth = req.headers.authorization || ''
@@ -515,7 +735,191 @@ const server = http.createServer(async (req, res) => {
   }
 })
 
-server.on('upgrade', (req, socket) => { socket.write('HTTP/1.1 404 Not Found\r\n\r\n'); socket.destroy() })
+// ---------------------------------------------------------------------------
+// Realtime socket: minimal RFC 6455 server for /api/chat/ws
+// ---------------------------------------------------------------------------
+const WS_PATH = '/api/chat/ws'
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+const sockets = new Set()
+
+function wsSend(sock, obj) {
+  if (!sock.writable) return false
+  const payload = Buffer.from(JSON.stringify(obj), 'utf8')
+  const len = payload.length
+  let head
+  if (len < 126) {
+    head = Buffer.from([0x81, len])
+  } else if (len < 65536) {
+    head = Buffer.alloc(4)
+    head[0] = 0x81
+    head[1] = 126
+    head.writeUInt16BE(len, 2)
+  } else {
+    head = Buffer.alloc(10)
+    head[0] = 0x81
+    head[1] = 127
+    head.writeBigUInt64BE(BigInt(len), 2)
+  }
+  sock.write(Buffer.concat([head, payload]))
+  return true
+}
+
+/** Push a frame to every authenticated socket; returns how many received it. */
+function pushWs(obj) {
+  let sent = 0
+  for (const client of sockets) {
+    if (client.authed && wsSend(client.socket, obj)) sent += 1
+  }
+  return sent
+}
+
+// Browsers mask their frames and never fragment small messages; anything else is dropped.
+function decodeWsFrame(buf) {
+  if (buf.length < 2) return null
+  const masked = (buf[1] & 0x80) !== 0
+  let len = buf[1] & 0x7f
+  let off = 2
+  if (len === 126) {
+    if (buf.length < 4) return null
+    len = buf.readUInt16BE(2)
+    off = 4
+  } else if (len === 127) {
+    if (buf.length < 10) return null
+    len = Number(buf.readBigUInt64BE(2))
+    off = 10
+  }
+  let mask = null
+  if (masked) {
+    if (buf.length < off + 4) return null
+    mask = buf.subarray(off, off + 4)
+    off += 4
+  }
+  if (buf.length < off + len) return null
+  const payload = Buffer.from(buf.subarray(off, off + len))
+  if (mask) for (let i = 0; i < payload.length; i += 1) payload[i] ^= mask[i & 3]
+  return { fin: (buf[0] & 0x80) !== 0, opcode: buf[0] & 0x0f, payload, total: off + len }
+}
+
+/** Scripted realtime push for audits; see the header for the accepted shapes. */
+function emitRealtime(body) {
+  const type = String(body.type || '')
+  if (type === 'approval_required') {
+    const action = body.action && typeof body.action === 'object'
+      ? body.action
+      : {
+          action_id: 'act_' + randomUUID().slice(0, 8),
+          tool_name: body.tool_name || 'exec_command',
+          risk_level: 'HIGH_RISK',
+          params: { command: body.command || 'npm test' },
+          preview_diff: '',
+          timeout_s: 300,
+          created_at: Date.now() / 1000,
+          task_id: body.task_id || 'task_8e1b',
+          description: body.description || 'Uruchomienie testów (mock)',
+        }
+    APPROVALS.pending_actions.push(action)
+    APPROVALS.count = APPROVALS.pending_actions.length
+    return { ok: true, action_id: action.action_id, sent: pushWs({ type, action }) }
+  }
+  if (type === 'work_order_update') {
+    const o = WORK_ORDERS.find((x) => x.order_id === body.order_id)
+    if (!o) return { ok: false, error: 'unknown_order' }
+    if (body.status) o.status = String(body.status)
+    o.epoch = Number.isFinite(Number(body.epoch)) ? Number(body.epoch) : o.epoch + 1
+    o.updated_at = new Date().toISOString()
+    const frame = { type, order_id: o.order_id, status: o.status, epoch: o.epoch, host_id: o.host_id, workspace_id: o.workspace_id, harness_id: o.harness_id, pid: o.pid ?? null, order: { ...o } }
+    return { ok: true, sent: pushWs(frame) }
+  }
+  if (type === 'work_order_event') {
+    const o = WORK_ORDERS.find((x) => x.order_id === body.order_id)
+    if (!o) return { ok: false, error: 'unknown_order' }
+    const ev = {
+      host_id: o.host_id,
+      order_id: o.order_id,
+      workspace_id: o.workspace_id,
+      seq: (o.last_event_seq || 0) + 1,
+      kind: String(body.kind || 'heartbeat'),
+      ts: new Date().toISOString(),
+      data: body.data && typeof body.data === 'object' ? body.data : {},
+    }
+    storeOrderEvent(ev)
+    Object.assign(o, { last_event_kind: ev.kind, last_event_ts: ev.ts, last_event_seq: ev.seq, updated_at: ev.ts })
+    return { ok: true, sent: pushWs({ type, ...ev }) }
+  }
+  return { ok: false, error: 'unknown_type' }
+}
+
+server.on('upgrade', (req, socket) => {
+  const u = new URL(req.url, `http://${req.headers.host || 'localhost'}`)
+  const key = req.headers['sec-websocket-key']
+  if (u.pathname !== WS_PATH || !key || String(req.headers.upgrade || '').toLowerCase() !== 'websocket') {
+    socket.write('HTTP/1.1 404 Not Found\r\n\r\n')
+    socket.destroy()
+    return
+  }
+  const accept = createHash('sha1').update(`${key}${WS_GUID}`).digest('base64')
+  socket.write(
+    ['HTTP/1.1 101 Switching Protocols', 'Upgrade: websocket', 'Connection: Upgrade', `Sec-WebSocket-Accept: ${accept}`, '', ''].join('\r\n')
+  )
+  socket.setNoDelay(true)
+  const client = { socket, authed: OPEN, buffer: Buffer.alloc(0) }
+  sockets.add(client)
+  const handle = (frame) => {
+    if (frame.opcode === 0x8) { sockets.delete(client); socket.end(); return }
+    if (frame.opcode === 0x9) { socket.write(Buffer.from([0x8a, 0])); return }
+    if (frame.opcode !== 0x1 || !frame.fin) return
+    let msg
+    try { msg = JSON.parse(frame.payload.toString('utf8')) } catch { return }
+    if (msg.type === 'auth') {
+      client.authed = msg.token === TOKEN
+      if (!client.authed) { sockets.delete(client); socket.end(Buffer.from([0x88, 0x02, 0x03, 0xe8])) } // 1008: policy violation
+    }
+    // task_subscribe / task_unsubscribe / pong need no reply here.
+  }
+  socket.on('data', (chunk) => {
+    client.buffer = Buffer.concat([client.buffer, chunk])
+    for (;;) {
+      const frame = decodeWsFrame(client.buffer)
+      if (!frame) break
+      client.buffer = client.buffer.subarray(frame.total)
+      handle(frame)
+    }
+  })
+  const drop = () => sockets.delete(client)
+  socket.on('close', drop)
+  socket.on('error', drop)
+})
+
+// Keep RUNNING work orders and tasks "alive", mirroring an Edge daemon at work.
+const DEMO_ORDER_KINDS = ['heartbeat', 'tool_call', 'tool_result', 'usage']
+const DEMO_TASK_KINDS = ['turn_started', 'tool_call', 'tool_result', 'usage', 'turn_completed']
+setInterval(() => {
+  const ts = new Date().toISOString()
+  for (const client of sockets) wsSend(client.socket, { type: 'ping' })
+  for (const o of WORK_ORDERS) {
+    if (o.status !== 'RUNNING') continue
+    const ev = {
+      host_id: o.host_id,
+      order_id: o.order_id,
+      workspace_id: o.workspace_id,
+      seq: (o.last_event_seq || 0) + 1,
+      kind: DEMO_ORDER_KINDS[(o.last_event_seq || 0) % DEMO_ORDER_KINDS.length],
+      ts,
+      data: { turn: Math.ceil((o.last_event_seq || 0) / 5), note: 'alive (mock)' },
+    }
+    storeOrderEvent(ev)
+    Object.assign(o, { last_event_kind: ev.kind, last_event_ts: ts, last_event_seq: ev.seq, updated_at: ts })
+    pushWs({ type: 'work_order_event', ...ev })
+  }
+  for (const [taskId, list] of Object.entries(TASK_EVENTS)) {
+    const row = TASK_ROWS.find((t) => t.task_id === taskId)
+    if (!row || row.status !== 'RUNNING') continue
+    const seq = list[list.length - 1].seq + 1
+    const ev = { seq, ts: Date.now() / 1000, kind: DEMO_TASK_KINDS[(seq - 1) % DEMO_TASK_KINDS.length], data: { turn: Math.ceil(seq / 5), note: 'alive (mock)' } }
+    list.push(ev)
+    pushWs({ type: 'task_event', task_id: taskId, event: ev })
+  }
+}, 5000).unref()
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`[mock] BoteX PWA audit backend on http://127.0.0.1:${PORT} (token: ${TOKEN}${OPEN ? ', OPEN auth' : ''})`)
   console.log('[mock] PWA: localStorage botex_access_token =', JSON.stringify(TOKEN))

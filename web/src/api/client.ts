@@ -43,6 +43,9 @@ import type {
   WorkOrderCreateRequest,
   WorkOrderActionRequest,
   WorkOrderFenceRequest,
+  WorkOrderDetailResponse,
+  SwarmWatchPolicyPatch,
+  SwarmWatchPolicyResponse,
   SwarmChannelInfo,
   ChannelMessageInfo,
   ChannelCreatePayload,
@@ -790,6 +793,10 @@ export const api = {
     return request<{ ok: boolean; orders: WorkOrderInfo[]; count: number }>(`/api/swarm/orders${qs ? '?' + qs : ''}`)
   },
 
+  async getWorkOrder(orderId: string): Promise<WorkOrderDetailResponse> {
+    return request<WorkOrderDetailResponse>(`/api/swarm/orders/${encodeURIComponent(orderId)}`)
+  },
+
   async createWorkOrder(body: WorkOrderCreateRequest): Promise<{ ok: boolean; order_id: string; status: string; epoch: number }> {
     return request<{ ok: boolean; order_id: string; status: string; epoch: number }>('/api/swarm/orders', {
       method: 'POST',
@@ -833,6 +840,18 @@ export const api = {
       `/api/swarm/orders/${encodeURIComponent(orderId)}/fence`,
       { method: 'POST', body: JSON.stringify(body) }
     )
+  },
+
+  // 13a. Swarm Watch (shared notification policy)
+  async getSwarmWatchPolicy(): Promise<SwarmWatchPolicyResponse> {
+    return request<SwarmWatchPolicyResponse>('/api/swarm/watch/policy')
+  },
+
+  async updateSwarmWatchPolicy(patch: SwarmWatchPolicyPatch): Promise<SwarmWatchPolicyResponse> {
+    return request<SwarmWatchPolicyResponse>('/api/swarm/watch/policy', {
+      method: 'PUT',
+      body: JSON.stringify(patch)
+    })
   },
 
   // 14. Swarm Channels (data-only coordination bus)

@@ -68,11 +68,11 @@ const variantClasses = computed(() => {
     case 'secondary':
       return 'bg-botex-800 hover:bg-botex-700 text-slate-200 border border-botex-700 focus:ring-slate-500'
     case 'success':
-      return 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm focus:ring-emerald-500'
+      return 'bg-emerald-700 hover:bg-emerald-600 text-white shadow-sm focus:ring-emerald-500'
     case 'danger':
       return 'bg-rose-600 hover:bg-rose-500 text-white shadow-sm focus:ring-rose-500'
     case 'amber':
-      return 'bg-amber-600 hover:bg-amber-500 text-white shadow-sm focus:ring-amber-500'
+      return 'bg-amber-700 hover:bg-amber-600 text-white shadow-sm focus:ring-amber-500'
     case 'ghost':
       return 'bg-transparent hover:bg-botex-800 text-slate-300 hover:text-white focus:ring-botex-500'
     default:

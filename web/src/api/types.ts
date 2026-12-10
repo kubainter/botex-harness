@@ -918,7 +918,7 @@ export interface HostHarnessInfo {
 export interface WorkOrderInfo {
   order_id: string
   bot_slug: string
-  status: 'QUEUED' | 'RUNNING' | 'PAUSED' | 'FENCED' | 'DONE' | 'FAILED' | 'CANCELLED' | string
+  status: 'QUEUED' | 'RUNNING' | 'STUCK' | 'TRIAGED' | 'HANDOFF' | 'VERIFYING' | 'PAUSED' | 'DONE' | 'FAILED' | 'BLOCKED' | 'NEEDS_HUMAN' | 'FENCED' | 'CANCELLED' | string
   epoch: number
   host_id?: string
   workspace_id?: string
@@ -962,6 +962,60 @@ export interface WorkOrderFenceRequest {
   expected_epoch: number
   reason?: string
   status?: string
+}
+
+// ---------------------------------------------------------------------------
+// WorkOrder detail & live lifecycle events
+// ---------------------------------------------------------------------------
+
+/** Stored WorkOrder row as returned by the detail endpoint (same shape as a list item). */
+export type WorkOrderDetail = WorkOrderInfo
+
+/** One lifecycle event of an Edge WorkOrder (realtime `work_order_event` push). */
+export interface WorkOrderEvent {
+  order_id: string
+  seq: number | null
+  kind: string
+  ts: string | null
+  host_id?: string
+  workspace_id?: string
+  data?: Record<string, unknown>
+  verification_pending?: boolean
+}
+
+export interface WorkOrderDetailResponse {
+  ok: boolean
+  order: WorkOrderDetail
+  // Newest stored lifecycle events (bounded); absent on backends without backfill.
+  events?: WorkOrderEvent[]
+}
+
+// ---------------------------------------------------------------------------
+// Swarm Watch (shared notification policy across PWA and the desktop HUD)
+// ---------------------------------------------------------------------------
+
+export const SWARM_WATCH_KINDS = ['order_done', 'order_blocked', 'approval_required'] as const
+
+export type SwarmWatchKind = (typeof SWARM_WATCH_KINDS)[number]
+
+export interface SwarmWatchPolicy {
+  enabled: boolean
+  dnd: boolean
+  delivery_mode: string
+  bystander_privacy: boolean
+  quiet_hours_start: string | null
+  quiet_hours_end: string | null
+  rate_limit_seconds: number
+  allowed_kinds: SwarmWatchKind[]
+}
+
+export type SwarmWatchPolicyPatch = Partial<Omit<SwarmWatchPolicy, 'allowed_kinds'>> & {
+  allowed_kinds?: SwarmWatchKind[]
+}
+
+export interface SwarmWatchPolicyResponse {
+  ok: boolean
+  policy: SwarmWatchPolicy
 }
 
 // ---------------------------------------------------------------------------

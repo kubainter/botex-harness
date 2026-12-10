@@ -12,6 +12,8 @@ import type {
   HostWorkspace,
   HostHarnessInfo,
   WorkOrderInfo,
+  WorkOrderDetail,
+  WorkOrderEvent,
   WorkOrderDispatchPayload,
   SwarmChannelInfo,
   ChannelCreatePayload,
@@ -30,6 +32,24 @@ export type BriefSaveResult =
   | { ok: false; conflict: boolean; code?: string; currentEtag?: string; message: string }
 
 export type ActionResult = { ok: boolean; message?: string }
+
+export type OrderEventMeta = { minSeq: number | null; maxSeq: number | null; dropped: number }
+
+const MAX_ORDER_EVENTS = 200
+// Long sessions see many orders; only the most recently active buffers stay.
+const MAX_TRACKED_ORDER_BUFFERS = 100
+
+function compareOrderEvents(a: WorkOrderEvent, b: WorkOrderEvent): number {
+  const sa = a.seq ?? Number.MAX_SAFE_INTEGER
+  const sb = b.seq ?? Number.MAX_SAFE_INTEGER
+  return sa - sb
+}
+
+/** Coerce a frame into the buffer shape: `seq` is always a finite number or null. */
+function normalizeOrderEvent(raw: WorkOrderEvent): WorkOrderEvent {
+  const seq = typeof raw.seq === 'number' && Number.isFinite(raw.seq) ? raw.seq : null
+  return seq === raw.seq ? raw : { ...raw, seq }
+}
 
 function errorMessage(e: unknown): string {
   if (e instanceof ApiError) return e.detail || e.message
@@ -464,7 +484,11 @@ export const useSwarmStore = defineStore('swarm', () => {
     lastOrdersParams = params
     try {
       const res = await api.listWorkOrders(params)
-      orders.value = res.orders ?? []
+      const next = res.orders ?? []
+      // A deep-linked order can fall outside the listed page; keep it visible while selected.
+      const selectedId = selectedOrderId.value
+      const selected = selectedId ? orders.value.find((o) => o.order_id === selectedId) : undefined
+      orders.value = selected && !next.some((o) => o.order_id === selectedId) ? [selected, ...next] : next
     } catch (e) {
       error.value = errorMessage(e)
     } finally {
@@ -536,6 +560,108 @@ export const useSwarmStore = defineStore('swarm', () => {
       return { ok: false, message: errorMessage(e) }
     } finally {
       mutatingOrderId.value = null
+    }
+  }
+
+  // --- WorkOrder detail & live event ring buffer ----------------------------
+
+  const selectedOrderId = ref<string | null>(null)
+  const loadingOrderDetail = ref<boolean>(false)
+  const orderEventsById = ref<Map<string, WorkOrderEvent[]>>(new Map())
+  const orderEventMetaById = ref<Map<string, OrderEventMeta>>(new Map())
+
+  function selectOrder(orderId: string | null): void {
+    selectedOrderId.value = orderId
+  }
+
+  function getOrderEvents(orderId: string): WorkOrderEvent[] {
+    return orderEventsById.value.get(orderId) || []
+  }
+
+  function getOrderEventMeta(orderId: string): OrderEventMeta {
+    return orderEventMetaById.value.get(orderId) || { minSeq: null, maxSeq: null, dropped: 0 }
+  }
+
+  function setOrderEvents(orderId: string, next: WorkOrderEvent[], droppedDelta = 0): void {
+    let dropped = getOrderEventMeta(orderId).dropped + droppedDelta
+    // Cap the ring buffer, dropping the oldest entries.
+    if (next.length > MAX_ORDER_EVENTS) {
+      dropped += next.length - MAX_ORDER_EVENTS
+      next = next.slice(-MAX_ORDER_EVENTS)
+    }
+    const first = next.find((ev) => ev.seq !== null)
+    const last = [...next].reverse().find((ev) => ev.seq !== null)
+    // Re-insert so the Map order tracks recency, then evict the least recently
+    // active buffers — never the one the inspector is showing.
+    orderEventsById.value.delete(orderId)
+    orderEventsById.value.set(orderId, next)
+    orderEventMetaById.value.set(orderId, {
+      minSeq: first?.seq ?? null,
+      maxSeq: last?.seq ?? null,
+      dropped
+    })
+    while (orderEventsById.value.size > MAX_TRACKED_ORDER_BUFFERS) {
+      const oldest = orderEventsById.value.keys().next().value
+      if (oldest === undefined || oldest === selectedOrderId.value) break
+      orderEventsById.value.delete(oldest)
+      orderEventMetaById.value.delete(oldest)
+    }
+  }
+
+  /**
+   * Merge a batch (REST backfill or replay) into the buffer. `prefer` names the side
+   * that wins on the same seq: live frames over a late backfill, and the reverse when
+   * a live replay lands on an already-known seq.
+   */
+  function mergeOrderEvents(
+    orderId: string,
+    incoming: WorkOrderEvent[],
+    prefer: 'incoming' | 'existing' = 'existing'
+  ): void {
+    if (!orderId || incoming.length === 0) return
+    const bySeq = new Map<number, WorkOrderEvent>()
+    const unsequenced: WorkOrderEvent[] = []
+    // The losing side is written first so the winner overwrites it on the same seq.
+    const existing = getOrderEvents(orderId)
+    const [loser, winner] = prefer === 'incoming' ? [existing, incoming] : [incoming, existing]
+    for (const raw of [...loser, ...winner]) {
+      const ev = normalizeOrderEvent(raw)
+      if (ev.seq !== null) bySeq.set(ev.seq, ev)
+      else unsequenced.push(ev)
+    }
+    setOrderEvents(orderId, [...bySeq.values()].sort(compareOrderEvents).concat(unsequenced))
+  }
+
+  /** Append one realtime lifecycle event; a replay replaces the stored copy of its seq. */
+  function appendOrderEvent(raw: WorkOrderEvent): void {
+    const event = normalizeOrderEvent(raw)
+    const orderId = event.order_id
+    if (!orderId) return
+    const meta = getOrderEventMeta(orderId)
+    if (event.seq !== null && meta.maxSeq !== null && event.seq <= meta.maxSeq) {
+      mergeOrderEvents(orderId, [event], 'incoming')
+      return
+    }
+    setOrderEvents(orderId, [...getOrderEvents(orderId), event])
+  }
+
+  /** Load one order by id (deep-link target) and merge it into the list. */
+  async function fetchOrderDetail(orderId: string): Promise<WorkOrderDetail | null> {
+    loadingOrderDetail.value = true
+    error.value = null
+    try {
+      const res = await api.getWorkOrder(orderId)
+      const detail = res.order
+      const idx = orders.value.findIndex((o) => o.order_id === detail.order_id)
+      if (idx >= 0) orders.value[idx] = { ...orders.value[idx], ...detail }
+      else orders.value.unshift(detail)
+      if (res.events?.length) mergeOrderEvents(detail.order_id, res.events)
+      return detail
+    } catch (e) {
+      error.value = errorMessage(e)
+      return null
+    } finally {
+      loadingOrderDetail.value = false
     }
   }
 
@@ -664,7 +790,9 @@ export const useSwarmStore = defineStore('swarm', () => {
 
   // --- Realtime push reconciliation -----------------------------------------
 
-  const TERMINAL_OR_FENCED_ORDER_STATUSES = new Set(['DONE', 'FAILED', 'CANCELLED', 'FENCED'])
+  // Mirror of the supervisor WorkOrder FSM's terminal statuses: once terminal,
+  // no transition is accepted and pending verification clears.
+  const TERMINAL_ORDER_STATUSES = new Set(['DONE', 'FAILED', 'CANCELLED', 'BLOCKED', 'NEEDS_HUMAN', 'FENCED'])
   const COMPLETION_EVENT_KINDS = new Set(['exited', 'completed', 'done'])
 
   function applyRealtimeEvent(event: SwarmRealtimeEvent): void {
@@ -693,7 +821,7 @@ export const useSwarmStore = defineStore('swarm', () => {
         if (!event.order_id) break
         const nextStatus = event.order?.status ?? event.status
         const clearPending =
-          typeof nextStatus === 'string' && TERMINAL_OR_FENCED_ORDER_STATUSES.has(nextStatus)
+          typeof nextStatus === 'string' && TERMINAL_ORDER_STATUSES.has(nextStatus)
             ? { verification_pending: false }
             : {}
         if (event.order) {
@@ -724,12 +852,22 @@ export const useSwarmStore = defineStore('swarm', () => {
       }
       case 'work_order_event': {
         if (!event.order_id) break
+        // Buffer first: events for orders outside the loaded list must still reach the inspector.
+        appendOrderEvent({
+          order_id: event.order_id,
+          seq: typeof event.seq === 'number' ? event.seq : null,
+          kind: event.kind ?? '',
+          ts: event.ts ?? null,
+          host_id: event.host_id,
+          workspace_id: event.workspace_id,
+          data: event.data,
+          verification_pending: event.verification_pending
+        })
         const idx = orders.value.findIndex((o) => o.order_id === event.order_id)
         if (idx < 0) break
         const current = orders.value[idx]
         // Invariant: edge events never transition an order to DONE; only verified updates do.
-        const isTerminal =
-          current.status === 'DONE' || current.status === 'FAILED' || current.status === 'CANCELLED'
+        const isTerminal = TERMINAL_ORDER_STATUSES.has(current.status)
         const kindNorm = typeof event.kind === 'string' ? event.kind.trim().toLowerCase() : ''
         const markPending =
           !isTerminal && (event.verification_pending === true || COMPLETION_EVENT_KINDS.has(kindNorm))
@@ -786,6 +924,9 @@ export const useSwarmStore = defineStore('swarm', () => {
       void fetchHostHarnesses(hostId)
     }
     if (orders.value.length) void fetchOrders(lastOrdersParams)
+    // Frames missed while the socket was down leave gaps in the inspector's
+    // ring buffer; the detail endpoint is the only way to backfill them.
+    if (selectedOrderId.value) void fetchOrderDetail(selectedOrderId.value)
     if (channels.value.length) void fetchChannels()
     if (selectedChannelId.value) void fetchChannelMessages(selectedChannelId.value)
   }
@@ -851,6 +992,16 @@ export const useSwarmStore = defineStore('swarm', () => {
     orders,
     loadingOrders,
     mutatingOrderId,
+    selectedOrderId,
+    loadingOrderDetail,
+    orderEventsById,
+    orderEventMetaById,
+    selectOrder,
+    fetchOrderDetail,
+    getOrderEvents,
+    getOrderEventMeta,
+    appendOrderEvent,
+    mergeOrderEvents,
     // channels & realtime
     channels,
     selectedChannelId,
