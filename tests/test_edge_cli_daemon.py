@@ -759,3 +759,24 @@ def test_cli_edge_host_daemon_restores_signals_and_exits_nonzero_on_start_failur
         _run_cli(["--edge-daemon", "--server", "wss://edge.example.com/api/edge/ws"])
     assert exc.value.code == 1
     assert signal.getsignal(signal.SIGINT) == before_sigint
+
+
+def test_edge_runner_wss_enforcement(tmp_path: Path) -> None:
+    from botex.edge.runner import EdgeHostDaemon, EdgeRunner
+
+    runner_wss = EdgeRunner("wss://example.com/api/edge/ws", workspace_root=tmp_path)
+    assert runner_wss.server_url == "wss://example.com/api/edge/ws"
+
+    runner_loopback = EdgeRunner("ws://127.0.0.1:9/api/edge/ws", workspace_root=tmp_path)
+    assert runner_loopback.server_url == "ws://127.0.0.1:9/api/edge/ws"
+
+    with pytest.raises(ValueError, match="wss://"):
+        EdgeRunner("ws://example.com/api/edge/ws", workspace_root=tmp_path)
+
+    with pytest.raises(ValueError, match="wss://"):
+        EdgeHostDaemon("ws://example.com/api/edge/ws", single_instance=False)
+
+
+def test_edge_cli_rejects_remote_plaintext_ws(isolated_env: dict[str, Path]) -> None:
+    _, err = _run_cli_expect_exit(["--server", "ws://example.com/api/edge/ws"], 2)
+    assert "plaintext ws://" in err

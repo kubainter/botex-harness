@@ -3752,6 +3752,16 @@ def _cli_edge(argv: list[str]) -> None:
         )
         sys.exit(2)
 
+    import urllib.parse
+
+    parsed_edge = urllib.parse.urlparse(server_url)
+    if parsed_edge.scheme == "ws" and parsed_edge.hostname not in ("127.0.0.1", "localhost", "::1"):
+        print(
+            err("Refusing plaintext ws:// edge server for non-loopback host; use wss://."),
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
     if getattr(args, "edge_daemon", False):
         from botex.edge.workspaces import list_workspaces
 

@@ -67,7 +67,7 @@ from fastapi import (
     status,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, Field
@@ -175,6 +175,15 @@ from botex.security import (
     mask_secrets,
     sanitize_identifier,
     sanitize_origin_claim,
+)
+from botex.server.pwa_gate import (
+    GATE_COOKIE,
+    GATE_PAGE_HTML,
+    GATE_PATH,
+    GATE_TTL_SECONDS,
+    gate_cookie_from_headers,
+    issue_gate_cookie,
+    verify_gate_cookie,
 )
 from botex.server.task_store import (
     load_task_persistent,
@@ -1856,6 +1865,9 @@ app = FastAPI(
     description="FastAPI service for autonomous code harness, Remote MCP SSE, and interactive chat.",
     version=_BOTEX_VERSION,
     lifespan=lifespan,
+    docs_url="/api/docs",
+    redoc_url="/api/redoc",
+    openapi_url="/api/openapi.json",
 )
 
 
@@ -2032,9 +2044,28 @@ class CloudAuthMiddleware:
         raw_path = scope.get("path", "")
         path = raw_path.rstrip("/")
 
-        # Health probes and public web PWA assets bypass authentication
-        if path == "/api/health" or (not path.startswith("/api") and not path.startswith("/mcp")):
+        # Health probes, the gate page, and (when configured) cookie-gated PWA
+        # assets bypass Bearer auth; anonymous static requests redirect to /gate.
+        if path == "/api/health" or path == GATE_PATH:
             await self.app(scope, receive, send)
+            return
+
+        is_static_surface = not path.startswith("/api") and not path.startswith("/mcp")
+        if is_static_surface:
+            headers = dict(scope.get("headers", []))
+            cookie_ok = verify_gate_cookie(gate_cookie_from_headers(headers))
+            if not _is_auth_configured() or cookie_ok:
+                await self.app(scope, receive, send)
+                return
+            if method in ("GET", "HEAD"):
+                resp = RedirectResponse(url=GATE_PATH, status_code=303)
+                await resp(scope, receive, send)
+                return
+            resp = JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": "Forbidden: authentication required"},
+            )
+            await resp(scope, receive, send)
             return
 
         allowed, retry_after = _GATEWAY_RATE_LIMITER.check_allow(
@@ -7907,6 +7938,39 @@ class _NoCacheStaticFiles(StaticFiles):
             resp.headers["Pragma"] = "no-cache"
             resp.headers["Expires"] = "0"
         return resp
+
+
+@app.get(GATE_PATH, response_class=HTMLResponse)
+def pwa_gate_page() -> HTMLResponse:
+    return HTMLResponse(
+        GATE_PAGE_HTML,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
+
+
+@app.post("/api/auth/gate")
+def pwa_gate_issue(request: Request, response: Response) -> Dict[str, Any]:
+    proto = (
+        (request.headers.get("x-forwarded-proto") or request.url.scheme or "")
+        .split(",")[0]
+        .strip()
+        .lower()
+    )
+    response.set_cookie(
+        GATE_COOKIE,
+        issue_gate_cookie(),
+        max_age=GATE_TTL_SECONDS,
+        httponly=True,
+        secure=(proto == "https"),
+        samesite="strict",
+        path="/",
+    )
+    return {"ok": True}
 
 
 if os.path.isdir(_web_dist_dir):
