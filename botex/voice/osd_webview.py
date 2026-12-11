@@ -54,6 +54,9 @@ _OSD_POSITION_MAP: Dict[str, str] = {
 GWL_EXSTYLE = -20
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_LAYERED = 0x00080000
+LWA_COLORKEY = 0x00000001
+TRANSPARENT_KEY_HEX = "#010203"
+TRANSPARENT_KEY_COLORREF = 0x00030201  # Win32 COLORREF is 0x00BBGGRR for #010203
 
 HUD_WIDTH = 480
 HUD_HEIGHT = 216
@@ -164,6 +167,33 @@ def apply_click_through_exstyle(hwnd: int, *, click_through: bool, user32: Any =
         updated = (current | WS_EX_LAYERED) & ~WS_EX_TRANSPARENT
     user32.SetWindowLongW(hwnd, GWL_EXSTYLE, updated)
     return updated
+
+
+def apply_transparent_colorkey(
+    hwnd: int,
+    *,
+    colorref: int = TRANSPARENT_KEY_COLORREF,
+    user32: Any = None,
+) -> bool:
+    """Punch out `TRANSPARENT_KEY_HEX` pixels on `hwnd` via Win32 `LWA_COLORKEY`.
+
+    On Windows 11 WinForms + WebView2, `pywebview`'s `transparent=True` leaves an
+    opaque Form background when combined with `hidden=True`/`WS_EX_LAYERED`. Setting
+    a unique chroma key (`#010203`) with `SetLayeredWindowAttributes(..., LWA_COLORKEY)`
+    makes every pixel outside the floating pill/card 100% invisible and click-through.
+    """
+    if not hwnd:
+        return False
+    if user32 is None:
+        if sys.platform != "win32":
+            return False
+        import ctypes
+
+        user32 = ctypes.windll.user32
+    current = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE))
+    if not (current & WS_EX_LAYERED):
+        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, current | WS_EX_LAYERED)
+    return bool(user32.SetLayeredWindowAttributes(hwnd, int(colorref), 255, LWA_COLORKEY))
 
 
 def _get_cursor_pos() -> Optional[tuple[int, int]]:
@@ -459,6 +489,14 @@ class WebViewOSD:
     def _apply_window_styles(self, card: OSDContractCard) -> None:
         self._set_click_through(not bool(card.show_actions))
 
+    def _ensure_colorkey(self) -> None:
+        if not self._hwnd:
+            return
+        try:
+            apply_transparent_colorkey(self._hwnd)
+        except Exception:
+            log.debug("transparent colorkey update failed", exc_info=True)
+
     def _render_to_window(self, kind: str, payload: Any) -> None:
         win = self._window
         if win is None:
@@ -470,6 +508,7 @@ class WebViewOSD:
                 win.show()
             except Exception:
                 pass
+            self._ensure_colorkey()
             try:
                 win.evaluate_js(f"window.botexHud && window.botexHud.updateCard({js_payload})")
             except Exception:
@@ -494,6 +533,7 @@ class WebViewOSD:
                 win.show()
             except Exception:
                 pass
+            self._ensure_colorkey()
             try:
                 win.evaluate_js(f"window.botexHud && window.botexHud.showPeek({js_payload})")
             except Exception:
@@ -649,7 +689,10 @@ class WebViewOSD:
             y=y,
             frameless=True,
             on_top=True,
-            transparent=True,
+            resizable=False,
+            shadow=False,
+            transparent=False,
+            background_color=TRANSPARENT_KEY_HEX,
             easy_drag=False,
             focus=False,
             hidden=True,
@@ -663,6 +706,7 @@ class WebViewOSD:
                 try:
                     apply_noactivate_exstyle(self._hwnd)
                     apply_click_through_exstyle(self._hwnd, click_through=True)
+                    apply_transparent_colorkey(self._hwnd)
                     self._last_click_through = True
                 except Exception:
                     log.debug("Initial Win32 WebView2 style setup failed", exc_info=True)
@@ -726,13 +770,17 @@ __all__ = [
     "HUD_HEIGHT",
     "HUD_TOP_MARGIN",
     "HUD_WIDTH",
+    "LWA_COLORKEY",
     "OSD_BACKENDS",
     "OSD_POSITIONS",
+    "TRANSPARENT_KEY_COLORREF",
+    "TRANSPARENT_KEY_HEX",
     "WS_EX_LAYERED",
     "WS_EX_TRANSPARENT",
     "HoverPeekController",
     "WebViewOSD",
     "apply_click_through_exstyle",
+    "apply_transparent_colorkey",
     "create_osd",
     "normalize_osd_backend",
     "normalize_osd_position",

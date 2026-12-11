@@ -10,6 +10,9 @@ from botex.voice.osd_tk import TransientOSD
 from botex.voice.osd_webview import (
     HUD_TOP_MARGIN,
     HUD_WIDTH,
+    LWA_COLORKEY,
+    TRANSPARENT_KEY_COLORREF,
+    TRANSPARENT_KEY_HEX,
     WS_EX_LAYERED,
     WS_EX_TRANSPARENT,
     HoverPeekController,
@@ -17,6 +20,7 @@ from botex.voice.osd_webview import (
     _compute_window_position,
     _HudJsApi,
     apply_click_through_exstyle,
+    apply_transparent_colorkey,
     create_osd,
     normalize_osd_backend,
     normalize_osd_position,
@@ -28,6 +32,7 @@ from botex.voice.types import OSDContractCard, VoiceEventName
 class _FakeUser32:
     def __init__(self, initial: int = 0) -> None:
         self.style = initial
+        self.layered_calls: List[tuple[int, int, int, int]] = []
 
     def GetWindowLongW(self, _hwnd: int, _index: int) -> int:
         return self.style
@@ -35,6 +40,10 @@ class _FakeUser32:
     def SetWindowLongW(self, _hwnd: int, _index: int, value: int) -> int:
         self.style = value
         return value
+
+    def SetLayeredWindowAttributes(self, hwnd: int, key: int, alpha: int, flags: int) -> int:
+        self.layered_calls.append((hwnd, key, alpha, flags))
+        return 1
 
 
 class _FakeWindow:
@@ -299,3 +308,12 @@ def test_hud_js_api_listen_callback_and_no_dwm_border_on_transparent_window():
     import botex.voice.osd_webview as mod
 
     assert not hasattr(mod, "apply_win11_rounded_corners")
+
+
+def test_apply_transparent_colorkey_sets_layered_and_chroma_key():
+    user32 = _FakeUser32(initial=0x08000000)
+    ok = apply_transparent_colorkey(99, user32=user32)
+    assert ok is True
+    assert user32.style & WS_EX_LAYERED
+    assert user32.layered_calls == [(99, TRANSPARENT_KEY_COLORREF, 255, LWA_COLORKEY)]
+    assert TRANSPARENT_KEY_HEX in build_hud_html()

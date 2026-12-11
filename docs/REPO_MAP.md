@@ -197,7 +197,7 @@ targeted + integration tests.
 | `botex/voice/hud_assets.py` | `build_hud_html` | `test_voice_osd_webview.py` |
 | `botex/voice/intent_router.py` | `LoopbackDaemonInfo`, `DaemonProbe`, `DispatchOutcome`, `ResourceCheck`, `LocalDeferredQueue`, `VoiceIntentRouter`, `+4 more` | `test_botex_ears.py`, `test_botex_ears_router.py`, `test_duplex_voice.py`, `test_swarm_watch.py`, +3 more |
 | `botex/voice/osd_tk.py` | `OSDStateMachine`, `TransientOSD`, `hex_to_colorref`, `resolve_toplevel_hwnd`, `apply_noactivate_exstyle`, `apply_win11_rounded_corners` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_swarm_watch.py`, `test_voice_osd_webview.py` |
-| `botex/voice/osd_webview.py` | `HoverPeekController`, `WebViewOSD`, `normalize_osd_backend`, `normalize_osd_position`, `probe_webview2_environment`, `apply_click_through_exstyle`, `+1 more` | `test_botex_ears_ui.py`, `test_voice_osd_webview.py` |
+| `botex/voice/osd_webview.py` | `HoverPeekController`, `WebViewOSD`, `normalize_osd_backend`, `normalize_osd_position`, `probe_webview2_environment`, `apply_click_through_exstyle`, `+2 more` | `test_botex_ears_ui.py`, `test_voice_osd_webview.py` |
 | `botex/voice/stt.py` | `STTModelUnavailableError`, `STTConfig`, `WhisperSTT`, `build_initial_prompt`, `evaluate_hallucination_gates` | `test_botex_ears_stt.py` |
 | `botex/voice/swarm_watch.py` | `SwarmWatchPolicy`, `SwarmWatchEvent`, `SwarmWatchDecision`, `SwarmWatchFilter`, `is_in_quiet_hours`, `sanitize_deep_link_hash`, `+1 more` | `test_swarm_watch.py` |
 | `botex/voice/tray_win32.py` | `TrayMenuItem`, `TrayBackend`, `Win32TrayController` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_duplex_voice.py`, `test_swarm_watch.py` |

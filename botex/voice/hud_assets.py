@@ -25,9 +25,10 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
 <title>BoteX Assistant HUD</title>
 <style>
   :root {{
-    --surface: rgba(11, 17, 32, 0.92);
-    --surface-elevated: rgba(15, 23, 42, 0.94);
-    --border: rgba(255, 255, 255, 0.11);
+    --surface: #0b1120;
+    --surface-elevated: #0f172a;
+    --chroma-key: #010203;
+    --border: rgba(148, 163, 184, 0.24);
     --border-strong: rgba(51, 65, 85, 0.85);
     --ink: #f8fafc;
     --ink-muted: #94a3b8;
@@ -40,7 +41,7 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: transparent;
+    background: var(--chroma-key);
     font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
     color: var(--ink);
     user-select: none;
@@ -49,7 +50,8 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
   .hud-shell {{
     width: 100%;
     height: 100%;
-    padding: 10px 24px 28px 24px;
+    padding: 6px 16px 16px 16px;
+    background: var(--chroma-key);
     display: flex;
     align-items: flex-start;
     justify-content: center;
@@ -57,12 +59,8 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
   .hud-surface {{
     position: relative;
     background: var(--surface);
-    backdrop-filter: blur(18px) saturate(135%);
-    -webkit-backdrop-filter: blur(18px) saturate(135%);
     border: 1px solid var(--border);
-    box-shadow:
-      0 14px 36px rgba(2, 6, 23, 0.60),
-      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
     color: var(--ink);
     overflow: hidden;
     opacity: 1;
