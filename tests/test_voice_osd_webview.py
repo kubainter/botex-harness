@@ -8,12 +8,22 @@ from typing import Any, List
 from botex.voice.hud_assets import HUD_CSP, build_hud_html
 from botex.voice.osd_tk import TransientOSD
 from botex.voice.osd_webview import (
+    HUD_TOP_MARGIN,
+    HUD_WIDTH,
+    LWA_COLORKEY,
+    TRANSPARENT_KEY_COLORREF,
+    TRANSPARENT_KEY_HEX,
     WS_EX_LAYERED,
     WS_EX_TRANSPARENT,
+    HoverPeekController,
     WebViewOSD,
+    _compute_window_position,
+    _HudJsApi,
     apply_click_through_exstyle,
+    apply_transparent_colorkey,
     create_osd,
     normalize_osd_backend,
+    normalize_osd_position,
     probe_webview2_environment,
 )
 from botex.voice.types import OSDContractCard, VoiceEventName
@@ -22,6 +32,7 @@ from botex.voice.types import OSDContractCard, VoiceEventName
 class _FakeUser32:
     def __init__(self, initial: int = 0) -> None:
         self.style = initial
+        self.layered_calls: List[tuple[int, int, int, int]] = []
 
     def GetWindowLongW(self, _hwnd: int, _index: int) -> int:
         return self.style
@@ -29,6 +40,10 @@ class _FakeUser32:
     def SetWindowLongW(self, _hwnd: int, _index: int, value: int) -> int:
         self.style = value
         return value
+
+    def SetLayeredWindowAttributes(self, hwnd: int, key: int, alpha: int, flags: int) -> int:
+        self.layered_calls.append((hwnd, key, alpha, flags))
+        return 1
 
 
 class _FakeWindow:
@@ -168,3 +183,137 @@ def test_serialize_card_produces_valid_json():
     assert parsed["state"] == "contract"
     assert parsed["show_actions"] is True
     assert parsed["order_id"] == "voice-1234"
+
+
+def test_hud_html_has_no_tech_badges_and_supports_reduced_motion():
+    html_doc = build_hud_html(tts_badge="<script>alert(1)</script>")
+    assert "WEBVIEW2" not in html_doc
+    assert "badge-live" not in html_doc
+    assert "prefers-reduced-motion" in html_doc
+    assert "setSpeaking" in html_doc
+    assert "showPeek" in html_doc
+    assert "<script>alert(1)</script>" not in html_doc
+
+
+def test_compute_window_position_top_center_and_bottom_right():
+    assert normalize_osd_position("top_center") == "top_center"
+    assert normalize_osd_position("bottom-right") == "bottom_right"
+    assert normalize_osd_position("invalid;payload") == "top_center"
+    assert normalize_osd_position(None) == "top_center"
+
+    assert _compute_window_position("top_center", screen_w=1920, screen_h=1080) == (
+        (1920 - HUD_WIDTH) // 2,
+        HUD_TOP_MARGIN,
+    )
+    bx, by = _compute_window_position("bottom_right", screen_w=1920, screen_h=1080)
+    assert bx == 1920 - HUD_WIDTH - 24
+    assert by > 700
+
+
+def test_hover_peek_dwell_debounce_and_leave_auto_hide():
+    clock = [10.0]
+    osd = WebViewOSD(
+        auto_hide_ms=0,
+        position="top_center",
+        hover_peek=True,
+        hover_dwell_ms=180,
+        hover_leave_ms=450,
+        monotonic=lambda: clock[0],
+    )
+    osd._hover_controller.configure_geometry(screen_w=1920, win_x=720, win_y=8)
+    win = _FakeWindow()
+    osd._window = win
+
+    # Brief brush (< 180ms) must NOT trigger peek
+    assert osd.poll_hover(cursor_pos=(960, 2), now=10.0) is None
+    assert osd.poll_hover(cursor_pos=(960, 2), now=10.10) is None
+    assert osd.poll_hover(cursor_pos=(960, 400), now=10.12) is None
+    assert win.shown is False
+
+    # Sustained dwell (>= 180ms) reveals peek pill with interactive click-through disabled
+    assert osd.poll_hover(cursor_pos=(960, 3), now=11.0) is None
+    assert osd.poll_hover(cursor_pos=(960, 3), now=11.20) == "show_peek"
+    assert win.shown is True
+    assert osd._last_click_through is False
+    assert any("showPeek(" in call for call in win.js_calls)
+
+    # Hovering over the pill keeps it visible
+    assert osd.poll_hover(cursor_pos=(960, 35), now=11.80) is None
+    assert win.shown is True
+
+    # Leaving for >= 450ms hides peek and restores click-through
+    assert osd.poll_hover(cursor_pos=(960, 400), now=12.0) is None
+    assert osd.poll_hover(cursor_pos=(960, 400), now=12.50) == "hide_peek"
+    assert win.shown is False
+    assert osd._last_click_through is True
+
+
+def test_speaking_signal_pauses_and_resumes_auto_hide():
+    osd = WebViewOSD(auto_hide_ms=5000, hover_peek=False)
+    win = _FakeWindow()
+    osd._window = win
+
+    osd.post_card(OSDContractCard(state=VoiceEventName.LISTENING, title="Mic"))
+    osd.post_card(OSDContractCard(state=VoiceEventName.PROCESSING, title="Think"))
+    osd.post_card(OSDContractCard(state=VoiceEventName.DISPATCHED, title="Reply", body="Done"))
+    osd.drain_once()
+    assert osd._hide_timer is not None
+
+    osd.post_speaking(True)
+    osd.drain_once()
+    assert osd.is_speaking is True
+    assert osd._hide_timer is None
+    assert any("setSpeaking(true)" in call for call in win.js_calls)
+
+    osd.post_speaking(False)
+    osd.drain_once()
+    assert osd.is_speaking is False
+    assert osd._hide_timer is not None
+    assert any("setSpeaking(false)" in call for call in win.js_calls)
+    osd._cancel_hide_timer()
+
+
+def test_hover_over_active_terminal_card_pauses_auto_hide():
+    osd = WebViewOSD(auto_hide_ms=5000, position="top_center", hover_peek=True)
+    osd._hover_controller.configure_geometry(screen_w=1920, win_x=720, win_y=8)
+    osd._window = _FakeWindow()
+
+    osd.post_card(OSDContractCard(state=VoiceEventName.LISTENING, title="Mic"))
+    osd.post_card(OSDContractCard(state=VoiceEventName.PROCESSING, title="Think"))
+    osd.post_card(OSDContractCard(state=VoiceEventName.DISPATCHED, title="Reply", body="Body"))
+    osd.drain_once()
+    assert osd._hide_timer is not None
+
+    # Moving cursor onto the visible card pauses auto-hide
+    osd.poll_hover(cursor_pos=(960, 60), now=20.0)
+    assert osd._hide_timer is None
+
+    # Moving cursor away resumes auto-hide
+    osd.poll_hover(cursor_pos=(100, 600), now=20.5)
+    assert osd._hide_timer is not None
+    osd._cancel_hide_timer()
+
+
+def test_hud_js_api_listen_callback_and_no_dwm_border_on_transparent_window():
+    called = []
+    api = _HudJsApi(on_trigger_listen=lambda: called.append("listen"))
+    api.listen()
+    assert called == ["listen"]
+
+    ctrl = HoverPeekController(screen_w=1920, win_x=720, win_y=8)
+    assert ctrl.is_in_trigger_strip((960, 0)) is True
+    assert ctrl.is_in_trigger_strip((960, 10)) is False
+
+    # Verify osd_webview does not import or call apply_win11_rounded_corners
+    import botex.voice.osd_webview as mod
+
+    assert not hasattr(mod, "apply_win11_rounded_corners")
+
+
+def test_apply_transparent_colorkey_sets_layered_and_chroma_key():
+    user32 = _FakeUser32(initial=0x08000000)
+    ok = apply_transparent_colorkey(99, user32=user32)
+    assert ok is True
+    assert user32.style & WS_EX_LAYERED
+    assert user32.layered_calls == [(99, TRANSPARENT_KEY_COLORREF, 255, LWA_COLORKEY)]
+    assert TRANSPARENT_KEY_HEX in build_hud_html()
