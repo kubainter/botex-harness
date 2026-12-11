@@ -124,6 +124,21 @@ _DIGEST_TOOLS = frozenset({"read_file", "read_file_lines"})
 _PATH_ARG_KEYS = ("path", "src_path", "dst_path")
 _TRUNCATED_MARKER = "\n[truncated on edge]"
 
+
+def _validate_edge_server_url(server_url: str) -> str:
+    """Reject plaintext ws:// for any non-loopback host (fail-closed)."""
+    url = str(server_url or "").strip()
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme == "wss" and parsed.hostname:
+        return url
+    if parsed.scheme == "ws" and parsed.hostname in ("127.0.0.1", "localhost", "::1"):
+        return url
+    raise ValueError(
+        "Edge server URL must be wss://<host>/api/edge/ws "
+        "(ws:// is allowed only for loopback hosts)."
+    )
+
+
 _IDEM_MAXLEN = 256
 _IDEM_TTL_S = 600.0
 
@@ -1254,7 +1269,7 @@ class EdgeRunner:
         resolve_token_fn: Optional[Callable[..., Any]] = None,
         prepare_worktree_fn: Optional[Callable[..., Any]] = None,
     ) -> None:
-        self.server_url = str(server_url)
+        self.server_url = _validate_edge_server_url(server_url)
         self._token = token or os.environ.get("BOTEX_EDGE_TOKEN", "")
         self.workspace_root = Path(os.path.realpath(str(workspace_root)))
         self.device_id = str(device_id) or socket.gethostname()
@@ -3210,7 +3225,7 @@ class EdgeHostDaemon:
         single_instance: bool = True,
         **agent_kwargs: Any,
     ) -> None:
-        self.server_url = str(server_url)
+        self.server_url = _validate_edge_server_url(server_url)
         self._workspaces_file = Path(workspaces_file) if workspaces_file is not None else None
         self._credentials_dir = Path(credentials_dir) if credentials_dir is not None else None
         self._loopback_port = int(loopback_port or 0)

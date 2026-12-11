@@ -164,6 +164,121 @@ def test_auth_strict_cloud_allows_cors_preflight(client, monkeypatch):
     assert foreign.headers.get("access-control-allow-origin") is None
 
 
+def test_api_docs_require_bearer(client, monkeypatch):
+    """Moved FastAPI docs paths live under /api and enforce Bearer auth."""
+    token = "super-secret-key-12345"
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", token)
+    for path in ("/api/docs", "/api/redoc", "/api/openapi.json"):
+        anon = client.get(path, follow_redirects=False)
+        assert anon.status_code == 401, f"{path} should reject anonymous requests"
+        authed = client.get(path, headers={"Authorization": f"Bearer {token}"})
+        assert authed.status_code == 200, f"{path} should allow valid Bearer"
+
+
+def test_root_docs_paths_not_exposed(client, monkeypatch):
+    """Legacy root /docs and /openapi.json paths never expose Swagger or OpenAPI schema."""
+    token = "super-secret-key-12345"
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", token)
+    for path in ("/docs", "/openapi.json"):
+        anon = client.get(path, follow_redirects=False)
+        assert anon.status_code == 303
+        assert anon.headers.get("location") == "/gate"
+
+    issue = client.post("/api/auth/gate", headers={"Authorization": f"Bearer {token}"})
+    assert issue.status_code == 200
+    cookie_val = issue.cookies.get("botex_gate")
+    assert cookie_val
+
+    for path in ("/docs", "/openapi.json"):
+        resp = client.get(path, headers={"Cookie": f"botex_gate={cookie_val}"})
+        assert resp.status_code in (200, 404)
+        assert "SwaggerUIBundle" not in resp.text
+        assert '"openapi"' not in resp.text
+
+
+def test_gate_redirects_anonymous_static_requests(client, monkeypatch):
+    """Anonymous GET/HEAD on static surface redirects 303 to /gate; other methods 403."""
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "strict-token-abc")
+    for path in ("/", "/assets/app.js", "/manifest.webmanifest"):
+        resp = client.get(path, follow_redirects=False)
+        assert resp.status_code == 303
+        assert resp.headers.get("location") == "/gate"
+    post_resp = client.post("/", follow_redirects=False)
+    assert post_resp.status_code == 403
+
+
+def test_gate_page_is_public(client, monkeypatch):
+    """GET /gate renders the token form without auth and with no-store."""
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "strict-token-abc")
+    resp = client.get("/gate", follow_redirects=False)
+    assert resp.status_code == 200
+    assert 'id="gate-token"' in resp.text
+    assert resp.headers.get("cache-control") == "no-store"
+    assert resp.headers.get("x-frame-options") == "DENY"
+
+
+def test_gate_issue_requires_bearer(client, monkeypatch):
+    """POST /api/auth/gate enforces Bearer and sets HttpOnly botex_gate cookie."""
+    token = "strict-token-abc"
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", token)
+    unauth = client.post("/api/auth/gate")
+    assert unauth.status_code == 401
+
+    ok = client.post(
+        "/api/auth/gate",
+        headers={"Authorization": f"Bearer {token}", "X-Forwarded-Proto": "https"},
+    )
+    assert ok.status_code == 200
+    assert ok.json() == {"ok": True}
+    set_cookie = ok.headers.get("set-cookie", "")
+    assert "botex_gate=" in set_cookie
+    assert "httponly" in set_cookie.lower()
+    assert "secure" in set_cookie.lower()
+    assert "samesite=strict" in set_cookie.lower()
+
+
+def test_gate_cookie_unlocks_static(client, monkeypatch):
+    """A valid botex_gate cookie bypasses the /gate redirect for static paths."""
+    token = "strict-token-abc"
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", token)
+    issue = client.post("/api/auth/gate", headers={"Authorization": f"Bearer {token}"})
+    cookie_val = issue.cookies.get("botex_gate")
+    assert cookie_val
+
+    resp = client.get(
+        "/",
+        headers={"Cookie": f"botex_gate={cookie_val}"},
+        follow_redirects=False,
+    )
+    assert resp.status_code != 303
+    assert resp.headers.get("location") != "/gate"
+
+
+def test_gate_cookie_tampered_rejected(client, monkeypatch):
+    """Forged or expired botex_gate cookies are rejected with 303 to /gate."""
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "strict-token-abc")
+    resp = client.get(
+        "/",
+        headers={"Cookie": "botex_gate=1.forged"},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    assert resp.headers.get("location") == "/gate"
+
+
+def test_gate_disabled_without_auth_config(client):
+    """Local zero-friction mode without BOTEX_ACCESS_TOKEN does not redirect to /gate."""
+    resp = client.get("/", follow_redirects=False)
+    assert resp.headers.get("location") != "/gate"
+
+
+def test_api_still_requires_bearer(client, monkeypatch):
+    """Regression: /api/health stays public while other /api/* routes require Bearer."""
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "strict-token-abc")
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/tasks").status_code == 401
+
+
 # ---------------------------------------------------------------------------
 # 2b. Origin Guard (same-host drive-by protection on mutations)
 # ---------------------------------------------------------------------------
@@ -1402,9 +1517,13 @@ def test_pwa_csp_hash_matches_inline_theme_script():
 
 @_requires_pwa_build
 def test_pwa_static_shell_served(client, monkeypatch):
-    """PWA static entrypoint index.html is served at root / even in Strict Cloud Mode."""
-    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "strict-token-abc")
-    resp = client.get("/")
+    """PWA static entrypoint index.html is served at root / after gate cookie exchange."""
+    token = "strict-token-abc"
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", token)
+    issue = client.post("/api/auth/gate", headers={"Authorization": f"Bearer {token}"})
+    assert issue.status_code == 200
+    cookie_val = issue.cookies.get("botex_gate")
+    resp = client.get("/", headers={"Cookie": f"botex_gate={cookie_val}"})
     assert resp.status_code == 200
     assert "BoteX Control" in resp.text
     assert '<div id="app"></div>' in resp.text
@@ -1416,18 +1535,44 @@ def test_pwa_static_shell_served(client, monkeypatch):
 
 @_requires_pwa_build
 def test_pwa_manifest_and_sw(client, monkeypatch):
-    """PWA manifest and Service Worker are publicly accessible for offline installation."""
-    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "strict-token-abc")
-    manifest_resp = client.get("/manifest.webmanifest")
+    """PWA manifest and Service Worker are accessible to gate-authenticated clients."""
+    token = "strict-token-abc"
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", token)
+    issue = client.post("/api/auth/gate", headers={"Authorization": f"Bearer {token}"})
+    assert issue.status_code == 200
+    cookie_val = issue.cookies.get("botex_gate")
+    headers = {"Cookie": f"botex_gate={cookie_val}"}
+
+    manifest_resp = client.get("/manifest.webmanifest", headers=headers)
     assert manifest_resp.status_code == 200
     data = manifest_resp.json()
     assert data["name"] == "BoteX Control"
     assert data["display"] == "standalone"
     assert data["theme_color"] == "#0f172a"
 
-    sw_resp = client.get("/sw.js")
+    sw_resp = client.get("/sw.js", headers=headers)
     assert sw_resp.status_code == 200
     assert "workbox" in sw_resp.text.lower() or "precache" in sw_resp.text.lower()
+
+
+@_requires_pwa_build
+def test_static_files_reject_path_traversal(client, monkeypatch):
+    """Static mount rejects encoded and literal .. path traversal attempts."""
+    token = "super-secret-key-12345"
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", token)
+    issue = client.post("/api/auth/gate", headers={"Authorization": f"Bearer {token}"})
+    cookie_val = issue.cookies.get("botex_gate")
+    assert cookie_val
+
+    for path in ("/%2e%2e/%2e%2e/etc/passwd", "/../pyproject.toml", "/%2e%2e/pyproject.toml"):
+        resp = client.get(
+            path,
+            headers={"Cookie": f"botex_gate={cookie_val}"},
+            follow_redirects=False,
+        )
+        assert resp.status_code in (200, 400, 404)
+        assert "root:x:0:0" not in resp.text
+        assert "[project]" not in resp.text
 
 
 def test_models_catalog_endpoint(client):
