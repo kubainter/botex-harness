@@ -9,6 +9,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -206,6 +207,7 @@ class BotexEarsApp:
                 on_confirm=self.confirm_active,
                 on_backlog=self.backlog_active,
                 on_cancel=self.cancel_active,
+                on_trigger_listen=self._on_hud_listen_click,
                 tts_badge=active_tts,
             )
         else:
@@ -271,6 +273,31 @@ class BotexEarsApp:
         if hasattr(self.tray, "set_multi_turn_enabled"):
             self.tray.set_multi_turn_enabled(bool(enabled))
 
+    def _set_osd_speaking(self, active: bool) -> None:
+        if hasattr(self.osd, "post_speaking"):
+            try:
+                self.osd.post_speaking(bool(active))
+            except Exception:
+                log.debug("OSD post_speaking failed", exc_info=True)
+
+    def _on_hud_listen_click(self) -> None:
+        if self.mode == ActivationMode.MUTED:
+            return
+
+        def _dispatch() -> None:
+            try:
+                self.handle_trigger_event(
+                    TriggerEvent(
+                        kind=TriggerKind.PTT_PRESS,
+                        timestamp_s=time.monotonic(),
+                        detail="hud_peek",
+                    )
+                )
+            except Exception:
+                log.debug("HUD listen click dispatch failed", exc_info=True)
+
+        threading.Thread(target=_dispatch, daemon=True, name="botex-hud-listen").start()
+
     def barge_in(self) -> bool:
         """Interrupt active/queued TTS immediately and release the echo gate."""
         was_speaking = self.echo_gate.is_speaking or (
@@ -283,9 +310,11 @@ class BotexEarsApp:
         elif self.tts is not None:
             self.tts.cancel()
         self.echo_gate.set_speaking(False)
+        self._set_osd_speaking(False)
         return was_speaking
 
     def _on_tts_playback_done(self, cancelled: bool) -> None:
+        self._set_osd_speaking(False)
         if cancelled or self.mode == ActivationMode.MUTED:
             self.multi_turn.close()
             return
@@ -507,10 +536,12 @@ class BotexEarsApp:
         if not cleaned:
             return
         self.echo_gate.set_speaking(True)
+        self._set_osd_speaking(True)
         try:
             self.tts.speak(cleaned)
         finally:
             self.echo_gate.set_speaking(False)
+            self._set_osd_speaking(False)
         self._on_tts_playback_done(False)
 
     def stream_conversation_turn(

@@ -1,4 +1,4 @@
-"""Self-contained local-only HTML/CSS/Canvas assets for the Plan 074 JARVIS HUD.
+"""Self-contained local-only HTML/CSS/Canvas assets for the Plan 105 BoteX Voice OSD.
 
 Security invariants:
 * Zero external network/CDN/font requests — enforced by strict CSP
@@ -15,7 +15,7 @@ HUD_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inl
 
 
 def build_hud_html(*, tts_badge: str = "PIPER") -> str:
-    """Return the complete local-only HTML document for the WebView2 JARVIS HUD."""
+    """Return the complete local-only HTML document for the WebView2 Voice OSD."""
     safe_badge = html.escape(str(tts_badge or "PIPER").strip().upper()[:16])
     return f"""<!DOCTYPE html>
 <html lang="pl">
@@ -25,10 +25,13 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
 <title>BoteX Assistant HUD</title>
 <style>
   :root {{
-    --bg: rgba(11, 15, 25, 0.94);
-    --surface: rgba(20, 27, 45, 0.88);
-    --text: #eef4ff;
-    --muted: #8ea0be;
+    --surface: rgba(11, 17, 32, 0.92);
+    --surface-elevated: rgba(15, 23, 42, 0.94);
+    --border: rgba(255, 255, 255, 0.11);
+    --border-strong: rgba(51, 65, 85, 0.85);
+    --ink: #f8fafc;
+    --ink-muted: #94a3b8;
+    --ink-body: #cbd5e1;
     --accent: #38bdf8;
     --accent-rgb: 56, 189, 248;
   }}
@@ -39,141 +42,144 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
     overflow: hidden;
     background: transparent;
     font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
-    color: var(--text);
+    color: var(--ink);
     user-select: none;
     -webkit-user-select: none;
   }}
   .hud-shell {{
     width: 100%;
     height: 100%;
-    padding: 8px;
+    padding: 10px 24px 28px 24px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+  }}
+  .hud-surface {{
+    position: relative;
+    background: var(--surface);
+    backdrop-filter: blur(18px) saturate(135%);
+    -webkit-backdrop-filter: blur(18px) saturate(135%);
+    border: 1px solid var(--border);
+    box-shadow:
+      0 14px 36px rgba(2, 6, 23, 0.60),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    color: var(--ink);
+    overflow: hidden;
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+    transition:
+      opacity 220ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 220ms cubic-bezier(0.16, 1, 0.3, 1),
+      width 220ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-radius 220ms cubic-bezier(0.16, 1, 0.3, 1),
+      padding 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  }}
+  .hud-surface.hidden {{
+    opacity: 0;
+    transform: translateY(-10px) scale(0.96);
+    pointer-events: none;
+    transition:
+      opacity 140ms ease-in,
+      transform 140ms ease-in;
+  }}
+  .hud-surface[data-mode="pill"] {{
+    width: 280px;
+    border-radius: 999px;
+    padding: 8px 14px 8px 10px;
+  }}
+  .hud-surface[data-mode="card"] {{
+    width: 432px;
+    border-radius: 16px;
+    padding: 12px 16px;
+  }}
+  .hud-row {{
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }}
+  .orb-wrap {{
+    flex: 0 0 32px;
+    width: 32px;
+    height: 32px;
     display: flex;
     align-items: center;
     justify-content: center;
   }}
-  .hud-card {{
-    position: relative;
-    width: 100%;
-    height: 100%;
-    border-radius: 18px;
-    background:
-      radial-gradient(circle at 14% 50%, rgba(var(--accent-rgb), 0.18), transparent 44%),
-      linear-gradient(135deg, rgba(13, 18, 30, 0.96), rgba(18, 24, 40, 0.92));
-    border: 1.5px solid rgba(var(--accent-rgb), 0.65);
-    box-shadow:
-      0 14px 36px rgba(0, 0, 0, 0.55),
-      0 0 22px rgba(var(--accent-rgb), 0.24),
-      inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    padding: 12px 16px 12px 14px;
-    transition: border-color 180ms ease, box-shadow 180ms ease, opacity 160ms ease;
-    opacity: 1;
-  }}
-  .hud-card.hidden {{
-    opacity: 0;
-    pointer-events: none;
-  }}
-  .hud-top {{
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    min-height: 76px;
-  }}
-  .orb-wrap {{
-    flex: 0 0 74px;
-    width: 74px;
-    height: 74px;
-    position: relative;
-  }}
   canvas#orbCanvas {{
-    width: 74px;
-    height: 74px;
+    width: 32px;
+    height: 32px;
     display: block;
   }}
-  .hud-content {{
+  .hud-head {{
     flex: 1;
     min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }}
-  .hud-header {{
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
   }}
-  .state-group {{
-    display: flex;
-    align-items: center;
-    gap: 7px;
-  }}
-  .state-dot {{
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 0 10px var(--accent);
-  }}
-  .state-pill {{
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    color: var(--accent);
-  }}
-  .badge-row {{
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }}
-  .badge {{
-    font-size: 9.5px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    padding: 2px 7px;
-    border-radius: 999px;
-    background: rgba(var(--accent-rgb), 0.14);
-    border: 1px solid rgba(var(--accent-rgb), 0.35);
-    color: #dbeafe;
-  }}
-  .badge-live {{
-    background: rgba(34, 197, 94, 0.16);
-    border-color: rgba(34, 197, 94, 0.45);
-    color: #86efac;
-  }}
   .hud-title {{
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 600;
-    color: var(--text);
+    color: var(--ink);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }}
+  .hud-right {{
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+  }}
+  .state-chip {{
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }}
+  .state-dot {{
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+  }}
   .hud-body {{
+    display: none;
+    margin-top: 8px;
+    padding-left: 42px;
     font-size: 12.5px;
-    line-height: 1.38;
-    color: #cbd5e1;
-    max-height: 54px;
+    line-height: 1.45;
+    color: var(--ink-body);
+    max-height: 56px;
     overflow: hidden;
-    display: -webkit-box;
     -webkit-line-clamp: 3;
     -webkit-box-orient: vertical;
   }}
+  .hud-body.visible {{
+    display: -webkit-box;
+  }}
   .hud-footer {{
-    display: flex;
+    display: none;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    margin-top: 6px;
-    padding-top: 6px;
-    border-top: 1px solid rgba(148, 163, 184, 0.14);
+    margin-top: 10px;
+    padding-top: 9px;
+    padding-left: 42px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+  }}
+  .hud-footer.visible {{
+    display: flex;
   }}
   .meta-line {{
-    font-size: 10.5px;
-    color: var(--muted);
+    font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+    font-size: 11px;
+    color: var(--ink-muted);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -188,57 +194,101 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
     display: flex;
   }}
   .btn {{
-    border: 1px solid rgba(148, 163, 184, 0.3);
-    background: rgba(30, 41, 59, 0.9);
-    color: #e2e8f0;
-    font-size: 11px;
-    font-weight: 600;
-    padding: 4px 10px;
+    border: 1px solid var(--border-strong);
+    background: #1e293b;
+    color: var(--ink);
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 5px 11px;
     border-radius: 8px;
     cursor: pointer;
-    transition: background 120ms ease, border-color 120ms ease;
+    transition: background 150ms ease, border-color 150ms ease, transform 120ms ease;
   }}
   .btn:hover {{
-    background: rgba(51, 65, 85, 0.95);
+    background: #293548;
+    border-color: #475569;
+  }}
+  .btn:active {{
+    transform: scale(0.98);
+  }}
+  .btn:focus-visible {{
+    outline: 2px solid #38bdf8;
+    outline-offset: 1px;
   }}
   .btn-primary {{
-    background: rgba(var(--accent-rgb), 0.22);
-    border-color: rgba(var(--accent-rgb), 0.7);
-    color: #f8fafc;
+    background: rgba(var(--accent-rgb), 0.18);
+    border-color: rgba(var(--accent-rgb), 0.55);
+    color: var(--ink);
   }}
   .btn-primary:hover {{
-    background: rgba(var(--accent-rgb), 0.36);
+    background: rgba(var(--accent-rgb), 0.28);
   }}
   .btn-danger {{
-    border-color: rgba(248, 113, 113, 0.55);
-    color: #fecaca;
+    background: transparent;
+    border-color: rgba(253, 164, 175, 0.35);
+    color: #fda4af;
+  }}
+  .btn-danger:hover {{
+    background: rgba(253, 164, 175, 0.10);
+  }}
+  .btn-pill {{
+    display: none;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    background: rgba(56, 189, 248, 0.16);
+    color: #e0f2fe;
+    cursor: pointer;
+    transition: background 150ms ease, transform 120ms ease;
+  }}
+  .btn-pill.visible {{
+    display: inline-flex;
+    align-items: center;
+  }}
+  .btn-pill:hover {{
+    background: rgba(56, 189, 248, 0.28);
+  }}
+  .btn-pill:active {{
+    transform: scale(0.97);
+  }}
+  .btn-pill:focus-visible {{
+    outline: 2px solid #38bdf8;
+    outline-offset: 1px;
+  }}
+  @media (prefers-reduced-motion: reduce) {{
+    .hud-surface,
+    .hud-surface.hidden,
+    .btn,
+    .btn-pill {{
+      transition: none;
+      transform: none;
+    }}
   }}
 </style>
 </head>
 <body>
 <div class="hud-shell">
-  <div id="hudCard" class="hud-card">
-    <div class="hud-top">
+  <div id="hudSurface" class="hud-surface hidden" data-mode="pill" data-tts-badge="{safe_badge}">
+    <div class="hud-row">
       <div class="orb-wrap">
-        <canvas id="orbCanvas" width="148" height="148"></canvas>
+        <canvas id="orbCanvas" width="64" height="64"></canvas>
       </div>
-      <div class="hud-content">
-        <div class="hud-header">
-          <div class="state-group">
-            <span id="stateDot" class="state-dot"></span>
-            <span id="statePill" class="state-pill">BOTEX ASSISTANT</span>
-          </div>
-          <div class="badge-row">
-            <span id="ttsBadge" class="badge">{safe_badge}</span>
-            <span class="badge badge-live">WEBVIEW2</span>
-          </div>
-        </div>
+      <div class="hud-head">
         <div id="hudTitle" class="hud-title">BoteX Assistant</div>
-        <div id="hudBody" class="hud-body">Gotowy do rozmowy.</div>
+        <div class="hud-right">
+          <span id="stateChip" class="state-chip">
+            <span id="stateDot" class="state-dot"></span>
+            <span id="statePill">Słucham</span>
+          </span>
+          <button id="btnListen" class="btn-pill" type="button">Mów</button>
+        </div>
       </div>
     </div>
-    <div class="hud-footer">
-      <div id="hudMeta" class="meta-line">botex · local-only</div>
+    <div id="hudBody" class="hud-body"></div>
+    <div id="hudFooter" class="hud-footer">
+      <div id="hudMeta" class="meta-line"></div>
       <div id="hudActions" class="actions">
         <button id="btnConfirm" class="btn btn-primary" type="button">Zatwierdź</button>
         <button id="btnBacklog" class="btn" type="button">Backlog</button>
@@ -250,38 +300,49 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
 <script>
 (function() {{
   const THEMES = {{
-    listening:        {{ hex: "#38bdf8", rgb: "56, 189, 248",  label: "SŁUCHAM" }},
-    processing:       {{ hex: "#a78bfa", rgb: "167, 139, 250", label: "MYŚLĘ" }},
-    contract:         {{ hex: "#fbbf24", rgb: "251, 191, 36",  label: "KONTRAKT" }},
-    dispatched:       {{ hex: "#34d399", rgb: "52, 211, 153",  label: "BOTEX" }},
-    queued:           {{ hex: "#60a5fa", rgb: "96, 165, 250",  label: "KOLEJKA" }},
-    buffered_offline: {{ hex: "#f59e0b", rgb: "245, 158, 11",  label: "OFFLINE" }},
-    error:            {{ hex: "#f87171", rgb: "248, 113, 113", label: "BŁĄD" }},
-    hidden:           {{ hex: "#64748b", rgb: "100, 116, 139", label: "UKRYTY" }}
+    listening:        {{ hex: "#38bdf8", rgb: "56, 189, 248",  label: "Słucham",  viz: "wave" }},
+    processing:       {{ hex: "#a78bfa", rgb: "167, 139, 250", label: "Myślę",    viz: "arc"  }},
+    speaking:         {{ hex: "#22d3ee", rgb: "34, 211, 238",  label: "Mówię",    viz: "speak" }},
+    contract:         {{ hex: "#fcd34d", rgb: "252, 211, 77",  label: "Kontrakt", viz: "core" }},
+    dispatched:       {{ hex: "#6ee7b7", rgb: "110, 231, 183", label: "Gotowe",   viz: "core" }},
+    queued:           {{ hex: "#7dd3fc", rgb: "125, 211, 252", label: "Kolejka",  viz: "core" }},
+    buffered_offline: {{ hex: "#fcd34d", rgb: "252, 211, 77",  label: "Offline",  viz: "core" }},
+    error:            {{ hex: "#fda4af", rgb: "253, 164, 175", label: "Błąd",     viz: "core" }},
+    peek:             {{ hex: "#6ee7b7", rgb: "110, 231, 183", label: "Gotowy",   viz: "core" }},
+    hidden:           {{ hex: "#64748b", rgb: "100, 116, 139", label: "",         viz: "core" }}
   }};
 
-  const cardEl = document.getElementById("hudCard");
+  const surfaceEl = document.getElementById("hudSurface");
+  const chipEl = document.getElementById("stateChip");
   const pillEl = document.getElementById("statePill");
   const titleEl = document.getElementById("hudTitle");
   const bodyEl = document.getElementById("hudBody");
+  const footerEl = document.getElementById("hudFooter");
   const metaEl = document.getElementById("hudMeta");
   const actionsEl = document.getElementById("hudActions");
+  const listenBtn = document.getElementById("btnListen");
   const canvas = document.getElementById("orbCanvas");
   const ctx = canvas.getContext("2d");
 
+  const reduceMotionQuery = window.matchMedia
+    ? window.matchMedia("(prefers-reduced-motion: reduce)")
+    : null;
+
   let activeState = "listening";
+  let isSpeaking = false;
   let accentHex = THEMES.listening.hex;
   let accentRgb = THEMES.listening.rgb;
+  let activeViz = THEMES.listening.viz;
   let targetRms = 0.0;
   let smoothRms = 0.0;
   let phase = 0.0;
 
-  function applyTheme(stateName) {{
-    const key = Object.prototype.hasOwnProperty.call(THEMES, stateName) ? stateName : "listening";
+  function applyVisualTheme(themeKey) {{
+    const key = Object.prototype.hasOwnProperty.call(THEMES, themeKey) ? themeKey : "listening";
     const theme = THEMES[key];
-    activeState = key;
     accentHex = theme.hex;
     accentRgb = theme.rgb;
+    activeViz = theme.viz;
     document.documentElement.style.setProperty("--accent", theme.hex);
     document.documentElement.style.setProperty("--accent-rgb", theme.rgb);
     pillEl.textContent = theme.label;
@@ -298,117 +359,186 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
   document.getElementById("btnConfirm").addEventListener("click", () => callApi("confirm"));
   document.getElementById("btnBacklog").addEventListener("click", () => callApi("backlog"));
   document.getElementById("btnCancel").addEventListener("click", () => callApi("cancel"));
+  listenBtn.addEventListener("click", () => callApi("listen"));
+
+  function shouldExpandCard(st, bodyText, showActions) {{
+    if (showActions) return true;
+    const trimmed = bodyText.trim();
+    if (!trimmed) return false;
+    if (st === "listening" || st === "processing") {{
+      return trimmed.length > 42 || trimmed.indexOf("\\n") !== -1;
+    }}
+    return true;
+  }}
 
   window.botexHud = {{
     updateCard: function(payload) {{
       const data = typeof payload === "string" ? JSON.parse(payload) : (payload || {{}});
       const st = String(data.state || "listening");
       if (st === "hidden") {{
-        cardEl.classList.add("hidden");
+        surfaceEl.classList.add("hidden");
+        isSpeaking = false;
         return;
       }}
-      cardEl.classList.remove("hidden");
-      applyTheme(st);
-      titleEl.textContent = String(data.title || "BoteX Assistant");
-      bodyEl.textContent = String(data.body || "");
+      activeState = st;
+      applyVisualTheme(isSpeaking ? "speaking" : st);
+      chipEl.style.display = "inline-flex";
+      listenBtn.classList.remove("visible");
+
+      const titleText = String(data.title || "BoteX Assistant");
+      const bodyText = String(data.body || "");
+      const showActions = Boolean(data.show_actions);
+      const expand = shouldExpandCard(st, bodyText, showActions);
+
+      surfaceEl.setAttribute("data-mode", expand ? "card" : "pill");
+      titleEl.textContent = titleText;
+
+      if (expand && bodyText.trim()) {{
+        bodyEl.textContent = bodyText;
+        bodyEl.classList.add("visible");
+      }} else {{
+        bodyEl.textContent = "";
+        bodyEl.classList.remove("visible");
+      }}
+
       const parts = [];
-      if (data.target_label) parts.push(String(data.target_label));
+      if (data.target_label && data.target_label !== "botex") parts.push(String(data.target_label));
       if (data.mode_label) parts.push(String(data.mode_label));
       if (data.repo_hint) parts.push(String(data.repo_hint));
       if (data.order_id) parts.push("#" + String(data.order_id));
-      metaEl.textContent = parts.length ? parts.join(" · ") : "botex · local-only";
-      if (data.show_actions) {{
+
+      if (expand && (showActions || parts.length > 0)) {{
+        metaEl.textContent = parts.join(" · ");
+        footerEl.classList.add("visible");
+      }} else {{
+        metaEl.textContent = "";
+        footerEl.classList.remove("visible");
+      }}
+
+      if (showActions) {{
         actionsEl.classList.add("visible");
       }} else {{
         actionsEl.classList.remove("visible");
       }}
+
+      surfaceEl.classList.remove("hidden");
+    }},
+    setSpeaking: function(active) {{
+      isSpeaking = Boolean(active);
+      if (surfaceEl.classList.contains("hidden")) {{
+        return;
+      }}
+      applyVisualTheme(isSpeaking ? "speaking" : activeState);
+    }},
+    showPeek: function(payload) {{
+      const data = typeof payload === "string" ? JSON.parse(payload) : (payload || {{}});
+      activeState = "peek";
+      isSpeaking = false;
+      applyVisualTheme("peek");
+      surfaceEl.setAttribute("data-mode", "pill");
+      titleEl.textContent = String(data.title || "BoteX · Gotowy");
+      bodyEl.textContent = "";
+      bodyEl.classList.remove("visible");
+      metaEl.textContent = "";
+      footerEl.classList.remove("visible");
+      actionsEl.classList.remove("visible");
+      chipEl.style.display = "none";
+      listenBtn.classList.add("visible");
+      surfaceEl.classList.remove("hidden");
     }},
     setLevel: function(rms) {{
       const val = Number(rms);
       targetRms = Number.isFinite(val) ? Math.max(0, Math.min(1, val)) : 0;
     }},
     hide: function() {{
-      cardEl.classList.add("hidden");
+      surfaceEl.classList.add("hidden");
       targetRms = 0;
+      isSpeaking = false;
     }}
   }};
 
-  function drawFrame() {{
-    const w = canvas.width;
-    const h = canvas.height;
-    const cx = w / 2;
-    const cy = h / 2;
-    ctx.clearRect(0, 0, w, h);
-
-    const speed = activeState === "processing" ? 0.095 : (activeState === "listening" ? 0.065 : 0.035);
-    phase += speed;
-    smoothRms += (targetRms - smoothRms) * 0.24;
-    const energy = activeState === "listening"
-      ? Math.max(smoothRms, 0.08 + 0.05 * Math.sin(phase * 2.1))
-      : (activeState === "processing" ? 0.28 + 0.14 * Math.sin(phase * 2.7) : 0.12);
-
-    // Outer reactive RMS waveform ring
-    const baseR = 46 + energy * 14;
-    ctx.save();
+  function drawRoundedBar(x, y, w, h, r) {{
+    const radius = Math.min(r, w / 2, h / 2);
     ctx.beginPath();
-    const pts = 48;
-    for (let i = 0; i <= pts; i++) {{
-      const a = (i / pts) * Math.PI * 2;
-      const wave = Math.sin(a * 6 + phase * 3.0) * (2.5 + energy * 10.5)
-                 + Math.cos(a * 3 - phase * 2.0) * (1.5 + energy * 5.0);
-      const r = baseR + wave;
-      const x = cx + Math.cos(a) * r;
-      const y = cy + Math.sin(a) * r;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }}
+    ctx.moveTo(x + radius, y);
+    ctx.lineTo(x + w - radius, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+    ctx.lineTo(x + w, y + h - radius);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+    ctx.lineTo(x + radius, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+    ctx.lineTo(x, y + radius);
+    ctx.quadraticCurveTo(x, y, x + radius, y);
     ctx.closePath();
-    ctx.strokeStyle = "rgba(" + accentRgb + ", " + (0.45 + energy * 0.45).toFixed(2) + ")";
-    ctx.lineWidth = 2.4;
-    ctx.stroke();
-    ctx.restore();
+    ctx.fill();
+  }}
 
-    // Inner rotating segmented arc
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(phase * 0.8);
-    ctx.beginPath();
-    ctx.arc(0, 0, 35, 0, Math.PI * 1.35);
-    ctx.strokeStyle = "rgba(" + accentRgb + ", 0.85)";
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
-    ctx.restore();
+  function drawFrame() {{
+    const reduced = Boolean(reduceMotionQuery && reduceMotionQuery.matches);
+    ctx.clearRect(0, 0, 64, 64);
 
-    // Core glowing orb
-    const coreR = 24 + energy * 6;
-    const grad = ctx.createRadialGradient(cx - 5, cy - 6, 4, cx, cy, coreR + 12);
-    grad.addColorStop(0, "#ffffff");
-    grad.addColorStop(0.32, accentHex);
-    grad.addColorStop(1, "rgba(" + accentRgb + ", 0.0)");
+    if (!reduced) {{
+      phase += activeViz === "arc" ? 0.09 : 0.06;
+    }}
+    smoothRms += (targetRms - smoothRms) * 0.24;
+
+    // Subtle circular backing disc
     ctx.beginPath();
-    ctx.arc(cx, cy, coreR + 12, 0, Math.PI * 2);
-    ctx.fillStyle = grad;
+    ctx.arc(32, 32, 28, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(" + accentRgb + ", 0.12)";
     ctx.fill();
 
-    // Mini 5-bar equalizer inside core
-    const barCount = 5;
-    const barW = 3.2;
-    const gap = 3.2;
-    const totalW = barCount * barW + (barCount - 1) * gap;
-    const startX = cx - totalW / 2;
-    ctx.fillStyle = "rgba(11, 15, 25, 0.86)";
-    for (let i = 0; i < barCount; i++) {{
-      const mult = 0.55 + 0.45 * Math.sin(phase * 3.8 + i * 1.15);
-      const barH = Math.max(5, (8 + energy * 22) * mult);
-      const bx = startX + i * (barW + gap);
-      const by = cy - barH / 2;
-      ctx.fillRect(bx, by, barW, barH);
+    if (activeViz === "wave" || activeViz === "speak") {{
+      const count = 5;
+      const barW = 4.5;
+      const gap = 4.0;
+      const totalW = count * barW + (count - 1) * gap;
+      const startX = 32 - totalW / 2;
+      const energy = activeViz === "speak"
+        ? (reduced ? 0.45 : 0.45 + 0.40 * Math.abs(Math.sin(phase * 2.2)))
+        : Math.max(smoothRms, reduced ? 0.25 : 0.18 + 0.10 * Math.sin(phase * 2.0));
+      ctx.fillStyle = accentHex;
+      for (let i = 0; i < count; i++) {{
+        const centerBias = 1 - Math.abs(i - 2) * 0.22;
+        const speed = activeViz === "speak" ? 2.4 : 3.2;
+        const wave = reduced ? 0.65 : (0.45 + 0.55 * Math.abs(Math.sin(phase * speed + i * 0.85)));
+        const h = Math.max(7, (9 + 26 * energy * wave) * centerBias);
+        drawRoundedBar(startX + i * (barW + gap), 32 - h / 2, barW, h, 3);
+      }}
+    }} else if (activeViz === "arc") {{
+      ctx.beginPath();
+      ctx.arc(32, 32, 16, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(" + accentRgb + ", 0.22)";
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+
+      ctx.save();
+      ctx.translate(32, 32);
+      ctx.rotate(reduced ? 0.6 : phase * 1.15);
+      ctx.beginPath();
+      ctx.arc(0, 0, 16, 0, Math.PI * 1.15);
+      ctx.strokeStyle = accentHex;
+      ctx.lineWidth = 3.5;
+      ctx.lineCap = "round";
+      ctx.stroke();
+      ctx.restore();
+    }} else {{
+      const pulse = reduced ? 0.5 : (0.5 + 0.5 * Math.sin(phase * 1.4));
+      ctx.beginPath();
+      ctx.arc(32, 32, 13 + pulse * 4, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(" + accentRgb + ", " + (0.16 + pulse * 0.12).toFixed(2) + ")";
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(32, 32, 8.5, 0, Math.PI * 2);
+      ctx.fillStyle = accentHex;
+      ctx.fill();
     }}
 
     window.requestAnimationFrame(drawFrame);
   }}
 
-  applyTheme("listening");
+  applyVisualTheme("listening");
   window.requestAnimationFrame(drawFrame);
 }})();
 </script>
