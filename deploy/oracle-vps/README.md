@@ -185,8 +185,13 @@ sudo ufw allow 8000/tcp
 
 Also allow TCP 8000 in the OCI Security List / NSG of the subnet.
 All `/api/*` and `/mcp/*` endpoints then require
-`Authorization: Bearer $BOTEX_ACCESS_TOKEN` (`/api/health` and the PWA shell
-stay public by design).
+`Authorization: Bearer $BOTEX_ACCESS_TOKEN`, with two exceptions: the PWA shell
+is served through `/gate`, which exchanges the token for a signed `botex_gate`
+cookie, and `/api/health` answers without authentication only when probed
+directly on `127.0.0.1:8000` (requests arriving through a reverse proxy need
+the operator session).
+Optionally set `BOTEX_AGENT_TOKEN` to hand MCP bridge clients an agent-scoped
+credential; agent credentials cannot obtain the gate cookie.
 
 ## 6. Verify
 

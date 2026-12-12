@@ -277,7 +277,7 @@ Local thin clients such as `botex ears` (Windows 11 voice assistant) never store
 
 ## Tethered Bot Work Routing & Persona Injection (`Plan 068`)
 
-WorkOrders can be routed to specialized bots registered in `bots_registry` (`SWARM_SCHEMA_VERSION = 8`) without adding any new credentials or edge-side state (**Cloud Soul First**):
+WorkOrders can be routed to specialized bots registered in `bots_registry` (`SWARM_SCHEMA_VERSION = 9`) without adding any new credentials or edge-side state (**Cloud Soul First**):
 
 - **Specializations (`bots_registry.specializations_json`):** validated JSON per bot (`skills`, `domains`, `harness_prefs`, `can_modes`, `auto_dispatch_modes`, `notes` masked via `mask_secrets`).
 - **Deterministic triage (`POST /api/swarm/orders/{order_id}/triage` or `auto_triage: true` on `POST /api/swarm/orders`):** `botex/core/bot_router.py` scores active bots deterministically (skills/domains overlap, `role_desc` bonus, `harness_prefs` match, `can_modes` hard filter, and `+0.15` lease bonus when `host_leases` binds the bot to `(host_id, scope)`). No LLM call is ever executed on the create or dispatch path.
