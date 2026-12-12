@@ -33,7 +33,7 @@ import uuid
 from collections import Counter, OrderedDict, deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from botex import __version__ as _BOTEX_VERSION
 
@@ -156,7 +156,9 @@ from botex.engine import _active_workspace_freeze, _workspace_frozen_result, run
 from botex.events import EventKind, emitter_or_none, get_emitter
 from botex.memory import (
     _get_index_db,
+    _is_ledger_node,
     _resolve_scope_dirs,
+    _sanitize_fts_query,
     delete_memory,
     find_graph_health,
     get_backlinks,
@@ -5937,6 +5939,197 @@ async def get_memory_graph(
     """Retrieve full knowledge graph nodes, wikilink edges, and health integrity report."""
     ws = resolve_workspace(workspace_dir)
     res = await asyncio.to_thread(_fetch_memory_graph_sync, ws, scope)
+    return botex_server.mask_secrets_recursive(res)
+
+
+def _canvas_side(dx: float, dy: float) -> str:
+    if abs(dx) >= abs(dy):
+        return "right" if dx >= 0 else "left"
+    return "bottom" if dy >= 0 else "top"
+
+
+_CANVAS_OPPOSITE_SIDE = {"top": "bottom", "bottom": "top", "left": "right", "right": "left"}
+
+
+def _canvas_is_stale(timestamp: str, now_ts: float, stale_after_s: float = 180 * 86400) -> bool:
+    if not timestamp:
+        return False
+    try:
+        dt = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return (now_ts - dt.timestamp()) > stale_after_s
+    except (ValueError, TypeError, OverflowError, OSError):
+        return False
+
+
+def _fetch_memory_canvas_sync(ws: Path, scope: str, memory_id: str) -> Dict[str, Any]:
+    """Build a JSON Canvas 1.0 document for one note's hard-link neighborhood
+    plus deterministic FTS-based suggested (not-yet-linked) neighbors."""
+    search_dirs = _resolve_scope_dirs(ws, scope)
+    nodes_map: Dict[str, Dict[str, Any]] = {}
+    edges_list: List[Dict[str, Any]] = []
+    readable_dirs: List[Tuple[Path, str]] = []
+
+    for mem_dir, sc in search_dirs:
+        if not mem_dir.exists() or not mem_dir.is_dir():
+            continue
+        try:
+            dir_nodes, dir_edges = _read_vault_graph(mem_dir, sc)
+        except (sqlite3.DatabaseError, OSError) as exc:
+            if not _is_unreadable_index_error(exc):
+                raise
+            continue
+        readable_dirs.append((mem_dir, sc))
+        for mid, node in dir_nodes.items():
+            nodes_map.setdefault(mid, node)
+        edges_list.extend(dir_edges)
+
+    center = nodes_map.get(memory_id)
+    if center is None:
+        return {"ok": False, "error": "memory_not_found"}
+
+    for e in edges_list:
+        s, t = e["source"], e["target"]
+        if s in nodes_map:
+            nodes_map[s]["out_degree"] += 1
+        if t in nodes_map:
+            nodes_map[t]["in_degree"] += 1
+
+    hard_ids: List[str] = []
+    for e in edges_list:
+        # Self-links are excluded: the center is already emitted once, and
+        # re-emitting it as its own ring neighbor would duplicate the node id.
+        if e["source"] == memory_id and e["target"] in nodes_map and e["target"] != memory_id:
+            hard_ids.append(e["target"])
+        elif e["target"] == memory_id and e["source"] in nodes_map and e["source"] != memory_id:
+            hard_ids.append(e["source"])
+    hard_ids = sorted(
+        set(hard_ids),
+        key=lambda mid: (-(nodes_map[mid]["in_degree"] + nodes_map[mid]["out_degree"]), mid),
+    )[:12]
+    hard_set = set(hard_ids)
+
+    # Suggested neighbors: FTS5 coverage over the center's own title+tags,
+    # never user input — memory_id is a lookup key only. FTS syntax or index
+    # errors degrade to zero suggestions, never a 500 (council amendment 2).
+    suggested_ids: List[str] = []
+    fts_q = _sanitize_fts_query(" ".join([center["title"], *center["tags"][:5]]))
+    if fts_q:
+        best_rank: Dict[str, float] = {}
+        for mem_dir, _sc in readable_dirs:
+            try:
+                conn = _get_index_db(mem_dir)
+                try:
+                    rows = conn.execute(
+                        "SELECT id, rank FROM memories_fts WHERE memories_fts MATCH ? ORDER BY rank LIMIT 20",
+                        (fts_q,),
+                    ).fetchall()
+                finally:
+                    conn.close()
+            except sqlite3.Error:
+                continue
+            for row in rows:
+                rid = row["id"]
+                if rid not in best_rank or row["rank"] < best_rank[rid]:
+                    best_rank[rid] = row["rank"]
+        for rid in sorted(best_rank, key=lambda r: (best_rank[r], r)):
+            node = nodes_map.get(rid)
+            if (
+                node is None
+                or rid == memory_id
+                or rid in hard_set
+                or rid in suggested_ids
+                or node.get("status") != "active"
+                or _is_ledger_node(node)
+            ):
+                continue
+            suggested_ids.append(rid)
+            if len(suggested_ids) >= 6:
+                break
+
+    now_ts = datetime.now(tz=timezone.utc).timestamp()
+    canvas_nodes: List[Dict[str, Any]] = []
+    canvas_edges: List[Dict[str, Any]] = []
+
+    def _node_text(node: Dict[str, Any], suggested: bool) -> str:
+        text = (
+            f"### {node['title']}\n"
+            f"**kind:** {node['kind']} · **status:** {node['status']} · "
+            f"**project:** {node.get('project') or '—'}"
+        )
+        if suggested:
+            text += "\n*suggested — no [[link]] yet*"
+        return text
+
+    def _emit_node(
+        node: Dict[str, Any], x: float, y: float, w: int, h: int, suggested: bool
+    ) -> None:
+        out: Dict[str, Any] = {
+            "id": node["id"],
+            "type": "text",
+            "x": int(round(x - w / 2)),
+            "y": int(round(y - h / 2)),
+            "width": w,
+            "height": h,
+            "text": _node_text(node, suggested),
+        }
+        if suggested:
+            out["color"] = "6"
+        elif _canvas_is_stale(str(node.get("timestamp") or ""), now_ts):
+            out["color"] = "5"
+        canvas_nodes.append(out)
+
+    _emit_node(center, 0.0, 0.0, 280, 140, suggested=False)
+
+    def _emit_ring(ids: List[str], radius: float, w: int, h: int, suggested: bool) -> None:
+        count = len(ids)
+        for idx, mid in enumerate(ids):
+            angle = -math.pi / 2 + (2 * math.pi * idx / count)
+            x = radius * math.cos(angle)
+            y = radius * math.sin(angle)
+            node = nodes_map[mid]
+            _emit_node(node, x, y, w, h, suggested)
+            side_center = _canvas_side(x, y)
+            edge: Dict[str, Any] = {
+                "id": f"e-{memory_id}-{mid}",
+                "fromNode": memory_id,
+                "fromSide": side_center,
+                "toNode": mid,
+                "toSide": _CANVAS_OPPOSITE_SIDE[side_center],
+                "label": "suggested" if suggested else "[[link]]",
+            }
+            if suggested:
+                edge["color"] = "6"
+            canvas_edges.append(edge)
+
+    _emit_ring(hard_ids, 280.0, 280, 140, suggested=False)
+    _emit_ring(suggested_ids, 460.0, 260, 120, suggested=True)
+
+    return {
+        "ok": True,
+        "canvas": {"nodes": canvas_nodes, "edges": canvas_edges},
+        "center": memory_id,
+        "hard_neighbors": len(hard_ids),
+        "suggested_neighbors": len(suggested_ids),
+    }
+
+
+@app.get("/api/memory/canvas")
+async def get_memory_canvas(
+    memory_id: str = Query(...),
+    scope: str = Query(default="all"),
+    workspace_dir: str = Query(default="."),
+) -> Dict[str, Any]:
+    """Export one note's link neighborhood as an Obsidian JSON Canvas document."""
+    clean_mid = sanitize_identifier(memory_id)
+    if not clean_mid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid memory_id format.",
+        )
+    ws = resolve_workspace(workspace_dir)
+    res = await asyncio.to_thread(_fetch_memory_canvas_sync, ws, scope, clean_mid)
     return botex_server.mask_secrets_recursive(res)
 
 

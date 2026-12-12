@@ -363,6 +363,41 @@ export interface BacklinksResponse {
   backlinks: BacklinkItem[]
 }
 
+export interface MemoryCanvasNode {
+  id: string
+  type: string
+  x: number
+  y: number
+  width: number
+  height: number
+  text?: string
+  color?: string
+}
+
+export interface MemoryCanvasEdge {
+  id: string
+  fromNode: string
+  fromSide?: string
+  toNode: string
+  toSide?: string
+  label?: string
+  color?: string
+}
+
+export interface MemoryCanvasDoc {
+  nodes: MemoryCanvasNode[]
+  edges: MemoryCanvasEdge[]
+}
+
+export interface MemoryCanvasResponse {
+  ok: boolean
+  canvas?: MemoryCanvasDoc
+  center?: string
+  hard_neighbors?: number
+  suggested_neighbors?: number
+  error?: string
+}
+
 // ---------------------------------------------------------------------------
 // Analytics (run telemetry aggregated by backend from .agent_analytics.json)
 // ---------------------------------------------------------------------------
