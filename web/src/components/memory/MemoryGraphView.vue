@@ -200,6 +200,18 @@
           </div>
         </div>
       </div>
+      <!-- Export focused node neighborhood as an Obsidian JSON Canvas download -->
+      <button
+        type="button"
+        class="px-2.5 py-1.5 rounded-lg text-xs font-medium border backdrop-blur-md shadow-xl transition flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+        :class="exportState === 'error' ? 'bg-rose-500/20 text-rose-200 border-rose-500/40' : 'bg-botex-900/90 text-slate-300 border-botex-700/80 hover:text-white'"
+        :disabled="!canExportCanvas"
+        :title="t('memory.graph.exportCanvasTitle')"
+        @click="onExportCanvas"
+      >
+        <span class="w-1.5 h-1.5 rounded-full" :class="exportState === 'error' ? 'bg-rose-400' : 'bg-violet-400'" aria-hidden="true"></span>
+        <span>{{ exportState === 'error' ? t('memory.graph.exportCanvasError') : t('memory.graph.exportCanvas') }}</span>
+      </button>
       </div>
       <!-- Controls: Zoom & Fit & Fullscreen Toggle -->
       <div class="flex items-center space-x-1.5 pointer-events-auto shrink-0">
@@ -421,6 +433,7 @@
 import { ref, computed, onMounted, onUnmounted, watch, defineAsyncComponent } from 'vue'
 import { useI18n } from '../../i18n'
 import type { GraphNode, GraphEdge, GraphHealth, MemoryEntry } from '../../api/types'
+import { useMemoryStore } from '../../stores/memory'
 import { computePartition } from './graph/clusters'
 import type { ClusterDefinition, PartitionResult } from './graph/clusters'
 import ProvenanceBadge from './ProvenanceBadge.vue'
@@ -916,6 +929,32 @@ function focusNodeById(id: string) {
   viewportRef.value.focusNode(id)
   const pos = viewportRef.value.nodeViewportPos(id)
   if (pos) tooltipPos.value = pos
+}
+const memoryStore = useMemoryStore()
+const exportState = ref<'idle' | 'busy' | 'error'>('idle')
+const canExportCanvas = computed(() => Boolean(focusedNode.value) && exportState.value !== 'busy')
+let exportResetTimer: ReturnType<typeof setTimeout> | undefined
+async function onExportCanvas() {
+  const id = focusedId.value
+  if (!id || exportState.value === 'busy') return
+  exportState.value = 'busy'
+  const doc = await memoryStore.fetchMemoryCanvas(id)
+  if (!doc) {
+    exportState.value = 'error'
+    clearTimeout(exportResetTimer)
+    exportResetTimer = setTimeout(() => {
+      exportState.value = 'idle'
+    }, 3000)
+    return
+  }
+  const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `${id}.canvas`
+  a.click()
+  URL.revokeObjectURL(url)
+  exportState.value = 'idle'
 }
 function onDocumentPointerDown(evt: Event) {
   if (!showHealthPopover.value) return

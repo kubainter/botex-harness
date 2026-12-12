@@ -19,6 +19,7 @@ import type {
   ChatSessionDetail,
   MemoryGraphResponse,
   BacklinksResponse,
+  MemoryCanvasResponse,
   AnalyticsResponse,
   SkillCatalogItem,
   SkillDetail,
@@ -367,6 +368,13 @@ export const api = {
     if (params?.scope) q.set('scope', params.scope)
     if (params?.workspace_dir) q.set('workspace_dir', params.workspace_dir)
     return request<BacklinksResponse>(`/api/memory/backlinks?${q.toString()}`)
+  },
+
+  async getMemoryCanvas(memoryId: string, params?: { scope?: string; workspace_dir?: string }): Promise<MemoryCanvasResponse> {
+    const q = new URLSearchParams({ memory_id: memoryId })
+    if (params?.scope) q.set('scope', params.scope)
+    if (params?.workspace_dir) q.set('workspace_dir', params.workspace_dir)
+    return request<MemoryCanvasResponse>(`/api/memory/canvas?${q.toString()}`)
   },
 
   async abortChat(sessionId: string, model?: string, provider?: string): Promise<{ ok: boolean }> {

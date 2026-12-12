@@ -1683,6 +1683,142 @@ def test_memory_graph_and_backlinks_endpoints(client, tmp_path):
     assert m1.get("id") in source_ids
 
 
+def test_memory_canvas_endpoint(client, tmp_path):
+    """GET /api/memory/canvas returns a JSON Canvas doc for a note's neighborhood."""
+    m1 = client.post(
+        "/api/memory",
+        json={
+            "workspace_dir": str(tmp_path),
+            "title": "Canvas Center",
+            "content": "Links to [[canvas_neighbor]].",
+            "kind": "decision",
+            "tags": ["alpha"],
+            "scope": "local",
+        },
+    ).json()
+    assert m1.get("ok") is True
+    center_id = m1.get("id")
+
+    m2 = client.post(
+        "/api/memory",
+        json={
+            "workspace_dir": str(tmp_path),
+            "memory_id": "canvas_neighbor",
+            "title": "Canvas Neighbor",
+            "content": "Neighbor body.",
+            "kind": "lesson",
+            "tags": ["beta"],
+            "scope": "local",
+        },
+    ).json()
+    assert m2.get("ok") is True
+
+    resp = client.get(
+        f"/api/memory/canvas?workspace_dir={tmp_path}&memory_id={center_id}&scope=local"
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["center"] == center_id
+    assert data["hard_neighbors"] >= 1
+    canvas = data["canvas"]
+    assert isinstance(canvas["nodes"], list) and isinstance(canvas["edges"], list)
+    node_ids = {n["id"] for n in canvas["nodes"]}
+    assert center_id in node_ids and "canvas_neighbor" in node_ids
+    for n in canvas["nodes"]:
+        assert {"id", "type", "x", "y", "width", "height"}.issubset(n.keys())
+    for e in canvas["edges"]:
+        assert e["fromNode"] == center_id
+        assert e["toNode"] in node_ids
+        assert e["fromSide"] in ("top", "right", "bottom", "left")
+
+
+def test_memory_canvas_unknown_id(client, tmp_path):
+    """Unknown memory_id -> ok:false memory_not_found, never a 500."""
+    client.post(
+        "/api/memory",
+        json={
+            "workspace_dir": str(tmp_path),
+            "title": "Anything",
+            "content": "body",
+            "kind": "context",
+            "tags": [],
+            "scope": "local",
+        },
+    )
+    resp = client.get(
+        f"/api/memory/canvas?workspace_dir={tmp_path}&memory_id=nonexistent_node&scope=local"
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is False
+    assert data["error"] == "memory_not_found"
+
+
+def test_memory_canvas_invalid_id_400(client, tmp_path):
+    """Invalid memory_id format -> 400, mirroring the backlinks endpoint."""
+    resp = client.get(
+        f"/api/memory/canvas?workspace_dir={tmp_path}&memory_id=../../../etc&scope=local"
+    )
+    assert resp.status_code == 400
+
+
+def test_memory_canvas_suggested_exclude_hard_and_survive_metachars(client, tmp_path):
+    """Suggested neighbors exclude already-linked nodes; FTS-metachar tags must not 500."""
+    m1 = client.post(
+        "/api/memory",
+        json={
+            "workspace_dir": str(tmp_path),
+            "title": 'Metachar OR "quoted" - center',
+            "content": "Links to [[meta_linked]]. kubernetes deployment guide.",
+            "kind": "context",
+            "tags": ["meta-tag", "OR"],
+            "scope": "local",
+        },
+    ).json()
+    assert m1.get("ok") is True
+    center_id = m1.get("id")
+
+    client.post(
+        "/api/memory",
+        json={
+            "workspace_dir": str(tmp_path),
+            "memory_id": "meta_linked",
+            "title": "Linked neighbor",
+            "content": "kubernetes deployment guide.",
+            "kind": "context",
+            "tags": ["meta-tag"],
+            "scope": "local",
+        },
+    )
+    client.post(
+        "/api/memory",
+        json={
+            "workspace_dir": str(tmp_path),
+            "title": "Unlinked similar",
+            "content": "completely unrelated cooking recipe.",
+            "kind": "context",
+            "tags": ["meta-tag"],
+            "scope": "local",
+        },
+    )
+
+    resp = client.get(
+        f"/api/memory/canvas?workspace_dir={tmp_path}&memory_id={center_id}&scope=local"
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    canvas = data["canvas"]
+    hard_edges = [e for e in canvas["edges"] if e.get("label") == "[[link]]"]
+    suggested_edges = [e for e in canvas["edges"] if e.get("label") == "suggested"]
+    hard_targets = {e["toNode"] for e in hard_edges}
+    assert "meta_linked" in hard_targets
+    for e in suggested_edges:
+        assert e["toNode"] not in hard_targets
+        assert e.get("color") == "6"
+
+
 def test_get_rate_limits_endpoint(client: TestClient) -> None:
     """GET /api/rate_limits returns live provider bucket stats."""
     resp = client.get("/api/rate_limits")

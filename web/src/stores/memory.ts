@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { api } from '../api/client'
-import type { MemoryEntry, MemoryProjectItem, MemorySaveRequest, MemoryScope, GraphNode, GraphEdge, GraphHealth, BacklinkItem, CuratorStatus, CuratorRunRequest } from '../api/types'
+import type { MemoryEntry, MemoryProjectItem, MemorySaveRequest, MemoryScope, GraphNode, GraphEdge, GraphHealth, BacklinkItem, MemoryCanvasDoc, CuratorStatus, CuratorRunRequest } from '../api/types'
 
 export const useMemoryStore = defineStore('memory', () => {
   const entries = ref<MemoryEntry[]>([])
@@ -220,6 +220,22 @@ export const useMemoryStore = defineStore('memory', () => {
     }
   }
 
+  // Download-only canvas export: returns the doc or null. Null collapses
+  // transport failure, ok:false and missing canvas into one typed outcome —
+  // the caller renders i18n copy only, never server text.
+  async function fetchMemoryCanvas(memoryId: string, scope?: string): Promise<MemoryCanvasDoc | null> {
+    try {
+      const res = await api.getMemoryCanvas(memoryId, { scope: scope || activeScope.value })
+      if (res.ok && res.canvas) {
+        return res.canvas
+      }
+      return null
+    } catch (err) {
+      console.warn('Failed to fetch memory canvas:', err)
+      return null
+    }
+  }
+
   async function fetchCuratorStatus() {
     try {
       const res = await api.getCuratorStatus()
@@ -270,6 +286,7 @@ export const useMemoryStore = defineStore('memory', () => {
     activeBacklinks,
     fetchGraph,
     fetchBacklinks,
+    fetchMemoryCanvas,
     entries,
     projects,
     activeEntry,
