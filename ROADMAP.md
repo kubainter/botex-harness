@@ -441,6 +441,26 @@ rest.
 
 ## Done recently (for reference)
 
+- **Advisor-plan 002 — Memory Vault upgrades (tag `advisor-plan-002`, PR #204):**
+  match-centered `search_memory` previews (word-boundary hit centering; legacy
+  `body[:240]` head fallback byte-identical when no term matches),
+  `GET /api/memory/canvas` Obsidian JSON Canvas 1.0 export (ring layout,
+  hard-linked neighbors + FTS-suggested neighbors degrading to none on MATCH
+  failure, self-links excluded) with a memory-graph export button in the PWA,
+  and curator observability: per-link candidate outcomes
+  (`applied`/`skipped:exists`/`skipped:cap`/`skipped:duplicate`/`failed`),
+  read-before-write `graph_delta`, and a cold-candidates digest in run records.
+- **Advisor-plan 001 — delegation reliability hardening (tag `advisor-plan-001`,
+  PRs #157/#159/#161):** pinned-model failover on provider-class failures
+  (`pinned_failover_mode` / `resolve_pinned_fallback_candidates` in
+  `botex/server/config.py`, `candidate_source` attribution in the engine),
+  pre-flight token budget with quota-aware candidate skip, static +
+  pre-flight content-filter 403 denylist (WS3-min), unverified rollback
+  promoted to hard fail with operator alert, restart resilience / graceful
+  drain (WS5a), and fail-fast on unmappable workspace paths with a
+  post-deploy confirmation sweep. Council deferrals (decisions, not gaps):
+  WS5b interrupted-run ledgering, full runtime-TTL denylist,
+  `turns_exhausted` policy.
 - **Self-Improvement Loop (feat/self-improvement-loop, PRs 1-4):**
   - Telemetry & attribution: `log_run` (`botex/providers/analytics.py`) persists
     masked, non-empty-only fields (`origin`, `recipe`, `routed_tier`,
