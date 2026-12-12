@@ -2056,11 +2056,30 @@ def _is_allowed_origin(origin: str, host: str) -> bool:
     return bool(origin_host) and bool(host_host) and origin_host == host_host
 
 
+_HEALTH_AGENT_FORBIDDEN_DETAIL = (
+    "External health probes are disabled for agents; "
+    "use ops-sentinel brief or bot_consult('ops-sentinel', ...)."
+)
+
+
+def _is_direct_loopback_probe(scope: Scope, headers: dict) -> bool:
+    """True only for a probe that reached the app without a reverse proxy in front.
+
+    Proxies stamp forwarding headers on Internet traffic, so their presence marks
+    the request as external even though the peer address is the proxy's loopback.
+    """
+    client = scope.get("client")
+    client_host = client[0] if client else ""
+    if client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        return False
+    return not any(headers.get(name) for name in (b"x-forwarded-for", b"x-real-ip", b"forwarded"))
+
+
 class CloudAuthMiddleware:
     """ASGI Authentication middleware supporting Zero Friction Local and Strict Cloud modes.
 
     - CORS preflight (OPTIONS) requests pass through unhindered.
-    - /api/health probe passes through unhindered without authentication.
+    - /api/health is anonymous only for direct loopback probes; elsewhere it needs an operator session.
     - If BOTEX_ACCESS_TOKEN / BOTEX_ACCESS_TOKEN_HASH is not configured or empty: allow local unauthenticated requests with a log note.
     - If configured: strictly verify Bearer token via constant-time comparison against token or SHA-256 hash.
     - Normalizes /mcp/messages path to /mcp/messages/ to prevent 307 Temporary Redirects.
@@ -2068,6 +2087,34 @@ class CloudAuthMiddleware:
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
+
+    async def _authorize_health_probe(self, scope: Scope, receive: Receive, send: Send) -> None:
+        headers = dict(scope.get("headers", []))
+        auth_header = headers.get(b"authorization", b"").decode("latin1", errors="ignore")
+        token = auth_header[7:].strip() if auth_header.startswith("Bearer ") else None
+        principal = _principal_for_token(token) if token else ""
+        if headers.get(b"x-agent-id") or principal == "agent":
+            resp = JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": _HEALTH_AGENT_FORBIDDEN_DETAIL},
+            )
+            await resp(scope, receive, send)
+            return
+        if (
+            _is_direct_loopback_probe(scope, headers)
+            or not _is_auth_configured()
+            or verify_gate_cookie(gate_cookie_from_headers(headers))
+            or principal == "operator"
+        ):
+            scope["botex_principal"] = principal or "operator"
+            await self.app(scope, receive, send)
+            return
+        resp = JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={"detail": "Unauthorized: Invalid or missing bearer token"},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+        await resp(scope, receive, send)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -2082,10 +2129,14 @@ class CloudAuthMiddleware:
         raw_path = scope.get("path", "")
         path = raw_path.rstrip("/")
 
-        # Health probes, the gate page, and (when configured) cookie-gated PWA
-        # assets bypass Bearer auth; anonymous static requests redirect to /gate.
-        if path == "/api/health" or path == GATE_PATH:
+        # The gate page and (when configured) cookie-gated PWA assets bypass
+        # Bearer auth; anonymous static requests redirect to /gate.
+        if path == GATE_PATH:
             await self.app(scope, receive, send)
+            return
+
+        if path == "/api/health":
+            await self._authorize_health_probe(scope, receive, send)
             return
 
         is_static_surface = not path.startswith("/api") and not path.startswith("/mcp")

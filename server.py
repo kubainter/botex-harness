@@ -2000,7 +2000,8 @@ async def get_stats(
     )
 
 
-@mcp.tool()
+# Not registered as an MCP tool: it exposes key names and VPS metrics, so it is
+# reserved for local CLI use. Agents read the ops-sentinel brief instead.
 async def check_health(live: bool = False) -> str:
     """Checks BoteX readiness (keys, snapshots, disk). live=True probes each
     provider's /models in parallel — key presence alone proves nothing."""

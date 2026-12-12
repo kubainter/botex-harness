@@ -217,7 +217,7 @@ BoteX can operate as a central HTTP/SSE daemon (`botex/server/server_cloud.py`):
 - **Zero Friction Local / Strict Cloud**:
   - Unauthenticated local mode when `BOTEX_ACCESS_TOKEN` is unset or empty.
   - Constant-time `hmac.compare_digest` Bearer token authentication when `BOTEX_ACCESS_TOKEN` is configured.
-  - Public `GET /api/health` endpoint for Docker and proxy health checks.
+  - `GET /api/health` is anonymous only for direct loopback probes (`http://127.0.0.1:8000/api/health`, no proxy forwarding headers). Requests arriving through a reverse proxy need an operator session (`botex_gate` cookie or operator Bearer token).
 - **Remote MCP (StreamableHTTP & SSE)**: Exposes StreamableHTTP at `/mcp/http` and legacy SSE at `GET /mcp/sse` + `POST /mcp/messages/` with keepalive comments, allowing remote IDEs and cloud orchestrators to connect over WAN.
 - **REST & WebSocket API**:
   - `/api/wallet` & `/api/key/status`: Live credit balance, API key budget limits (`limit_usd`, `spend_usd`, `remaining_usd`, `resets_at`, `free_model_daily_requests`), and `low_budget_warning` (`remaining_usd < $1.00`).
