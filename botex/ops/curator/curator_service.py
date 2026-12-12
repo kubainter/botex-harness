@@ -74,6 +74,8 @@ class CuratorResult:
     degraded_reasons: List[str] = field(default_factory=list)
     orphan_ratio: float = 0.0
     links_applied: int = 0
+    link_candidates_suggested: int = 0
+    cold_candidate_count: int = 0
     batches_processed: int = 0
     truth_clusters_compiled: int = 0
     lessons_promoted: int = 0
@@ -560,28 +562,45 @@ def _apply_recommended_links(
     """Safely apply append-only wikilinks to ``## Related`` with strict project/ledger gates."""
     applied: List[Dict[str, str]] = []
     skipped = 0
+    candidates: List[Dict[str, Any]] = []
     seen_edges = set(existing_edges or ())
 
     for rec in recommended_links:
-        if len(applied) >= max_links:
-            break
         if not isinstance(rec, dict):
             skipped += 1
+            candidates.append(
+                {"source_id": "", "target_id": "", "rationale": "", "outcome": "skipped:invalid"}
+            )
             continue
         src_id = str(rec.get("source_id") or "").strip()
         tgt_id = str(rec.get("target_id") or "").strip()
         rationale = re.sub(r"[\r\n#<>\[\]]+", " ", str(rec.get("rationale") or "")).strip()[:200]
+        base = {"source_id": src_id, "target_id": tgt_id, "rationale": rationale}
 
-        if not src_id or not tgt_id or src_id == tgt_id:
+        if len(applied) >= max_links:
+            # Cap overflow is accounting, not a gate rejection: kept out of the
+            # `skipped` count so applied+skipped stay comparable across runs.
+            candidates.append({**base, "outcome": "skipped:cap"})
+            continue
+
+        outcome = ""
+        if not src_id or not tgt_id:
+            outcome = "skipped:invalid"
+        elif src_id == tgt_id:
+            outcome = "skipped:self"
+        if outcome:
             skipped += 1
+            candidates.append({**base, "outcome": outcome})
             continue
         src_node = node_by_id.get(src_id)
         tgt_node = node_by_id.get(tgt_id)
         if not src_node or not tgt_node:
             skipped += 1
+            candidates.append({**base, "outcome": "skipped:missing_node"})
             continue
         if memory._is_ledger_node(src_node) or memory._is_ledger_node(tgt_node):
             skipped += 1
+            candidates.append({**base, "outcome": "skipped:ledger_node"})
             continue
 
         src_proj = memory._normalize_project_slug(src_node.get("project"))
@@ -595,10 +614,12 @@ def _apply_recommended_links(
         )
         if not (same_project or cross_project_ok):
             skipped += 1
+            candidates.append({**base, "outcome": "skipped:project_gate"})
             continue
 
         if (src_id, tgt_id) in seen_edges:
             skipped += 1
+            candidates.append({**base, "outcome": "skipped:duplicate"})
             continue
 
         line = f"- [[{tgt_id}]] — {rationale}" if rationale else f"- [[{tgt_id}]]"
@@ -613,10 +634,100 @@ def _apply_recommended_links(
         if patch_res.get("ok"):
             seen_edges.add((src_id, tgt_id))
             applied.append({"source_id": src_id, "target_id": tgt_id})
+            candidates.append({**base, "outcome": "applied"})
         else:
             skipped += 1
+            candidates.append({**base, "outcome": "skipped:patch_failed"})
 
-    return {"applied": len(applied), "skipped": skipped, "applied_links": applied}
+    return {
+        "applied": len(applied),
+        "skipped": skipped,
+        "applied_links": applied,
+        "candidates": candidates,
+    }
+
+
+def _compute_cold_candidates(
+    all_nodes: List[Dict[str, Any]],
+    edges: List[Dict[str, Any]],
+    now_ts: float,
+    cold_after_s: float = 60 * 86400,
+    recent_s: float = 7 * 86400,
+    limit: int = 10,
+) -> List[Dict[str, Any]]:
+    """Cold-but-relevant digest: active notes untouched for ``cold_after_s``
+    that share a topic tag or project with the last ``recent_s`` of activity.
+    Deterministic by design — no LLM, no embeddings, no auto-linking."""
+    if not all_nodes:
+        return []
+    from botex.ops.curator.tag_taxonomy import _substantive_tokens
+
+    def _mtime(node: Dict[str, Any]) -> float:
+        try:
+            return float(node.get("mtime") or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    degree: Dict[str, int] = {}
+    for e in edges or []:
+        s = str(e.get("source") or "")
+        t = str(e.get("target") or "")
+        if s:
+            degree[s] = degree.get(s, 0) + 1
+        if t:
+            degree[t] = degree.get(t, 0) + 1
+
+    recent_tags: set[str] = set()
+    recent_projects: set[str] = set()
+    for n in all_nodes:
+        mt = _mtime(n)
+        if mt <= 0 or (now_ts - mt) > recent_s:
+            continue
+        if memory._is_ledger_node(n) or _has_temp_handoff_tag(n):
+            continue
+        _path_tags, topic_tags = _substantive_tokens(list(n.get("tags") or []))
+        recent_tags.update(topic_tags)
+        proj = str(n.get("project") or "").strip()
+        if proj:
+            recent_projects.add(proj)
+
+    scored: List[Tuple[int, str, Dict[str, Any]]] = []
+    for n in all_nodes:
+        if str(n.get("status") or "").strip().lower() != "active":
+            continue
+        if n.get("compiled_truth"):
+            continue
+        if memory._is_ledger_node(n) or _has_temp_handoff_tag(n):
+            continue
+        mt = _mtime(n)
+        if mt <= 0 or (now_ts - mt) <= cold_after_s:
+            continue
+        _path_tags, topic_tags = _substantive_tokens(list(n.get("tags") or []))
+        shared = len(topic_tags & recent_tags)
+        proj = str(n.get("project") or "").strip()
+        same_project = bool(proj and proj in recent_projects)
+        if not shared and not same_project:
+            continue
+        score = 2 * shared + (1 if same_project else 0)
+        nid = str(n.get("id") or "")
+        scored.append(
+            (
+                score,
+                nid,
+                {
+                    "id": nid,
+                    "title": str(n.get("title") or nid),
+                    "kind": str(n.get("kind") or "context"),
+                    "project": proj,
+                    "age_days": int(round((now_ts - mt) / 86400)),
+                    "shared_tags": sorted(topic_tags & recent_tags),
+                    "same_project_focus": same_project,
+                    "degree": degree.get(nid, 0),
+                },
+            )
+        )
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [item for _score, _nid, item in scored[: max(int(limit), 1)]]
 
 
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
@@ -2874,6 +2985,7 @@ class CuratorService:
 
             # 6b. Safe Autonomous Append-Only Linking (claude-obsidian / gbrain style)
             links_applied = 0
+            link_candidates: List[Dict[str, Any]] = []
             if apply_links and analysis.get("recommended_links"):
                 node_by_id = {
                     str(n.get("id")): n
@@ -2894,6 +3006,7 @@ class CuratorService:
                 links_applied = int(link_res.get("applied", 0))
                 analysis["links_applied"] = links_applied
                 analysis["applied_links"] = link_res.get("applied_links", [])
+                link_candidates = list(link_res.get("candidates") or [])
                 if links_applied > 0:
                     health = memory.find_graph_health(workspace_dir=str(self.ws_path), scope=scope)
                     orphans = health.get("orphans") or health.get("orphan_nodes", [])
@@ -2902,6 +3015,18 @@ class CuratorService:
                     total_edges = health.get("total_edges", 0)
                     all_vault_nodes = health.get("all_nodes") or all_vault_nodes
                     is_healthy = health.get("is_healthy", True)
+            elif analysis.get("recommended_links"):
+                for rec in analysis.get("recommended_links") or []:
+                    if isinstance(rec, dict):
+                        link_candidates.append(
+                            {
+                                "source_id": str(rec.get("source_id") or "").strip(),
+                                "target_id": str(rec.get("target_id") or "").strip(),
+                                "rationale": "",
+                                "outcome": "suggested",
+                            }
+                        )
+            analysis["link_candidates"] = link_candidates
 
             # 6b-2. Autonomous Compiled Truth Synthesis (Phase B)
             truth_clusters_compiled = 0
@@ -3018,11 +3143,45 @@ class CuratorService:
             telegram_res = self.notifier.notify_curator_run(report_payload, force_notify=force_tele)
 
             # 9. Persist Run History Record & Latest Status
+            # graph_delta reads the PREVIOUS status.json before it is
+            # overwritten below; missing/malformed payloads degrade to
+            # per-field None, never a failed run.
+            prev_status_payload: Dict[str, Any] = {}
+            try:
+                if self.status_file.exists():
+                    loaded = json.loads(self.status_file.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        prev_status_payload = loaded
+            except Exception:
+                prev_status_payload = {}
+
+            def _int_delta(current: int, prev_key: str) -> Optional[int]:
+                prev_val = prev_status_payload.get(prev_key)
+                if isinstance(prev_val, bool) or not isinstance(prev_val, (int, float)):
+                    return None
+                return int(current - int(prev_val))
+
+            graph_delta = {
+                "delta_nodes": _int_delta(total_nodes, "total_nodes"),
+                "delta_edges": _int_delta(total_edges, "total_edges"),
+                "delta_orphans": _int_delta(len(orphans), "orphan_count"),
+                "delta_broken": _int_delta(len(broken), "broken_count"),
+            }
+            analysis["graph_delta"] = graph_delta
+
+            cold_candidates = _compute_cold_candidates(
+                all_nodes=list(all_vault_nodes or []),
+                edges=list(health.get("edges") or []),
+                now_ts=time.time(),
+            )
+            analysis["cold_candidates"] = cold_candidates
+
             run_record = {
                 **report_payload,
                 "timestamp": now_dt.isoformat(),
                 "beacon_path": beacon_path,
                 "analysis": analysis,
+                "graph_delta": graph_delta,
                 "telegram": telegram_res,
                 "status": "COMPLETED",
             }
@@ -3048,6 +3207,20 @@ class CuratorService:
                 "orphan_count": len(orphans),
                 "broken_count": len(broken),
                 "links_applied": links_applied,
+                "link_candidates_applied": links_applied,
+                "link_candidates_suggested": sum(
+                    1 for c in link_candidates if c.get("outcome") == "suggested"
+                ),
+                "link_candidates_preview": [
+                    {
+                        "source_id": c.get("source_id"),
+                        "target_id": c.get("target_id"),
+                        "outcome": c.get("outcome"),
+                    }
+                    for c in link_candidates[:10]
+                ],
+                "graph_delta": graph_delta,
+                "cold_candidate_count": len(cold_candidates),
                 "truth_clusters_compiled": truth_clusters_compiled,
                 "batches_processed": batches_processed,
                 "lessons_promoted": int(promotion_stats.get("promoted", 0)),
@@ -3086,6 +3259,10 @@ class CuratorService:
                 degraded_reasons=assess["degraded_reasons"],
                 orphan_ratio=assess["orphan_ratio"],
                 links_applied=links_applied,
+                link_candidates_suggested=sum(
+                    1 for c in link_candidates if c.get("outcome") == "suggested"
+                ),
+                cold_candidate_count=len(cold_candidates),
                 batches_processed=batches_processed,
                 truth_clusters_compiled=truth_clusters_compiled,
                 lessons_promoted=int(promotion_stats.get("promoted", 0)),

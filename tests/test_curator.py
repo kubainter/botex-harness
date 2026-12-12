@@ -291,6 +291,240 @@ async def test_curator_full_cycle_and_zero_bloat(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# 3c. Curator observability: link-candidate outcomes, graph delta, cold digest
+# ---------------------------------------------------------------------------
+
+
+def test_apply_recommended_links_candidate_outcomes(tmp_path):
+    """Per-candidate outcomes: applied, duplicate, ledger_node, invalid, cap."""
+    from botex.ops.curator.curator_service import _apply_recommended_links
+
+    ws = tmp_path / "workspace"
+    ws.mkdir(parents=True, exist_ok=True)
+    save_memory(
+        workspace_dir=str(ws),
+        memory_id="src_note",
+        title="Source",
+        content="Source body.",
+        kind="lesson",
+        tags=["alpha"],
+    )
+    save_memory(
+        workspace_dir=str(ws),
+        memory_id="tgt_note",
+        title="Target",
+        content="Target body.",
+        kind="lesson",
+        tags=["alpha"],
+    )
+    save_memory(
+        workspace_dir=str(ws),
+        memory_id="other_note",
+        title="Other",
+        content="Other body.",
+        kind="lesson",
+        tags=["alpha"],
+    )
+    node_by_id = {
+        "src_note": {
+            "id": "src_note",
+            "project": "",
+            "kind": "lesson",
+            "status": "active",
+            "confidence": 1.0,
+        },
+        "tgt_note": {
+            "id": "tgt_note",
+            "project": "",
+            "kind": "lesson",
+            "status": "active",
+            "confidence": 1.0,
+        },
+        "other_note": {
+            "id": "other_note",
+            "project": "",
+            "kind": "lesson",
+            "status": "active",
+            "confidence": 1.0,
+        },
+        "ledger_note": {
+            "id": "ledger_note",
+            "project": "",
+            "kind": "lesson",
+            "status": "deprecated",
+        },
+    }
+    recs = [
+        {"source_id": "src_note", "target_id": "tgt_note", "rationale": "same topic"},
+        {"source_id": "src_note", "target_id": "other_note", "rationale": "dup edge"},
+        {"source_id": "src_note", "target_id": "ledger_note", "rationale": "ledger"},
+        {"source_id": "", "target_id": "tgt_note", "rationale": "bad"},
+        "not-a-dict",
+        {"source_id": "other_note", "target_id": "tgt_note", "rationale": "over cap"},
+    ]
+    res = _apply_recommended_links(
+        workspace_dir=str(ws),
+        recommended_links=recs,
+        node_by_id=node_by_id,
+        existing_edges={("src_note", "other_note")},
+        max_links=1,
+    )
+    outcomes = [c["outcome"] for c in res["candidates"]]
+    assert outcomes[0] == "applied"
+    assert outcomes[1] == "skipped:cap"  # cap reached after first apply
+    assert outcomes[2] == "skipped:cap"
+    assert outcomes[3] == "skipped:cap"
+    assert outcomes[4] == "skipped:invalid"
+    assert outcomes[5] == "skipped:cap"
+    assert res["applied"] == 1
+    # cap outcomes are accounting, not gate rejections
+    assert res["skipped"] == 1
+
+    res_dup = _apply_recommended_links(
+        workspace_dir=str(ws),
+        recommended_links=[
+            {"source_id": "src_note", "target_id": "other_note", "rationale": "dup"},
+            {"source_id": "src_note", "target_id": "ledger_note", "rationale": "ledger"},
+        ],
+        node_by_id=node_by_id,
+        existing_edges={("src_note", "other_note")},
+        max_links=10,
+    )
+    outcomes_dup = [c["outcome"] for c in res_dup["candidates"]]
+    assert outcomes_dup == ["skipped:duplicate", "skipped:ledger_node"]
+
+
+def test_compute_cold_candidates():
+    """Cold-note digest: relevance overlap, exclusions, cap, determinism."""
+    from botex.ops.curator.curator_service import _compute_cold_candidates
+
+    now = 1_800_000_000.0
+    day = 86400.0
+
+    def node(nid, age_days, tags, project="", status="active", compiled=False, kind="context"):
+        return {
+            "id": nid,
+            "title": nid.title(),
+            "kind": kind,
+            "status": status,
+            "compiled_truth": compiled,
+            "tags": tags,
+            "project": project,
+            "mtime": now - age_days * day,
+        }
+
+    all_nodes = [
+        node("recent_focus", 1, ["kubernetes", "deployment"], project="infra"),
+        node("cold_relevant_tag", 90, ["kubernetes"], project=""),
+        node("cold_relevant_project", 90, ["unrelated"], project="infra"),
+        node("cold_irrelevant", 90, ["cooking"], project="kitchen"),
+        node("recent_not_cold", 2, ["kubernetes"], project="infra"),
+        node("cold_deprecated", 90, ["kubernetes"], status="deprecated"),
+        node("cold_compiled", 90, ["kubernetes"], compiled=True),
+        node("cold_handoff", 90, ["kubernetes", "temp-handoff"]),
+    ]
+    edges = [{"source": "recent_focus", "target": "cold_relevant_tag"}]
+    res = _compute_cold_candidates(all_nodes, edges, now)
+    ids = [c["id"] for c in res]
+    assert "cold_relevant_tag" in ids
+    assert "cold_relevant_project" in ids
+    assert "cold_irrelevant" not in ids
+    assert "recent_not_cold" not in ids
+    assert "cold_deprecated" not in ids
+    assert "cold_compiled" not in ids
+    assert "cold_handoff" not in ids
+    by_id = {c["id"]: c for c in res}
+    assert by_id["cold_relevant_tag"]["degree"] == 1
+    assert by_id["cold_relevant_tag"]["age_days"] == 90
+    assert "kubernetes" in by_id["cold_relevant_tag"]["shared_tags"]
+    assert by_id["cold_relevant_project"]["same_project_focus"] is True
+    # tag overlap (score 2+) outranks project-only (score 1)
+    assert ids.index("cold_relevant_tag") < ids.index("cold_relevant_project")
+    # cap
+    many = [node(f"cold_{i}", 90, ["kubernetes"]) for i in range(30)] + [
+        node("recent_focus", 1, ["kubernetes"])
+    ]
+    assert len(_compute_cold_candidates(many, [], now, limit=10)) == 10
+    # empty input
+    assert _compute_cold_candidates([], [], now) == []
+
+
+@pytest.mark.anyio
+async def test_curator_observability_status_and_graph_delta(tmp_path, monkeypatch):
+    """status.json carries link-candidate/cold/graph_delta fields; deltas are
+    None on first run and computed on the second; a pre-change status payload
+    missing delta sources degrades to per-field None (council amendment 5)."""
+    ws = tmp_path / "workspace"
+    ws.mkdir(parents=True, exist_ok=True)
+    mem_dir = ws / ".botex" / "memory"
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    for var in (
+        "NVIDIA_API_KEY",
+        "OPENROUTER_API_KEY",
+        "OPENROUTER_API_FREE_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "LOCAL_LLM_URL",
+        "TELEGRAM_BOT_TOKEN",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    save_memory(
+        workspace_dir=str(ws),
+        memory_id="n1",
+        title="N1",
+        content="Uses [[n2]].",
+        kind="decision",
+        tags=["arch"],
+    )
+    save_memory(
+        workspace_dir=str(ws),
+        memory_id="n2",
+        title="N2",
+        content="Body two.",
+        kind="context",
+        tags=["arch"],
+    )
+
+    service = CuratorService(workspace_dir=str(ws))
+    res1 = await service.run(scope="local", force=True)
+    assert res1.status == "COMPLETED"
+    assert hasattr(res1, "link_candidates_suggested")
+    assert hasattr(res1, "cold_candidate_count")
+
+    status_file = ws / ".botex" / "curator" / "status.json"
+    s1 = json.loads(status_file.read_text(encoding="utf-8"))
+    for key in (
+        "link_candidates_applied",
+        "link_candidates_suggested",
+        "link_candidates_preview",
+        "graph_delta",
+        "cold_candidate_count",
+    ):
+        assert key in s1, key
+    assert s1["graph_delta"]["delta_nodes"] is None
+    assert s1["graph_delta"]["delta_edges"] is None
+
+    time.sleep(0.05)
+    res2 = await service.run(scope="local", force=True)
+    assert res2.status == "COMPLETED"
+    s2 = json.loads(status_file.read_text(encoding="utf-8"))
+    assert isinstance(s2["graph_delta"]["delta_nodes"], int)
+    assert isinstance(s2["graph_delta"]["delta_edges"], int)
+    assert s2["graph_delta"]["delta_nodes"] >= 0
+
+    # Pre-change payload missing delta source fields -> per-field None, never a crash
+    status_file.write_text(json.dumps({"total_nodes": s2["total_nodes"]}), encoding="utf-8")
+    time.sleep(0.05)
+    res3 = await service.run(scope="local", force=True)
+    assert res3.status == "COMPLETED"
+    s3 = json.loads(status_file.read_text(encoding="utf-8"))
+    assert s3["graph_delta"]["delta_nodes"] == 0  # total_nodes present in fake payload
+    assert s3["graph_delta"]["delta_edges"] is None  # missing -> None
+    assert s3["graph_delta"]["delta_orphans"] is None
+
+
+# ---------------------------------------------------------------------------
 # 4. Multi-Tier Fallback Tests
 # ---------------------------------------------------------------------------
 
