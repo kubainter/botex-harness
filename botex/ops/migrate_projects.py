@@ -213,7 +213,7 @@ def consolidate_mangled_windows_dirs(
 
     On a POSIX gateway host a Windows ``workspace_dir`` (``C:\\...``) lands as a
     single directory name under the botex root, e.g.
-    ``/opt/botex/C:\\Users\\kubai\\.ai\\harness``. Notes under its
+    ``/opt/botex/C:\\Users\\dev\\.ai\\harness``. Notes under its
     ``.botex/memory`` are unreachable from every scope; relocate them into the
     global vault with ``scope: global`` frontmatter.
     """
