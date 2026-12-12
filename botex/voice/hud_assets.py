@@ -50,7 +50,6 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
   .hud-shell {{
     width: 100%;
     height: 100%;
-    padding: 6px 16px 16px 16px;
     background: var(--chroma-key);
     display: flex;
     align-items: flex-start;
@@ -58,9 +57,11 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
   }}
   .hud-surface {{
     position: relative;
+    width: 100%;
+    height: 100%;
     background: var(--surface);
-    border: 1px solid var(--border);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    border: none;
+    box-shadow: none;
     color: var(--ink);
     overflow: hidden;
     opacity: 1;
@@ -69,7 +70,6 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
     transition:
       opacity 220ms cubic-bezier(0.16, 1, 0.3, 1),
       transform 220ms cubic-bezier(0.16, 1, 0.3, 1),
-      width 220ms cubic-bezier(0.16, 1, 0.3, 1),
       border-radius 220ms cubic-bezier(0.16, 1, 0.3, 1),
       padding 220ms cubic-bezier(0.16, 1, 0.3, 1);
   }}
@@ -82,12 +82,10 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
       transform 140ms ease-in;
   }}
   .hud-surface[data-mode="pill"] {{
-    width: 280px;
     border-radius: 999px;
     padding: 8px 14px 8px 10px;
   }}
   .hud-surface[data-mode="card"] {{
-    width: 432px;
     border-radius: 16px;
     padding: 12px 16px;
   }}
@@ -346,12 +344,25 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
     pillEl.textContent = theme.label;
   }}
 
-  function callApi(method) {{
+  function callApi(method, arg) {{
     try {{
       if (window.pywebview && window.pywebview.api && typeof window.pywebview.api[method] === "function") {{
-        window.pywebview.api[method]();
+        window.pywebview.api[method](arg);
       }}
     }} catch (_err) {{}}
+  }}
+
+  let lastReportedHeight = 0;
+  function reportSurfaceHeight() {{
+    const rect = surfaceEl.getBoundingClientRect();
+    const h = Math.round(rect.height);
+    if (h > 0 && h !== lastReportedHeight) {{
+      lastReportedHeight = h;
+      callApi("postSurfaceResize", String(h));
+    }}
+  }}
+  if (window.ResizeObserver) {{
+    new window.ResizeObserver(reportSurfaceHeight).observe(surfaceEl);
   }}
 
   document.getElementById("btnConfirm").addEventListener("click", () => callApi("confirm"));
@@ -452,6 +463,7 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
       surfaceEl.classList.add("hidden");
       targetRms = 0;
       isSpeaking = false;
+      lastReportedHeight = 0;
     }}
   }};
 

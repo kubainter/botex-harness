@@ -8,19 +8,25 @@ from typing import Any, List
 from botex.voice.hud_assets import HUD_CSP, build_hud_html
 from botex.voice.osd_tk import TransientOSD
 from botex.voice.osd_webview import (
+    CARD_HEIGHT,
+    CARD_RADIUS,
+    CARD_WIDTH,
     HUD_TOP_MARGIN,
     HUD_WIDTH,
-    LWA_COLORKEY,
-    TRANSPARENT_KEY_COLORREF,
-    TRANSPARENT_KEY_HEX,
+    PILL_HEIGHT,
+    PILL_RADIUS,
+    PILL_WIDTH,
+    SURFACE_RESIZE_DEBOUNCE_S,
     WS_EX_LAYERED,
     WS_EX_TRANSPARENT,
     HoverPeekController,
     WebViewOSD,
+    WindowRegionController,
     _compute_window_position,
     _HudJsApi,
     apply_click_through_exstyle,
-    apply_transparent_colorkey,
+    apply_window_region,
+    compute_hud_geometry,
     create_osd,
     normalize_osd_backend,
     normalize_osd_position,
@@ -32,7 +38,8 @@ from botex.voice.types import OSDContractCard, VoiceEventName
 class _FakeUser32:
     def __init__(self, initial: int = 0) -> None:
         self.style = initial
-        self.layered_calls: List[tuple[int, int, int, int]] = []
+        self.pos_calls: List[tuple[int, int, int, int, int]] = []
+        self.rgn_calls: List[tuple[int, int, bool]] = []
 
     def GetWindowLongW(self, _hwnd: int, _index: int) -> int:
         return self.style
@@ -41,8 +48,29 @@ class _FakeUser32:
         self.style = value
         return value
 
-    def SetLayeredWindowAttributes(self, hwnd: int, key: int, alpha: int, flags: int) -> int:
-        self.layered_calls.append((hwnd, key, alpha, flags))
+    def SetWindowPos(
+        self, hwnd: int, _after: int, x: int, y: int, w: int, h: int, _flags: int
+    ) -> int:
+        self.pos_calls.append((hwnd, x, y, w, h))
+        return 1
+
+    def SetWindowRgn(self, hwnd: int, region: int, redraw: bool) -> int:
+        self.rgn_calls.append((hwnd, region, redraw))
+        return 1
+
+
+class _FakeGdi32:
+    def __init__(self) -> None:
+        self.regions_created: List[tuple[int, int, int, int]] = []
+        self.deleted: List[int] = []
+
+    def CreateRoundRectRgn(self, x1: int, y1: int, x2: int, y2: int, rw: int, rh: int) -> int:
+        handle = 1000 + len(self.regions_created)
+        self.regions_created.append((x2, y2, rw, rh))
+        return handle
+
+    def DeleteObject(self, region: int) -> int:
+        self.deleted.append(region)
         return 1
 
 
@@ -310,10 +338,111 @@ def test_hud_js_api_listen_callback_and_no_dwm_border_on_transparent_window():
     assert not hasattr(mod, "apply_win11_rounded_corners")
 
 
-def test_apply_transparent_colorkey_sets_layered_and_chroma_key():
-    user32 = _FakeUser32(initial=0x08000000)
-    ok = apply_transparent_colorkey(99, user32=user32)
+def test_compute_hud_geometry_pill_and_card_modes():
+    pill = compute_hud_geometry("pill", screen_w=1920)
+    assert pill == {
+        "x": (1920 - PILL_WIDTH) // 2,
+        "y": HUD_TOP_MARGIN,
+        "w": PILL_WIDTH,
+        "h": PILL_HEIGHT,
+        "radius": PILL_RADIUS,
+    }
+
+    card = compute_hud_geometry("card", surface_height=120, screen_w=1920)
+    assert card["w"] == CARD_WIDTH
+    assert card["h"] == 120
+    assert card["radius"] == CARD_RADIUS
+    assert card["x"] == (1920 - CARD_WIDTH) // 2
+
+    # Unknown mode falls back to pill; card without height falls back to CARD_HEIGHT
+    assert compute_hud_geometry("weird")["w"] == PILL_WIDTH
+    assert compute_hud_geometry("card")["h"] == CARD_HEIGHT
+    # Card never shrinks below the pill height
+    assert compute_hud_geometry("card", surface_height=10)["h"] == PILL_HEIGHT
+
+
+def test_apply_window_region_moves_and_clips_window():
+    user32 = _FakeUser32()
+    gdi32 = _FakeGdi32()
+    ok = apply_window_region(
+        77,
+        x=100,
+        y=8,
+        w=PILL_WIDTH,
+        h=PILL_HEIGHT,
+        radius=PILL_RADIUS,
+        user32=user32,
+        gdi32=gdi32,
+    )
     assert ok is True
-    assert user32.style & WS_EX_LAYERED
-    assert user32.layered_calls == [(99, TRANSPARENT_KEY_COLORREF, 255, LWA_COLORKEY)]
-    assert TRANSPARENT_KEY_HEX in build_hud_html()
+    assert user32.pos_calls == [(77, 100, 8, PILL_WIDTH, PILL_HEIGHT)]
+    assert gdi32.regions_created == [(PILL_WIDTH, PILL_HEIGHT, PILL_RADIUS, PILL_RADIUS)]
+    assert len(user32.rgn_calls) == 1
+    # Region handle handed to the system must not be deleted on success
+    assert gdi32.deleted == []
+
+    assert apply_window_region(0, x=0, y=0, w=10, h=10, radius=4) is False
+
+
+def test_window_region_controller_debounce_and_surface_resize_flow():
+    calls: List[dict] = []
+    clock = [0.0]
+    ctrl = WindowRegionController(
+        hwnd=1,
+        screen_w=1920,
+        region_fn=lambda hwnd, **geo: calls.append(geo) or True,
+        monotonic=lambda: clock[0],
+    )
+
+    # Pill request applies immediately (even before debounce window elapsed)
+    ctrl.request("pill")
+    assert len(calls) == 1
+    assert calls[0]["w"] == PILL_WIDTH
+
+    # Card request without measured height is debounced until poll()
+    ctrl.request("card")
+    assert len(calls) == 1
+    clock[0] += SURFACE_RESIZE_DEBOUNCE_S
+    ctrl.poll()
+    assert len(calls) == 2
+    assert calls[1]["w"] == CARD_WIDTH
+    assert calls[1]["h"] == CARD_HEIGHT
+
+    # Card with a measured surface height applies immediately
+    ctrl.request("card", surface_height=132)
+    assert len(calls) == 3
+    assert calls[2]["h"] == 132
+
+    # Duplicate request is a no-op
+    ctrl.request("card", surface_height=132)
+    assert len(calls) == 3
+
+    # reset() forces the next request to re-apply
+    ctrl.reset()
+    ctrl.request("card", surface_height=132)
+    assert len(calls) == 4
+
+
+def test_surface_resize_event_flows_from_js_api_through_drain():
+    events: List[str] = []
+    api = _HudJsApi(on_surface_resize=lambda h: events.append(h))
+    api.post_surface_resize("132")
+    assert events == ["132"]
+
+    osd = WebViewOSD(auto_hide_ms=0)
+    win = _FakeWindow()
+    osd._window = win
+    osd._surface_mode = "card"
+    applied: List[dict] = []
+    osd._region = WindowRegionController(
+        hwnd=1,
+        screen_w=1920,
+        region_fn=lambda hwnd, **geo: applied.append(geo) or True,
+    )
+    osd.post_card(OSDContractCard(state=VoiceEventName.LISTENING, title="Mic"))
+    osd._queue.put(("resize", "150"))
+    osd.drain_once()
+    assert osd._surface_mode == "card"
+    assert any(geo["h"] == 150 for geo in applied)
+    # Card render forces the debounced card geometry, resize refines the height
+    assert any(geo["w"] == CARD_WIDTH for geo in applied)

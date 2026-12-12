@@ -54,13 +54,22 @@ _OSD_POSITION_MAP: Dict[str, str] = {
 GWL_EXSTYLE = -20
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_LAYERED = 0x00080000
-LWA_COLORKEY = 0x00000001
-TRANSPARENT_KEY_HEX = "#010203"
-TRANSPARENT_KEY_COLORREF = 0x00030201  # Win32 COLORREF is 0x00BBGGRR for #010203
 
-HUD_WIDTH = 480
-HUD_HEIGHT = 216
+# Window geometry per HUD mode. The physical pywebview window is resized to
+# match the rendered surface exactly, so no transparent background pixels are
+# ever composited (WebView2 renders via a DirectComposition child HWND which
+# ignores Win32 per-pixel transparency on the parent WinForms window).
+PILL_WIDTH = 280
+PILL_HEIGHT = 48
+CARD_WIDTH = 432
+CARD_HEIGHT = 216
+PILL_RADIUS = 24
+CARD_RADIUS = 16
+
+HUD_WIDTH = CARD_WIDTH
+HUD_HEIGHT = CARD_HEIGHT
 HUD_TOP_MARGIN = 8
+SURFACE_RESIZE_DEBOUNCE_S = 0.1
 _DEFAULT_LEVEL_PUSH_INTERVAL_S = 1.0 / 30.0
 
 DEFAULT_HOVER_DWELL_MS = 180
@@ -169,31 +178,149 @@ def apply_click_through_exstyle(hwnd: int, *, click_through: bool, user32: Any =
     return updated
 
 
-def apply_transparent_colorkey(
+def compute_hud_geometry(
+    mode: str,
+    *,
+    surface_height: Optional[int] = None,
+    screen_w: int = 1920,
+    position: str = "top_center",
+    anchor_x: Optional[int] = None,
+    anchor_y: Optional[int] = None,
+) -> Dict[str, int]:
+    """Compute `(x, y, w, h, radius)` for the physical HUD window in `mode`.
+
+    `pill` maps to the floating pill (280x48, fully rounded); `card` maps to
+    the morphing card (432 x measured surface height). `screen_w`/`position`
+    only matter when no explicit anchor is provided.
+    """
+    if mode == "card":
+        w = CARD_WIDTH
+        h = max(PILL_HEIGHT, int(surface_height or CARD_HEIGHT))
+        radius = CARD_RADIUS
+    else:
+        w = PILL_WIDTH
+        h = PILL_HEIGHT
+        radius = PILL_RADIUS
+    x = int(anchor_x) if anchor_x is not None else max(16, (screen_w - w) // 2)
+    y = int(anchor_y) if anchor_y is not None else HUD_TOP_MARGIN
+    return {"x": x, "y": y, "w": w, "h": h, "radius": radius}
+
+
+def apply_window_region(
     hwnd: int,
     *,
-    colorref: int = TRANSPARENT_KEY_COLORREF,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    radius: int,
     user32: Any = None,
+    gdi32: Any = None,
 ) -> bool:
-    """Punch out `TRANSPARENT_KEY_HEX` pixels on `hwnd` via Win32 `LWA_COLORKEY`.
+    """Resize/move `hwnd` to `(x, y, w, h)` and clip it to a rounded rect.
 
-    On Windows 11 WinForms + WebView2, `pywebview`'s `transparent=True` leaves an
-    opaque Form background when combined with `hidden=True`/`WS_EX_LAYERED`. Setting
-    a unique chroma key (`#010203`) with `SetLayeredWindowAttributes(..., LWA_COLORKEY)`
-    makes every pixel outside the floating pill/card 100% invisible and click-through.
+    `SetWindowRgn` cuts the window at the DWM compositor level, independent of
+    the WebView2 DirectComposition child HWND, so no opaque rectangular
+    background can ever appear around the pill/card. A radius >= w/2 yields a
+    pill shape.
     """
     if not hwnd:
         return False
-    if user32 is None:
+    if user32 is None or gdi32 is None:
         if sys.platform != "win32":
             return False
         import ctypes
 
-        user32 = ctypes.windll.user32
-    current = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE))
-    if not (current & WS_EX_LAYERED):
-        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, current | WS_EX_LAYERED)
-    return bool(user32.SetLayeredWindowAttributes(hwnd, int(colorref), 255, LWA_COLORKEY))
+        user32 = user32 or ctypes.windll.user32
+        gdi32 = gdi32 or ctypes.windll.gdi32
+    region = int(gdi32.CreateRoundRectRgn(0, 0, int(w), int(h), int(radius), int(radius)))
+    if not region:
+        return False
+    moved = bool(user32.SetWindowPos(hwnd, 0, int(x), int(y), int(w), int(h), 0x0004))
+    combined = moved and bool(user32.SetWindowRgn(hwnd, region, True))
+    if not combined:
+        gdi32.DeleteObject(region)
+    # On success the region is owned by the system; SetWindowRgn consumed it.
+    return combined
+
+
+class WindowRegionController:
+    """Debounced window shape driver: HUD mode -> physical geometry + region."""
+
+    def __init__(
+        self,
+        *,
+        hwnd: int = 0,
+        screen_w: int = 1920,
+        position: str = "top_center",
+        region_fn: Callable[..., bool] = apply_window_region,
+        geometry_fn: Callable[..., Dict[str, int]] = compute_hud_geometry,
+        monotonic: Callable[[], float] = time.monotonic,
+        debounce_s: float = SURFACE_RESIZE_DEBOUNCE_S,
+    ) -> None:
+        self._hwnd = int(hwnd)
+        self._screen_w = int(screen_w)
+        self._position = str(position)
+        self._region_fn = region_fn
+        self._geometry_fn = geometry_fn
+        self._monotonic = monotonic
+        self._debounce_s = max(0.0, float(debounce_s))
+        self._pending: Optional[Dict[str, int]] = None
+        self._last_applied: Optional[Dict[str, int]] = None
+        self._last_push_ts = 0.0
+
+    @property
+    def hwnd(self) -> int:
+        return self._hwnd
+
+    def set_hwnd(self, hwnd: int) -> None:
+        self._hwnd = int(hwnd)
+
+    def set_screen_width(self, screen_w: int) -> None:
+        self._screen_w = int(screen_w)
+
+    def request(self, mode: str, *, surface_height: Optional[int] = None) -> None:
+        """Queue a shape request; `card` with `surface_height=None` debounces."""
+        geometry = self._geometry_fn(
+            mode,
+            surface_height=surface_height,
+            screen_w=self._screen_w,
+            position=self._position,
+        )
+        if geometry == self._last_applied:
+            return
+        if mode == "card" and surface_height is None:
+            self._pending = geometry
+            return
+        self._pending = geometry
+        self.apply_now()
+
+    def poll(self) -> None:
+        """Apply a pending debounced geometry once the debounce window elapsed."""
+        if self._pending is None:
+            return
+        if (self._monotonic() - self._last_push_ts) >= self._debounce_s:
+            self.apply_now()
+
+    def apply_now(self) -> bool:
+        geometry = self._pending
+        self._pending = None
+        if geometry is None or not self._hwnd:
+            return False
+        try:
+            ok = self._region_fn(self._hwnd, **geometry)
+        except Exception:
+            log.debug("window region update failed", exc_info=True)
+            return False
+        self._last_push_ts = self._monotonic()
+        if ok:
+            self._last_applied = geometry
+        return ok
+
+    def reset(self) -> None:
+        """Forget the applied shape so the next request always re-applies."""
+        self._pending = None
+        self._last_applied = None
 
 
 def _get_cursor_pos() -> Optional[tuple[int, int]]:
@@ -320,11 +447,13 @@ class _HudJsApi:
         on_backlog: Optional[Callable[[], None]] = None,
         on_cancel: Optional[Callable[[], None]] = None,
         on_trigger_listen: Optional[Callable[[], None]] = None,
+        on_surface_resize: Optional[Callable[[str], None]] = None,
     ) -> None:
         self._on_confirm = on_confirm
         self._on_backlog = on_backlog
         self._on_cancel = on_cancel
         self._on_trigger_listen = on_trigger_listen
+        self._on_surface_resize = on_surface_resize
 
     def confirm(self) -> None:
         if self._on_confirm is not None:
@@ -341,6 +470,10 @@ class _HudJsApi:
     def listen(self) -> None:
         if self._on_trigger_listen is not None:
             self._on_trigger_listen()
+
+    def post_surface_resize(self, height) -> None:
+        if self._on_surface_resize is not None:
+            self._on_surface_resize(str(height))
 
 
 class WebViewOSD:
@@ -396,6 +529,10 @@ class WebViewOSD:
         self._hide_timer: Optional[threading.Timer] = None
         self._timer_lock = threading.Lock()
         self._last_click_through: Optional[bool] = None
+        self._surface_mode: str = "pill"
+        self._region = WindowRegionController(
+            screen_w=self._screen_metrics()[0], position=self._position
+        )
 
     @property
     def current_state(self) -> VoiceEventName:
@@ -489,13 +626,9 @@ class WebViewOSD:
     def _apply_window_styles(self, card: OSDContractCard) -> None:
         self._set_click_through(not bool(card.show_actions))
 
-    def _ensure_colorkey(self) -> None:
-        if not self._hwnd:
-            return
-        try:
-            apply_transparent_colorkey(self._hwnd)
-        except Exception:
-            log.debug("transparent colorkey update failed", exc_info=True)
+    def _queue_surface_resize(self, mode: str, *, surface_height: Optional[int] = None) -> None:
+        self._surface_mode = mode
+        self._region.request(mode, surface_height=surface_height)
 
     def _render_to_window(self, kind: str, payload: Any) -> None:
         win = self._window
@@ -508,7 +641,7 @@ class WebViewOSD:
                 win.show()
             except Exception:
                 pass
-            self._ensure_colorkey()
+            self._queue_surface_resize("card")
             try:
                 win.evaluate_js(f"window.botexHud && window.botexHud.updateCard({js_payload})")
             except Exception:
@@ -533,11 +666,18 @@ class WebViewOSD:
                 win.show()
             except Exception:
                 pass
-            self._ensure_colorkey()
+            self._queue_surface_resize("pill")
             try:
                 win.evaluate_js(f"window.botexHud && window.botexHud.showPeek({js_payload})")
             except Exception:
                 log.debug("webview evaluate_js(showPeek) failed", exc_info=True)
+        elif kind == "resize":
+            # In-page ResizeObserver: the card surface reports its measured height.
+            try:
+                surface_height = max(0, int(float(payload)))
+            except (TypeError, ValueError):
+                return
+            self._queue_surface_resize(self._surface_mode, surface_height=surface_height)
         elif kind == "hide":
             self._set_click_through(True)
             try:
@@ -548,6 +688,7 @@ class WebViewOSD:
                 win.hide()
             except Exception:
                 pass
+            self._surface_mode = "pill"
 
     def poll_hover(
         self,
@@ -604,6 +745,9 @@ class WebViewOSD:
                 self._hover_controller.reset()
                 self.sm.transition(OSDContractCard(state=VoiceEventName.HIDDEN, title=""))
                 self._render_to_window("hide", None)
+                continue
+            if kind == "resize":
+                self._render_to_window("resize", payload)
                 continue
             if kind == "level":
                 if level_renderer is not None:
@@ -678,13 +822,14 @@ class WebViewOSD:
             on_backlog=self._on_backlog,
             on_cancel=self._on_cancel,
             on_trigger_listen=self._on_trigger_listen,
+            on_surface_resize=lambda h: self._queue.put(("resize", h)),
         )
         html_doc = build_hud_html(tts_badge=self._tts_badge)
         self._window = wv.create_window(
             title,
             html=html_doc,
-            width=HUD_WIDTH,
-            height=HUD_HEIGHT,
+            width=PILL_WIDTH,
+            height=PILL_HEIGHT,
             x=x,
             y=y,
             frameless=True,
@@ -692,7 +837,6 @@ class WebViewOSD:
             resizable=False,
             shadow=False,
             transparent=False,
-            background_color=TRANSPARENT_KEY_HEX,
             easy_drag=False,
             focus=False,
             hidden=True,
@@ -703,15 +847,20 @@ class WebViewOSD:
             time.sleep(0.15)
             self._hwnd = self._resolve_win32_hwnd(title)
             if self._hwnd:
+                self._region.set_hwnd(self._hwnd)
                 try:
                     apply_noactivate_exstyle(self._hwnd)
                     apply_click_through_exstyle(self._hwnd, click_through=True)
-                    apply_transparent_colorkey(self._hwnd)
                     self._last_click_through = True
                 except Exception:
                     log.debug("Initial Win32 WebView2 style setup failed", exc_info=True)
+                # Start clipped to the pill shape so no rectangular background
+                # is visible even before the first card arrives.
+                self._region.reset()
+                self._region.request("pill")
             while not self._stop_event.is_set():
                 self.drain_once()
+                self._region.poll()
                 if self._hover_peek_enabled and self._position == "top_center":
                     self.poll_hover(cursor_pos=_get_cursor_pos())
                 time.sleep(0.02)
@@ -763,6 +912,9 @@ def create_osd(
 
 
 __all__ = [
+    "CARD_HEIGHT",
+    "CARD_RADIUS",
+    "CARD_WIDTH",
     "DEFAULT_HOVER_DWELL_MS",
     "DEFAULT_HOVER_LEAVE_MS",
     "HOVER_STRIP_HALF_WIDTH_PX",
@@ -770,17 +922,20 @@ __all__ = [
     "HUD_HEIGHT",
     "HUD_TOP_MARGIN",
     "HUD_WIDTH",
-    "LWA_COLORKEY",
     "OSD_BACKENDS",
     "OSD_POSITIONS",
-    "TRANSPARENT_KEY_COLORREF",
-    "TRANSPARENT_KEY_HEX",
+    "PILL_HEIGHT",
+    "PILL_RADIUS",
+    "PILL_WIDTH",
+    "SURFACE_RESIZE_DEBOUNCE_S",
     "WS_EX_LAYERED",
     "WS_EX_TRANSPARENT",
     "HoverPeekController",
     "WebViewOSD",
+    "WindowRegionController",
     "apply_click_through_exstyle",
-    "apply_transparent_colorkey",
+    "apply_window_region",
+    "compute_hud_geometry",
     "create_osd",
     "normalize_osd_backend",
     "normalize_osd_position",
