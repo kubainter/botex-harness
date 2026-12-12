@@ -1,11 +1,12 @@
-"""Plan 074: Windows 11 Edge WebView2 JARVIS HUD overlay (`botex-ears`).
+"""Plan 074 / Plan 105: Windows 11 Edge WebView2 Voice OSD (`botex-ears`).
 
-Implements the exact same thread-safe contract as `TransientOSD` (`post_card`,
-`post_hide`, `post_shutdown`, `drain_once`, `run_mainloop`, `current_state`)
-plus live microphone RMS streaming (`post_level`), strict `WS_EX_NOACTIVATE`
-zero-focus-stealing, dynamic `WS_EX_TRANSPARENT` click-through outside
-interactive Action Cards, and automatic fallback to `TransientOSD` whenever
-`pywebview` or the Edge WebView2 runtime is unavailable.
+Implements the thread-safe `TransientOSD` contract (`post_card`, `post_hide`,
+`post_shutdown`, `drain_once`, `run_mainloop`, `current_state`) plus:
+- top-center Floating Pill -> Morphing Card positioning (`top_center` default),
+- live microphone RMS streaming (`post_level`) and TTS speaking cadence (`post_speaking`),
+- zero-focus-stealing (`WS_EX_NOACTIVATE`) & dynamic `WS_EX_TRANSPARENT` click-through,
+- top-edge mouse hover peek with dwell debounce and hover-pause on active cards,
+- automatic fallback to `TransientOSD` when `pywebview` or WebView2 is unavailable.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import importlib.util
 import json
 import logging
 import math
+import os
 import queue
 import sys
 import threading
@@ -26,7 +28,6 @@ from botex.voice.osd_tk import (
     OSDStateMachine,
     TransientOSD,
     apply_noactivate_exstyle,
-    apply_win11_rounded_corners,
 )
 from botex.voice.types import OSDContractCard, VoiceEventName
 
@@ -41,24 +42,49 @@ _OSD_BACKEND_MAP: Dict[str, str] = {
     "tkinter": "tk",
 }
 
+OSD_POSITIONS = ("top_center", "bottom_right")
+_OSD_POSITION_MAP: Dict[str, str] = {
+    "top_center": "top_center",
+    "top-center": "top_center",
+    "top": "top_center",
+    "bottom_right": "bottom_right",
+    "bottom-right": "bottom_right",
+}
+
 GWL_EXSTYLE = -20
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_LAYERED = 0x00080000
 
-HUD_WIDTH = 460
-HUD_HEIGHT = 164
+# Window geometry per HUD mode. The physical pywebview window is resized to
+# match the rendered surface exactly and rounded at the DWM level
+# (`DWMWCP_ROUND`, 8 px) so the whole visual - including the WebView2
+# DirectComposition child - is clipped to a rounded rect by the compositor.
+# Per-pixel window transparency is impossible with a windowed WebView2 child
+# (LWA_COLORKEY and SetWindowRgn do not reach its GPU surface), so the window
+# stays an opaque rounded rect sized 1:1 to the HUD content.
+PILL_WIDTH = 280
+PILL_HEIGHT = 48
+CARD_WIDTH = 432
+CARD_HEIGHT = 216
+OSD_WINDOW_BG_HEX = "#0b1120"  # matches the in-page HUD surface color
+
+HUD_WIDTH = CARD_WIDTH
+HUD_HEIGHT = CARD_HEIGHT
+HUD_TOP_MARGIN = 8
+
+# Win11 DWM window attributes (dwmapi.h) used for the OSD chrome.
+DWMWA_WINDOW_CORNER_PREFERENCE = 33
+DWMWCP_ROUND = 2
+DWMWA_BORDER_COLOR = 34
+DWMWA_COLOR_NONE = 0xFFFFFFFE
+_SWP_NOZORDER = 0x0004
+_SWP_NOACTIVATE = 0x0010
 _DEFAULT_LEVEL_PUSH_INTERVAL_S = 1.0 / 30.0
 
-_STATE_BORDER_HEX: Dict[VoiceEventName, str] = {
-    VoiceEventName.LISTENING: "#38bdf8",
-    VoiceEventName.PROCESSING: "#a78bfa",
-    VoiceEventName.CONTRACT: "#fbbf24",
-    VoiceEventName.DISPATCHED: "#34d399",
-    VoiceEventName.QUEUED: "#60a5fa",
-    VoiceEventName.BUFFERED_OFFLINE: "#f59e0b",
-    VoiceEventName.ERROR: "#f87171",
-    VoiceEventName.HIDDEN: "#64748b",
-}
+DEFAULT_HOVER_DWELL_MS = 180
+DEFAULT_HOVER_LEAVE_MS = 450
+HOVER_STRIP_HEIGHT_PX = 6
+HOVER_STRIP_HALF_WIDTH_PX = 120
 
 _TERMINAL_STATES = frozenset(
     {
@@ -74,6 +100,25 @@ def normalize_osd_backend(raw: Optional[str]) -> str:
     """Normalize an OSD backend selector against a static allowlist (CodeQL-safe)."""
     key = str(raw or "auto").strip().lower()
     return _OSD_BACKEND_MAP.get(key, "auto")
+
+
+def normalize_osd_position(raw: Optional[str]) -> str:
+    """Normalize an OSD position selector against a static allowlist (CodeQL-safe)."""
+    key = str(raw or "top_center").strip().lower()
+    return _OSD_POSITION_MAP.get(key, "top_center")
+
+
+def _compute_window_position(
+    position: str,
+    *,
+    screen_w: int,
+    screen_h: int,
+) -> tuple[int, int]:
+    """Compute `(x, y)` coordinates for the WebView2 overlay on the primary screen."""
+    norm = normalize_osd_position(position)
+    if norm == "bottom_right":
+        return (max(16, screen_w - HUD_WIDTH - 24), max(16, screen_h - HUD_HEIGHT - 68))
+    return (max(16, (screen_w - HUD_WIDTH) // 2), HUD_TOP_MARGIN)
 
 
 def _detect_webview2_runtime() -> bool:
@@ -142,6 +187,266 @@ def apply_click_through_exstyle(hwnd: int, *, click_through: bool, user32: Any =
     return updated
 
 
+def compute_hud_geometry(
+    mode: str,
+    *,
+    surface_height: Optional[int] = None,
+    screen_w: int = 1920,
+    position: str = "top_center",
+    anchor_x: Optional[int] = None,
+    anchor_y: Optional[int] = None,
+) -> Dict[str, int]:
+    """Compute `(x, y, w, h)` for the physical HUD window in `mode`.
+
+    `pill` maps to the floating pill (280x48); `card` maps to the morphing
+    card (432 x measured surface height). `screen_w`/`position` only matter
+    when no explicit anchor is provided.
+    """
+    if mode == "card":
+        w = CARD_WIDTH
+        h = max(PILL_HEIGHT, int(surface_height or CARD_HEIGHT))
+    else:
+        w = PILL_WIDTH
+        h = PILL_HEIGHT
+    x = int(anchor_x) if anchor_x is not None else max(16, (screen_w - w) // 2)
+    y = int(anchor_y) if anchor_y is not None else HUD_TOP_MARGIN
+    return {"x": x, "y": y, "w": w, "h": h}
+
+
+def apply_window_geometry(
+    hwnd: int,
+    *,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    user32: Any = None,
+) -> bool:
+    """Resize/move `hwnd` to `(x, y, w, h)` without touching z-order or focus.
+
+    The window shape itself is owned by the DWM (`DWMWCP_ROUND` clipping, see
+    `apply_win11_corner_preferences`) which - unlike `SetWindowRgn` or
+    `LWA_COLORKEY` - does clip the WebView2 DirectComposition child surface.
+    """
+    if not hwnd:
+        return False
+    if user32 is None:
+        if sys.platform != "win32":
+            return False
+        import ctypes
+
+        user32 = ctypes.windll.user32
+    flags = _SWP_NOZORDER | _SWP_NOACTIVATE
+    return bool(user32.SetWindowPos(hwnd, 0, int(x), int(y), int(w), int(h), flags))
+
+
+def apply_win11_corner_preferences(hwnd: int, dwmapi: Any = None) -> bool:
+    """Round the window via DWM (`DWMWCP_ROUND`) and drop its 1px border ring.
+
+    DWM-level rounding is the only clip that reaches the WebView2 GPU child,
+    so the OSD appears as a native Win11 rounded surface with no box corners.
+    Returns True when both attributes were accepted (non-Windows: False).
+    """
+    if not hwnd:
+        return False
+    if dwmapi is None:
+        if sys.platform != "win32":
+            return False
+        import ctypes
+
+        dwmapi = ctypes.windll.dwmapi
+    import ctypes
+
+    # byref() is mandatory: ctypes does not auto-convert a c_uint32 instance
+    # for the c_void_p attribute pointer (ArgumentError on Python 3.14).
+    pref = ctypes.c_uint32(DWMWCP_ROUND)
+    hr_pref = int(
+        dwmapi.DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(pref), 4)
+    )
+    none_color = ctypes.c_uint32(DWMWA_COLOR_NONE)
+    hr_border = int(
+        dwmapi.DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ctypes.byref(none_color), 4)
+    )
+    return hr_pref == 0 and hr_border == 0
+
+
+class WindowRegionController:
+    """Immediate window shape driver: HUD mode -> physical geometry.
+
+    Sizing follows the in-page HUD exclusively (JS reports the rendered mode
+    and measured surface height after every content change), so the window
+    never keeps pixels beyond the rendered surface; the DWM rounds its shape.
+    """
+
+    def __init__(
+        self,
+        *,
+        hwnd: int = 0,
+        screen_w: int = 1920,
+        position: str = "top_center",
+        region_fn: Callable[..., bool] = apply_window_geometry,
+        geometry_fn: Callable[..., Dict[str, int]] = compute_hud_geometry,
+    ) -> None:
+        self._hwnd = int(hwnd)
+        self._screen_w = int(screen_w)
+        self._position = str(position)
+        self._region_fn = region_fn
+        self._geometry_fn = geometry_fn
+        self._last_applied: Optional[Dict[str, int]] = None
+
+    @property
+    def hwnd(self) -> int:
+        return self._hwnd
+
+    def set_hwnd(self, hwnd: int) -> None:
+        self._hwnd = int(hwnd)
+
+    def set_screen_width(self, screen_w: int) -> None:
+        self._screen_w = int(screen_w)
+
+    def request(self, mode: str, *, surface_height: Optional[int] = None) -> bool:
+        """Apply the geometry for `mode` unless it is already applied."""
+        geometry = self._geometry_fn(
+            mode,
+            surface_height=surface_height,
+            screen_w=self._screen_w,
+            position=self._position,
+        )
+        if geometry == self._last_applied:
+            return True
+        return self._apply(geometry)
+
+    def _apply(self, geometry: Dict[str, int]) -> bool:
+        if not self._hwnd:
+            return False
+        try:
+            ok = self._region_fn(self._hwnd, **geometry)
+        except Exception:
+            log.debug("window region update failed", exc_info=True)
+            return False
+        if ok:
+            self._last_applied = geometry
+        return ok
+
+    def reset(self) -> None:
+        """Forget the applied shape so the next request always re-applies."""
+        self._last_applied = None
+
+
+def _get_cursor_pos() -> Optional[tuple[int, int]]:
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        class _POINT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        pt = _POINT()
+        if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+            return (int(pt.x), int(pt.y))
+    except Exception:
+        return None
+    return None
+
+
+class HoverPeekController:
+    """Pure-Python dwell/leave state machine for top-center mouse hover peek."""
+
+    def __init__(
+        self,
+        *,
+        screen_w: int = 1920,
+        win_x: int = 720,
+        win_y: int = HUD_TOP_MARGIN,
+        dwell_ms: int = DEFAULT_HOVER_DWELL_MS,
+        leave_ms: int = DEFAULT_HOVER_LEAVE_MS,
+        strip_height_px: int = HOVER_STRIP_HEIGHT_PX,
+        strip_half_width_px: int = HOVER_STRIP_HALF_WIDTH_PX,
+    ) -> None:
+        self.screen_w = max(320, int(screen_w))
+        self.win_x = int(win_x)
+        self.win_y = int(win_y)
+        self.dwell_s = max(0.0, float(dwell_ms) / 1000.0)
+        self.leave_s = max(0.0, float(leave_ms) / 1000.0)
+        self.strip_height_px = max(1, int(strip_height_px))
+        self.strip_half_width_px = max(24, int(strip_half_width_px))
+        self._dwell_start: Optional[float] = None
+        self._leave_start: Optional[float] = None
+        self.peeking: bool = False
+
+    def configure_geometry(self, *, screen_w: int, win_x: int, win_y: int) -> None:
+        self.screen_w = max(320, int(screen_w))
+        self.win_x = int(win_x)
+        self.win_y = int(win_y)
+
+    def reset(self) -> None:
+        self._dwell_start = None
+        self._leave_start = None
+        self.peeking = False
+
+    def is_in_trigger_strip(self, cursor_pos: Optional[tuple[int, int]]) -> bool:
+        if cursor_pos is None:
+            return False
+        cx, cy = cursor_pos
+        center_x = self.screen_w // 2
+        return abs(cx - center_x) <= self.strip_half_width_px and 0 <= cy <= self.strip_height_px
+
+    def is_in_peek_bounds(self, cursor_pos: Optional[tuple[int, int]]) -> bool:
+        if cursor_pos is None:
+            return False
+        cx, cy = cursor_pos
+        return (self.win_x + 80) <= cx <= (self.win_x + HUD_WIDTH - 80) and 0 <= cy <= (
+            self.win_y + 72
+        )
+
+    def is_cursor_over_hud(self, cursor_pos: Optional[tuple[int, int]]) -> bool:
+        if cursor_pos is None:
+            return False
+        cx, cy = cursor_pos
+        return (self.win_x + 20) <= cx <= (self.win_x + HUD_WIDTH - 20) and self.win_y <= cy <= (
+            self.win_y + HUD_HEIGHT - 20
+        )
+
+    def step(
+        self,
+        *,
+        cursor_pos: Optional[tuple[int, int]],
+        osd_hidden: bool,
+        now: float,
+    ) -> Optional[str]:
+        if not osd_hidden:
+            self._dwell_start = None
+            self._leave_start = None
+            self.peeking = False
+            return None
+
+        if not self.peeking:
+            if self.is_in_trigger_strip(cursor_pos):
+                if self._dwell_start is None:
+                    self._dwell_start = now
+                elif (now - self._dwell_start) >= self.dwell_s:
+                    self.peeking = True
+                    self._dwell_start = None
+                    self._leave_start = None
+                    return "show_peek"
+            else:
+                self._dwell_start = None
+            return None
+
+        if self.is_in_peek_bounds(cursor_pos) or self.is_in_trigger_strip(cursor_pos):
+            self._leave_start = None
+            return None
+
+        if self._leave_start is None:
+            self._leave_start = now
+        elif (now - self._leave_start) >= self.leave_s:
+            self.peeking = False
+            self._leave_start = None
+            return "hide_peek"
+        return None
+
+
 class _HudJsApi:
     """JS -> Python callback bridge exposed to `window.pywebview.api`."""
 
@@ -151,10 +456,14 @@ class _HudJsApi:
         on_confirm: Optional[Callable[[], None]] = None,
         on_backlog: Optional[Callable[[], None]] = None,
         on_cancel: Optional[Callable[[], None]] = None,
+        on_trigger_listen: Optional[Callable[[], None]] = None,
+        on_surface_resize: Optional[Callable[[str, str], None]] = None,
     ) -> None:
         self._on_confirm = on_confirm
         self._on_backlog = on_backlog
         self._on_cancel = on_cancel
+        self._on_trigger_listen = on_trigger_listen
+        self._on_surface_resize = on_surface_resize
 
     def confirm(self) -> None:
         if self._on_confirm is not None:
@@ -168,9 +477,17 @@ class _HudJsApi:
         if self._on_cancel is not None:
             self._on_cancel()
 
+    def listen(self) -> None:
+        if self._on_trigger_listen is not None:
+            self._on_trigger_listen()
+
+    def post_surface_resize(self, mode, height) -> None:
+        if self._on_surface_resize is not None:
+            self._on_surface_resize(str(mode), str(height))
+
 
 class WebViewOSD:
-    """Thread-safe Windows 11 WebView2 JARVIS HUD implementing the `TransientOSD` contract."""
+    """Thread-safe Windows 11 WebView2 Voice OSD implementing the `TransientOSD` contract."""
 
     def __init__(
         self,
@@ -179,7 +496,12 @@ class WebViewOSD:
         on_confirm: Optional[Callable[[], None]] = None,
         on_backlog: Optional[Callable[[], None]] = None,
         on_cancel: Optional[Callable[[], None]] = None,
+        on_trigger_listen: Optional[Callable[[], None]] = None,
         tts_badge: str = "PIPER",
+        position: Optional[str] = None,
+        hover_peek: Optional[bool] = None,
+        hover_dwell_ms: int = DEFAULT_HOVER_DWELL_MS,
+        hover_leave_ms: int = DEFAULT_HOVER_LEAVE_MS,
         webview_module: Any = None,
         level_interval_s: float = _DEFAULT_LEVEL_PUSH_INTERVAL_S,
         monotonic: Callable[[], float] = time.monotonic,
@@ -189,8 +511,19 @@ class WebViewOSD:
         self._on_confirm = on_confirm
         self._on_backlog = on_backlog
         self._on_cancel = on_cancel
+        self._on_trigger_listen = on_trigger_listen
         self._tts_badge = (
             "PIPER" if tts_badge is None else (str(tts_badge).strip().upper()[:16] or "MUTE")
+        )
+        raw_pos = position if position is not None else os.environ.get("BOTEX_EARS_OSD_POSITION")
+        self._position = normalize_osd_position(raw_pos)
+        if hover_peek is None:
+            self._hover_peek_enabled = os.environ.get("BOTEX_EARS_OSD_HOVER_PEEK", "1") != "0"
+        else:
+            self._hover_peek_enabled = bool(hover_peek)
+        self._hover_controller = HoverPeekController(
+            dwell_ms=hover_dwell_ms,
+            leave_ms=hover_leave_ms,
         )
         self._webview = webview_module
         self._level_interval_s = max(0.0, float(level_interval_s))
@@ -201,9 +534,14 @@ class WebViewOSD:
         self._window: Any = None
         self._hwnd: int = 0
         self._last_level: float = 0.0
+        self._is_speaking: bool = False
+        self._is_cursor_over_hud: bool = False
         self._hide_timer: Optional[threading.Timer] = None
         self._timer_lock = threading.Lock()
         self._last_click_through: Optional[bool] = None
+        self._region = WindowRegionController(
+            screen_w=self._screen_metrics()[0], position=self._position
+        )
 
     @property
     def current_state(self) -> VoiceEventName:
@@ -212,6 +550,14 @@ class WebViewOSD:
     @property
     def last_level(self) -> float:
         return self._last_level
+
+    @property
+    def is_speaking(self) -> bool:
+        return self._is_speaking
+
+    @property
+    def position(self) -> str:
+        return self._position
 
     def post_card(self, card: OSDContractCard) -> None:
         self._queue.put(("card", card))
@@ -231,6 +577,9 @@ class WebViewOSD:
         self._last_level = clamped
         self._queue.put(("level", clamped))
 
+    def post_speaking(self, active: bool) -> None:
+        self._queue.put(("speaking", bool(active)))
+
     def post_hide(self) -> None:
         self._queue.put(("hide", None))
 
@@ -244,11 +593,12 @@ class WebViewOSD:
                 self._hide_timer.cancel()
                 self._hide_timer = None
 
-    def _schedule_auto_hide(self) -> None:
+    def _schedule_auto_hide(self, *, delay_ms: Optional[int] = None) -> None:
         self._cancel_hide_timer()
-        if self.auto_hide_ms <= 0:
+        effective_ms = self.auto_hide_ms if delay_ms is None else max(0, int(delay_ms))
+        if effective_ms <= 0 or self._is_speaking or self._is_cursor_over_hud:
             return
-        timer = threading.Timer(self.auto_hide_ms / 1000.0, self.post_hide)
+        timer = threading.Timer(effective_ms / 1000.0, self.post_hide)
         timer.daemon = True
         with self._timer_lock:
             self._hide_timer = timer
@@ -271,21 +621,22 @@ class WebViewOSD:
             ensure_ascii=False,
         )
 
-    def _apply_window_styles(self, card: OSDContractCard) -> None:
+    def _set_click_through(self, click_through: bool) -> None:
         if not self._hwnd:
+            self._last_click_through = click_through
             return
-        click_through = not bool(card.show_actions)
         if self._last_click_through is not click_through:
             try:
                 apply_click_through_exstyle(self._hwnd, click_through=click_through)
                 self._last_click_through = click_through
             except Exception:
                 log.debug("click-through update failed", exc_info=True)
-        border_hex = _STATE_BORDER_HEX.get(card.state, "#38bdf8")
-        try:
-            apply_win11_rounded_corners(self._hwnd, border_hex=border_hex)
-        except Exception:
-            log.debug("Win11 rounded corners update failed", exc_info=True)
+
+    def _apply_window_styles(self, card: OSDContractCard) -> None:
+        self._set_click_through(not bool(card.show_actions))
+
+    def _queue_surface_resize(self, mode: str, *, surface_height: Optional[int] = None) -> None:
+        self._region.request(mode, surface_height=surface_height)
 
     def _render_to_window(self, kind: str, payload: Any) -> None:
         win = self._window
@@ -298,6 +649,9 @@ class WebViewOSD:
                 win.show()
             except Exception:
                 pass
+            # Do NOT pre-size the window here: the in-page HUD decides pill vs
+            # card (`shouldExpandCard`) and reports the measured mode + height
+            # back through postSurfaceResize, which drives the window shape.
             try:
                 win.evaluate_js(f"window.botexHud && window.botexHud.updateCard({js_payload})")
             except Exception:
@@ -309,7 +663,35 @@ class WebViewOSD:
                 )
             except Exception:
                 log.debug("webview evaluate_js(setLevel) failed", exc_info=True)
+        elif kind == "speaking":
+            flag = "true" if payload else "false"
+            try:
+                win.evaluate_js(f"window.botexHud && window.botexHud.setSpeaking({flag})")
+            except Exception:
+                log.debug("webview evaluate_js(setSpeaking) failed", exc_info=True)
+        elif kind == "peek":
+            self._set_click_through(False)
+            js_payload = json.dumps({"title": str(payload or "BoteX · Gotowy")}, ensure_ascii=False)
+            try:
+                win.show()
+            except Exception:
+                pass
+            self._queue_surface_resize("pill")
+            try:
+                win.evaluate_js(f"window.botexHud && window.botexHud.showPeek({js_payload})")
+            except Exception:
+                log.debug("webview evaluate_js(showPeek) failed", exc_info=True)
+        elif kind == "resize":
+            # In-page HUD report: the rendered mode + measured surface height.
+            try:
+                mode_raw, height_raw = payload
+                surface_height = max(0, int(float(height_raw)))
+            except (TypeError, ValueError):
+                return
+            mode = "card" if str(mode_raw) == "card" else "pill"
+            self._queue_surface_resize(mode, surface_height=surface_height)
         elif kind == "hide":
+            self._set_click_through(True)
             try:
                 win.evaluate_js("window.botexHud && window.botexHud.hide()")
             except Exception:
@@ -318,6 +700,37 @@ class WebViewOSD:
                 win.hide()
             except Exception:
                 pass
+
+    def poll_hover(
+        self,
+        *,
+        cursor_pos: Optional[tuple[int, int]] = None,
+        now: Optional[float] = None,
+    ) -> Optional[str]:
+        """Evaluate hover-peek dwell/leave and active-card auto-hide pause."""
+        if not self._hover_peek_enabled or self._position != "top_center":
+            return None
+        ts = self._monotonic() if now is None else float(now)
+        osd_hidden = self.sm.state is VoiceEventName.HIDDEN
+
+        if not osd_hidden:
+            over = self._hover_controller.is_cursor_over_hud(cursor_pos)
+            if over != self._is_cursor_over_hud:
+                self._is_cursor_over_hud = over
+                if over:
+                    self._cancel_hide_timer()
+                elif self.sm.state in _TERMINAL_STATES:
+                    self._schedule_auto_hide()
+            self._hover_controller.reset()
+            return None
+
+        self._is_cursor_over_hud = False
+        action = self._hover_controller.step(cursor_pos=cursor_pos, osd_hidden=True, now=ts)
+        if action == "show_peek":
+            self._render_to_window("peek", "BoteX · Gotowy")
+        elif action == "hide_peek":
+            self._render_to_window("hide", None)
+        return action
 
     def drain_once(
         self,
@@ -339,13 +752,26 @@ class WebViewOSD:
                 break
             if kind == "hide":
                 self._cancel_hide_timer()
+                self._is_speaking = False
+                self._hover_controller.reset()
                 self.sm.transition(OSDContractCard(state=VoiceEventName.HIDDEN, title=""))
                 self._render_to_window("hide", None)
+                continue
+            if kind == "resize":
+                self._render_to_window("resize", payload)
                 continue
             if kind == "level":
                 if level_renderer is not None:
                     level_renderer(float(payload))
                 self._render_to_window("level", payload)
+                continue
+            if kind == "speaking":
+                self._is_speaking = bool(payload)
+                self._render_to_window("speaking", self._is_speaking)
+                if self._is_speaking:
+                    self._cancel_hide_timer()
+                elif self.sm.state in _TERMINAL_STATES:
+                    self._schedule_auto_hide()
                 continue
             if kind == "card" and isinstance(payload, OSDContractCard):
                 if not self.sm.transition(payload):
@@ -355,6 +781,7 @@ class WebViewOSD:
                         payload.state.value,
                     )
                     continue
+                self._hover_controller.reset()
                 if payload.state in _TERMINAL_STATES:
                     self._schedule_auto_hide()
                 else:
@@ -375,17 +802,23 @@ class WebViewOSD:
         except Exception:
             return 0
 
-    def _position_bottom_right(self) -> tuple[int, int]:
+    def _screen_metrics(self) -> tuple[int, int]:
         if sys.platform != "win32":
-            return (100, 100)
+            return (1920, 1080)
         try:
             import ctypes
 
             sw = int(ctypes.windll.user32.GetSystemMetrics(0))
             sh = int(ctypes.windll.user32.GetSystemMetrics(1))
-            return (max(16, sw - HUD_WIDTH - 24), max(16, sh - HUD_HEIGHT - 68))
+            return (sw or 1920, sh or 1080)
         except Exception:
-            return (100, 100)
+            return (1920, 1080)
+
+    def _position_window(self) -> tuple[int, int]:
+        sw, sh = self._screen_metrics()
+        x, y = _compute_window_position(self._position, screen_w=sw, screen_h=sh)
+        self._hover_controller.configure_geometry(screen_w=sw, win_x=x, win_y=y)
+        return (x, y)
 
     def run_mainloop(self) -> None:
         """Launch the frameless WebView2 overlay and drain events until shutdown."""
@@ -394,26 +827,32 @@ class WebViewOSD:
             import webview as wv  # type: ignore
 
         title = "BoteX Assistant HUD"
-        x, y = self._position_bottom_right()
+        x, y = self._position_window()
         api = _HudJsApi(
             on_confirm=self._on_confirm,
             on_backlog=self._on_backlog,
             on_cancel=self._on_cancel,
+            on_trigger_listen=self._on_trigger_listen,
+            on_surface_resize=lambda mode, h: self._queue.put(("resize", (mode, h))),
         )
         html_doc = build_hud_html(tts_badge=self._tts_badge)
         self._window = wv.create_window(
             title,
             html=html_doc,
-            width=HUD_WIDTH,
-            height=HUD_HEIGHT,
+            width=PILL_WIDTH,
+            height=PILL_HEIGHT,
             x=x,
             y=y,
             frameless=True,
             on_top=True,
-            transparent=True,
+            resizable=False,
+            shadow=False,
+            transparent=False,
+            background_color=OSD_WINDOW_BG_HEX,
             easy_drag=False,
             focus=False,
             hidden=True,
+            min_size=(PILL_WIDTH, PILL_HEIGHT),
             js_api=api,
         )
 
@@ -421,15 +860,21 @@ class WebViewOSD:
             time.sleep(0.15)
             self._hwnd = self._resolve_win32_hwnd(title)
             if self._hwnd:
+                self._region.set_hwnd(self._hwnd)
                 try:
                     apply_noactivate_exstyle(self._hwnd)
                     apply_click_through_exstyle(self._hwnd, click_through=True)
-                    apply_win11_rounded_corners(self._hwnd, border_hex="#38bdf8")
+                    apply_win11_corner_preferences(self._hwnd)
                     self._last_click_through = True
                 except Exception:
-                    log.debug("Initial Win32 WebView2 style setup failed", exc_info=True)
+                    log.warning("Initial Win32 WebView2 style setup failed", exc_info=True)
+                # Pin the window to the pill geometry; the DWM owns the rounding.
+                self._region.reset()
+                self._region.request("pill")
             while not self._stop_event.is_set():
                 self.drain_once()
+                if self._hover_peek_enabled and self._position == "top_center":
+                    self.poll_hover(cursor_pos=_get_cursor_pos())
                 time.sleep(0.02)
             self._cancel_hide_timer()
             if self._window is not None:
@@ -448,29 +893,28 @@ def create_osd(
     on_confirm: Optional[Callable[[], None]] = None,
     on_backlog: Optional[Callable[[], None]] = None,
     on_cancel: Optional[Callable[[], None]] = None,
+    on_trigger_listen: Optional[Callable[[], None]] = None,
     tts_badge: str = "PIPER",
+    position: Optional[str] = None,
+    hover_peek: Optional[bool] = None,
     probe_fn: Callable[[], Dict[str, Any]] = probe_webview2_environment,
 ) -> TransientOSD | WebViewOSD:
     """Create the configured OSD backend with automatic fallback to `TransientOSD`."""
     selected = normalize_osd_backend(backend)
-    if selected == "tk":
-        return TransientOSD(
-            auto_hide_ms=auto_hide_ms,
-            on_confirm=on_confirm,
-            on_backlog=on_backlog,
-            on_cancel=on_cancel,
-        )
-    probe = probe_fn()
-    if probe.get("available"):
-        return WebViewOSD(
-            auto_hide_ms=auto_hide_ms,
-            on_confirm=on_confirm,
-            on_backlog=on_backlog,
-            on_cancel=on_cancel,
-            tts_badge=tts_badge,
-        )
-    if selected == "webview":
-        log.warning("WebView2 OSD requested but unavailable: %s", probe.get("detail"))
+    if selected in ("auto", "webview"):
+        probe = probe_fn()
+        if probe.get("available"):
+            return WebViewOSD(
+                auto_hide_ms=auto_hide_ms,
+                on_confirm=on_confirm,
+                on_backlog=on_backlog,
+                on_cancel=on_cancel,
+                on_trigger_listen=on_trigger_listen,
+                tts_badge=tts_badge,
+                position=position,
+                hover_peek=hover_peek,
+            )
+        log.info("WebView2 OSD unavailable (%s); falling back to Tk OSD", probe.get("detail", ""))
     return TransientOSD(
         auto_hide_ms=auto_hide_ms,
         on_confirm=on_confirm,
@@ -480,14 +924,35 @@ def create_osd(
 
 
 __all__ = [
+    "CARD_HEIGHT",
+    "CARD_WIDTH",
+    "DWMWA_BORDER_COLOR",
+    "DWMWA_COLOR_NONE",
+    "DWMWA_WINDOW_CORNER_PREFERENCE",
+    "DWMWCP_ROUND",
+    "DEFAULT_HOVER_DWELL_MS",
+    "DEFAULT_HOVER_LEAVE_MS",
+    "HOVER_STRIP_HALF_WIDTH_PX",
+    "HOVER_STRIP_HEIGHT_PX",
     "HUD_HEIGHT",
+    "HUD_TOP_MARGIN",
     "HUD_WIDTH",
     "OSD_BACKENDS",
+    "OSD_POSITIONS",
+    "OSD_WINDOW_BG_HEX",
+    "PILL_HEIGHT",
+    "PILL_WIDTH",
     "WS_EX_LAYERED",
     "WS_EX_TRANSPARENT",
+    "HoverPeekController",
     "WebViewOSD",
+    "WindowRegionController",
     "apply_click_through_exstyle",
+    "apply_win11_corner_preferences",
+    "apply_window_geometry",
+    "compute_hud_geometry",
     "create_osd",
     "normalize_osd_backend",
+    "normalize_osd_position",
     "probe_webview2_environment",
 ]

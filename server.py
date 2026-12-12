@@ -2258,7 +2258,7 @@ def _print_usage():
   {c("botex memory <save|search|read|list>")} {d(t("usage.memory"))}
   {c("botex cloud [--host H] [--port P]")}   {d(t("usage.cloud"))}
   {c("botex edge [--server WSS] [-w DIR]")}    {d("Outbound WSS edge runner for BoteX Cloud")}
-  {c("botex ears [--doctor] [--model M]")}     {d("Windows 11 voice assistant (Tray/OSD/PTT via edge loopback)")}
+  {c("botex ears [--doctor] [--model M] [--stt-languages L]")} {d("Windows 11 voice assistant (Tray/OSD/PTT via edge loopback)")}
   {c("botex bots sync [--url URL]")}        {d("Sync tethered-bot briefs into the local fast-cache")}
   {c("botex night-pulse [--once]")}         {d("Sync host leases, fence stale epochs, and run verify gate")}
   {c("botex unfreeze-workspace [id|--list]")} {d("List or release durable workspace freezes")}

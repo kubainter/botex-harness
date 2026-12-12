@@ -9,7 +9,13 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from botex.voice.app import BotexEarsApp, _voice_osd_backend, cli_ears, run_doctor
+from botex.voice.app import (
+    BotexEarsApp,
+    _voice_osd_backend,
+    cli_ears,
+    configure_voice_logging,
+    run_doctor,
+)
 from botex.voice.osd_tk import (
     DWMWA_BORDER_COLOR,
     DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -37,7 +43,7 @@ from botex.voice.tray_win32 import (
     Win32TrayController,
 )
 from botex.voice.tts_win32 import Win32SapiTTS
-from botex.voice.types import ActivationMode, OSDContractCard, VoiceEventName
+from botex.voice.types import ActivationMode, OSDContractCard, STTResult, VoiceEventName
 
 
 class _FakeProc:
@@ -540,6 +546,41 @@ def test_app_skips_level_wiring_unless_both_sides_support_it(tmp_path: Path) -> 
     assert legacy_app.osd.last_level == 0.0
 
 
+def test_app_rejected_stt_shows_hint_and_logs_diagnostic_metrics(tmp_path: Path, caplog) -> None:
+    class _CardOSD:
+        def __init__(self) -> None:
+            self.cards: list[OSDContractCard] = []
+
+        def post_card(self, card: OSDContractCard) -> None:
+            self.cards.append(card)
+
+    osd = _CardOSD()
+    app = _build_app(tmp_path, osd=osd)
+    result = STTResult(
+        text="",
+        language="pl",
+        duration_s=1.2,
+        confidence=0.0,
+        avg_logprob=-1.4,
+        no_speech_prob=0.2,
+        compression_ratio=1.1,
+        rejected_reason="low_logprob",
+        language_probability=0.64,
+    )
+
+    with caplog.at_level(logging.INFO, logger="botex.voice.app"):
+        outcome = app.process_stt_result(result)
+
+    assert outcome.status == "rejected"
+    assert osd.cards[-1].state == VoiceEventName.ERROR
+    assert "low_logprob" in osd.cards[-1].body
+    assert "too unclear" in osd.cards[-1].body
+    assert any(
+        "STT rejected reason=low_logprob" in record.message and "lang_prob=0.64" in record.message
+        for record in caplog.records
+    )
+
+
 def test_app_builds_transient_osd_for_tk_backend_from_arg_or_env(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
@@ -579,6 +620,29 @@ def test_app_resolves_create_osd_backend_and_tts_badge(tmp_path: Path, monkeypat
     assert calls[-1]["tts_badge"] == ""
 
 
+def test_configure_voice_logging_creates_local_rotating_log(tmp_path: Path) -> None:
+    logger = logging.getLogger("botex.voice")
+    previous_handlers = list(logger.handlers)
+    previous_level = logger.level
+    log_path = configure_voice_logging(tmp_path)
+    assert log_path is not None
+    new_handlers = [handler for handler in logger.handlers if handler not in previous_handlers]
+    try:
+        assert configure_voice_logging(tmp_path) == log_path
+        assert len(
+            [handler for handler in logger.handlers if handler not in previous_handlers]
+        ) == len(new_handlers)
+        logging.getLogger("botex.voice.app").info("voice logging smoke")
+        for handler in new_handlers:
+            handler.flush()
+        assert "voice logging smoke" in log_path.read_text(encoding="utf-8")
+    finally:
+        for handler in new_handlers:
+            logger.removeHandler(handler)
+            handler.close()
+        logger.setLevel(previous_level)
+
+
 def test_voice_osd_backend_reads_env_through_allowlist(monkeypatch: Any) -> None:
     monkeypatch.delenv("BOTEX_EARS_OSD", raising=False)
     assert _voice_osd_backend() == "auto"
@@ -610,15 +674,22 @@ def test_cli_ears_passes_osd_flag_to_app(monkeypatch: Any) -> None:
     monkeypatch.setattr("botex.voice.app.require_voice_environment", _skip_voice_env)
     monkeypatch.setattr("botex.voice.app._voice_tts_settings", lambda: dict(tts_settings))
     monkeypatch.setattr("botex.voice.app._build_default_tts", lambda **kwargs: object())
-    monkeypatch.setattr("botex.voice.app.WhisperSTT", lambda config=None: object())
+
+    def _fake_stt(config=None):
+        captured["stt_config"] = config
+        return object()
+
+    monkeypatch.setattr("botex.voice.app.WhisperSTT", _fake_stt)
     monkeypatch.setattr("botex.voice.app.BotexEarsApp", _CapturingApp)
 
-    assert cli_ears(["--osd", "tk"]) == 0
+    assert cli_ears(["--osd", "tk", "--stt-languages", "pl,en"]) == 0
     assert captured["osd_backend"] == "tk"
+    assert tuple(captured["stt_config"].allowed_languages) == ("pl", "en")
     assert captured["ran"] is True
 
     assert cli_ears([]) == 0
     assert captured["osd_backend"] is None
+    assert tuple(captured["stt_config"].allowed_languages) == ("pl", "en")
     assert captured["ran"] is True
 
 

@@ -9,6 +9,7 @@ with an explicit offline/download recovery hint.
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from dataclasses import dataclass
@@ -18,11 +19,25 @@ from botex.edge.adapters import SUPPORTED_HARNESSES
 from botex.voice.capture import SAMPLE_RATE_HZ
 from botex.voice.types import STTResult
 
+log = logging.getLogger(__name__)
+
 _ALLOWED_MODEL_SIZES = {
     "tiny": "tiny",
     "base": "base",
     "small": "small",
 }
+_LANGUAGE_CODE_MAP = {
+    code: code
+    for code in (
+        "en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms "
+        "cs ro da hu ta no th ur hr bg lt la mi ml cy sk te fa lv bn sr az sl kn "
+        "et mk br eu is hy ne mn bs kk sq sw gl mr pa si km sn yo so af oc ka be "
+        "tg sd gu am yi lo uz fo ht ps tk nn mt sa lb my bo tl mg as tt haw ln ha "
+        "ba jw su yue"
+    ).split()
+}
+DEFAULT_STT_LANGUAGES = ("pl", "en")
+_AUTO_LANGUAGE_VALUES = {"auto", "all", "any"}
 
 DEFAULT_NO_SPEECH_MAX = 0.6
 DEFAULT_AVG_LOGPROB_MIN = -1.0
@@ -33,6 +48,40 @@ _SAFE_SLUG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$")
 
 class STTModelUnavailableError(RuntimeError):
     """Raised when `faster-whisper` cannot load or download the configured model."""
+
+
+def normalize_stt_languages(
+    value: Any,
+    *,
+    default: Sequence[str] = DEFAULT_STT_LANGUAGES,
+) -> tuple[str, ...]:
+    """Normalize configured Whisper language hints; an empty tuple means unrestricted auto."""
+    if value is None:
+        return tuple(default)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if not text:
+            return tuple(default)
+        if text in _AUTO_LANGUAGE_VALUES:
+            return ()
+        parts = [part for part in re.split(r"[,;\s]+", text) if part]
+    else:
+        try:
+            parts = list(value)
+        except TypeError:
+            parts = [value]
+        if not parts:
+            return ()
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in parts:
+        key = str(raw or "").strip().lower()
+        code = _LANGUAGE_CODE_MAP.get(key)
+        if code is None or code in seen:
+            continue
+        seen.add(code)
+        normalized.append(code)
+    return tuple(normalized) if normalized else tuple(default)
 
 
 @dataclass(frozen=True)
@@ -46,6 +95,7 @@ class STTConfig:
     without_timestamps: bool = True
     cpu_threads: int = 0
     language: Optional[str] = None
+    allowed_languages: Sequence[str] = DEFAULT_STT_LANGUAGES
     no_speech_prob_max: float = DEFAULT_NO_SPEECH_MAX
     avg_logprob_min: float = DEFAULT_AVG_LOGPROB_MIN
     compression_ratio_max: float = DEFAULT_COMPRESSION_RATIO_MAX
@@ -53,6 +103,13 @@ class STTConfig:
     def normalized_model_size(self) -> str:
         key = str(self.model_size or "small").strip().lower()
         return _ALLOWED_MODEL_SIZES.get(key, "small")
+
+    def normalized_language(self) -> Optional[str]:
+        key = str(self.language or "").strip().lower()
+        return _LANGUAGE_CODE_MAP.get(key)
+
+    def normalized_allowed_languages(self) -> tuple[str, ...]:
+        return normalize_stt_languages(self.allowed_languages)
 
 
 def build_initial_prompt(bot_slugs: Iterable[str] = ()) -> str:
@@ -137,6 +194,51 @@ class WhisperSTT:
             ) from exc
         return self._model
 
+    def _transcribe_with_language(
+        self,
+        model: Any,
+        audio_input: Any,
+        *,
+        language: Optional[str],
+        initial_prompt: str,
+    ) -> tuple[Any, Any]:
+        return model.transcribe(
+            audio_input,
+            language=language,
+            beam_size=max(1, int(self.config.beam_size)),
+            vad_filter=bool(self.config.vad_filter),
+            condition_on_previous_text=bool(self.config.condition_on_previous_text),
+            without_timestamps=bool(self.config.without_timestamps),
+            initial_prompt=initial_prompt,
+        )
+
+    @staticmethod
+    def _info_language_probability(info: Any) -> float:
+        try:
+            return float(getattr(info, "language_probability", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    @staticmethod
+    def _best_allowed_language(
+        all_probs: Any,
+        allowed: Sequence[str],
+    ) -> tuple[Optional[str], float]:
+        allowed_set = set(allowed)
+        best_lang: Optional[str] = None
+        best_prob = -1.0
+        for item in all_probs or []:
+            try:
+                raw_lang, raw_prob = item
+                prob = float(raw_prob)
+            except (TypeError, ValueError):
+                continue
+            code = _LANGUAGE_CODE_MAP.get(str(raw_lang or "").strip().lower())
+            if code in allowed_set and prob > best_prob:
+                best_lang = code
+                best_prob = prob
+        return best_lang, max(0.0, best_prob)
+
     def transcribe(
         self,
         samples: Any,
@@ -150,9 +252,11 @@ class WhisperSTT:
         n_samples = len(samples) if samples is not None else 0
         duration_s = n_samples / float(sample_rate_hz)
         if n_samples == 0:
+            allowed = self.config.normalized_allowed_languages()
+            empty_language = self.config.normalized_language() or (allowed[0] if allowed else "pl")
             return STTResult(
                 text="",
-                language=self.config.language or "pl",
+                language=empty_language,
                 duration_s=0.0,
                 confidence=0.0,
                 rejected_reason="empty_audio",
@@ -170,18 +274,81 @@ class WhisperSTT:
         model = self._ensure_model()
         slugs = self._bot_slugs if bot_slugs is None else tuple(bot_slugs)
         initial_prompt = build_initial_prompt(slugs)
+        fixed_language = self.config.normalized_language()
+        allowed_languages = self.config.normalized_allowed_languages()
+        if fixed_language is not None:
+            initial_language = fixed_language
+            detection_probability = 1.0
+        elif len(allowed_languages) == 1:
+            initial_language = allowed_languages[0]
+            detection_probability = 1.0
+        else:
+            initial_language = None
+            detection_probability = 0.0
 
-        segments_iter, info = model.transcribe(
+        segments_iter, info = self._transcribe_with_language(
+            model,
             audio_input,
-            language=self.config.language,
-            beam_size=max(1, int(self.config.beam_size)),
-            vad_filter=bool(self.config.vad_filter),
-            condition_on_previous_text=bool(self.config.condition_on_previous_text),
-            without_timestamps=bool(self.config.without_timestamps),
+            language=initial_language,
             initial_prompt=initial_prompt,
         )
+        selected_language = initial_language
+        info_probability = self._info_language_probability(info)
+
+        if initial_language is None and allowed_languages:
+            detected_code = _LANGUAGE_CODE_MAP.get(
+                str(getattr(info, "language", "") or "").strip().lower()
+            )
+            best_lang, best_prob = self._best_allowed_language(
+                getattr(info, "all_language_probs", None),
+                allowed_languages,
+            )
+            if best_lang is not None:
+                detection_probability = best_prob
+                if best_lang != detected_code:
+                    log.info(
+                        "STT language %s outside allowlist; redecoding as %s prob=%.2f",
+                        detected_code or "unknown",
+                        best_lang,
+                        best_prob,
+                    )
+                    segments_iter, info = self._transcribe_with_language(
+                        model,
+                        audio_input,
+                        language=best_lang,
+                        initial_prompt=initial_prompt,
+                    )
+                    info_probability = self._info_language_probability(info)
+                selected_language = best_lang
+            elif detected_code in allowed_languages:
+                selected_language = detected_code
+                detection_probability = info_probability
+            else:
+                selected_language = allowed_languages[0]
+                detection_probability = 0.0
+                log.info(
+                    "STT language %s outside allowlist; redecoding as fallback %s",
+                    detected_code or "unknown",
+                    selected_language,
+                )
+                segments_iter, info = self._transcribe_with_language(
+                    model,
+                    audio_input,
+                    language=selected_language,
+                    initial_prompt=initial_prompt,
+                )
+                info_probability = self._info_language_probability(info)
+
         segments = list(segments_iter)
-        detected_lang = str(getattr(info, "language", "") or self.config.language or "pl")
+        detected_lang = str(getattr(info, "language", "") or selected_language or "pl")
+        restricted_detection = (
+            fixed_language is None and len(allowed_languages) > 1 and selected_language is not None
+        )
+        language_probability = (
+            detection_probability
+            if restricted_detection
+            else max(info_probability, detection_probability)
+        )
 
         if not segments:
             return STTResult(
@@ -193,6 +360,7 @@ class WhisperSTT:
                 avg_logprob=-10.0,
                 compression_ratio=0.0,
                 rejected_reason="empty_transcript",
+                language_probability=language_probability,
             )
 
         texts: list[str] = []
@@ -229,6 +397,7 @@ class WhisperSTT:
             no_speech_prob=max_no_speech,
             compression_ratio=max_comp,
             rejected_reason=rejected,
+            language_probability=language_probability,
         )
 
 
@@ -236,9 +405,11 @@ __all__ = [
     "DEFAULT_AVG_LOGPROB_MIN",
     "DEFAULT_COMPRESSION_RATIO_MAX",
     "DEFAULT_NO_SPEECH_MAX",
+    "DEFAULT_STT_LANGUAGES",
     "STTConfig",
     "STTModelUnavailableError",
     "WhisperSTT",
     "build_initial_prompt",
     "evaluate_hallucination_gates",
+    "normalize_stt_languages",
 ]
