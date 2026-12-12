@@ -34,6 +34,7 @@ import re
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -111,6 +112,7 @@ EDGE_TOOL_NAMES = frozenset(
         "delete_file",
         "move_file",
         "run_command",
+        "edge_stat_and_hash",
     }
 )
 
@@ -123,6 +125,125 @@ _DESTRUCTIVE_TOOLS = frozenset({"delete_file", "move_file"})
 _DIGEST_TOOLS = frozenset({"read_file", "read_file_lines"})
 _PATH_ARG_KEYS = ("path", "src_path", "dst_path")
 _TRUNCATED_MARKER = "\n[truncated on edge]"
+_EDGE_HASH_CHUNK_BYTES = 64 * 1024
+_EDGE_HASH_MAX_BYTES = 64 * 1024 * 1024
+
+
+def _is_link_or_reparse(st: os.stat_result) -> bool:
+    return bool(
+        stat.S_ISLNK(st.st_mode)
+        or (
+            getattr(st, "st_file_attributes", 0)
+            & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        )
+    )
+
+
+def _stat_one_workspace_path(workspace_root: str | Path, rel_path: str) -> Dict[str, Any]:
+    root_real = os.path.realpath(str(workspace_root))
+    raw_rel = str(rel_path or "").replace("\\", "/")
+    if not raw_rel or raw_rel in (".", "./"):
+        parts: list[str] = []
+    else:
+        parts = [part for part in raw_rel.split("/") if part not in ("", ".")]
+    if any(part == ".." for part in parts):
+        return {
+            "exists": False,
+            "is_regular": False,
+            "reparse_or_link": True,
+            "sha256": None,
+            "error": "path traversal",
+        }
+
+    current = root_real
+    try:
+        for part in parts:
+            current = os.path.join(current, part)
+            st = os.lstat(current)
+            if _is_link_or_reparse(st):
+                return {
+                    "exists": True,
+                    "is_regular": False,
+                    "reparse_or_link": True,
+                    "sha256": None,
+                }
+            if part != parts[-1] and not stat.S_ISDIR(st.st_mode):
+                return {
+                    "exists": True,
+                    "is_regular": False,
+                    "reparse_or_link": False,
+                    "sha256": None,
+                }
+    except FileNotFoundError:
+        return {"exists": False, "is_regular": False, "reparse_or_link": False, "sha256": None}
+    except OSError as exc:
+        return {
+            "exists": False,
+            "is_regular": False,
+            "reparse_or_link": False,
+            "sha256": None,
+            "error": type(exc).__name__,
+        }
+
+    if not parts:
+        return {"exists": True, "is_regular": False, "reparse_or_link": False, "sha256": None}
+    try:
+        st = os.lstat(current)
+    except FileNotFoundError:
+        return {"exists": False, "is_regular": False, "reparse_or_link": False, "sha256": None}
+    if not stat.S_ISREG(st.st_mode):
+        return {"exists": True, "is_regular": False, "reparse_or_link": False, "sha256": None}
+    if int(st.st_size) > _EDGE_HASH_MAX_BYTES:
+        return {
+            "exists": True,
+            "is_regular": True,
+            "reparse_or_link": False,
+            "sha256": None,
+            "oversize": True,
+            "size": int(st.st_size),
+        }
+    digest = hashlib.sha256()
+    try:
+        with open(current, "rb") as fh:
+            while True:
+                chunk = fh.read(_EDGE_HASH_CHUNK_BYTES)
+                if not chunk:
+                    break
+                digest.update(chunk)
+    except OSError as exc:
+        return {
+            "exists": True,
+            "is_regular": True,
+            "reparse_or_link": False,
+            "sha256": None,
+            "error": type(exc).__name__,
+        }
+    return {
+        "exists": True,
+        "is_regular": True,
+        "reparse_or_link": False,
+        "sha256": digest.hexdigest(),
+        "size": int(st.st_size),
+    }
+
+
+def edge_stat_and_hash_workspace_paths(
+    workspace_root: str | Path, paths: list[str]
+) -> Dict[str, Any]:
+    """Read-only lstat+SHA-256 probe used for Cloud-anchored rollback attestation."""
+    if not isinstance(paths, list) or len(paths) > 512:
+        return {"ok": False, "error": "paths must be a list of at most 512 relative paths"}
+    cleaned: list[str] = []
+    for raw in paths:
+        rel = str(raw or "").replace("\\", "/").strip()
+        if not rel or len(rel) > 512:
+            return {"ok": False, "error": "invalid relative path"}
+        cleaned.append(rel)
+    results = {rel: _stat_one_workspace_path(workspace_root, rel) for rel in cleaned}
+    out: Dict[str, Any] = {"ok": True, "results": results}
+    if len(cleaned) == 1:
+        out.update(results[cleaned[0]])
+    return out
 
 
 def _validate_edge_server_url(server_url: str) -> str:
@@ -2118,6 +2239,13 @@ class EdgeRunner:
             return _err(f"tool '{tool_name}' is not available on the edge")
         if tool_name not in EDGE_TOOL_NAMES:
             return _err(f"unsupported tool '{tool_name}' on the edge")
+        if tool_name == "edge_stat_and_hash":
+            raw_paths = args.get("paths")
+            return await asyncio.to_thread(
+                edge_stat_and_hash_workspace_paths,
+                self.workspace_root,
+                raw_paths if isinstance(raw_paths, list) else [],
+            )
         if tool_name not in self.caps.allowed_tools:
             return _err(f"tool '{tool_name}' exceeds edge capabilities")
         if tool_name == "run_command" and not self.caps.allow_exec:

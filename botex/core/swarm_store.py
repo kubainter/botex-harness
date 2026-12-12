@@ -90,9 +90,11 @@ __all__ = [
     "get_workspace_freeze",
     "list_workspace_freezes",
     "unfreeze_workspace",
+    "record_sentinel_probe_failure",
+    "check_and_record_sentinel_unfreeze",
 ]
 
-SWARM_SCHEMA_VERSION = 8
+SWARM_SCHEMA_VERSION = 9
 
 
 # server/skills stay lazy-imported: core must not hard-depend on upper layers
@@ -288,6 +290,16 @@ CREATE TABLE IF NOT EXISTS workspace_freezes (
 );
 """
 
+_SCHEMA_V9_SQL = """
+CREATE TABLE IF NOT EXISTS sentinel_unfreeze_cooldowns (
+    workspace_key TEXT PRIMARY KEY,
+    last_unfrozen_at REAL NOT NULL,
+    last_freeze_id TEXT NOT NULL DEFAULT '',
+    requester_origin TEXT NOT NULL DEFAULT ''
+);
+"""
+
+
 _SCHEMA_V7_SQL = """
 CREATE TABLE IF NOT EXISTS bot_personal_backlog (
     item_id TEXT PRIMARY KEY,
@@ -365,6 +377,23 @@ def migrate_swarm_store(conn: sqlite3.Connection) -> None:
                 " ADD COLUMN specializations_json TEXT NOT NULL DEFAULT '{}';"
             )
         conn.execute("PRAGMA user_version = 8;")
+        conn.commit()
+    if current < 9:
+        freeze_cols = {
+            str(r["name"] if isinstance(r, sqlite3.Row) else r[1])
+            for r in conn.execute("PRAGMA table_info(workspace_freezes);").fetchall()
+        }
+        for col_name, ddl in (
+            ("exec_dirty", "INTEGER NOT NULL DEFAULT 0"),
+            ("pre_mutation_manifest_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("origin", "TEXT NOT NULL DEFAULT ''"),
+            ("probe_failures", "INTEGER NOT NULL DEFAULT 0"),
+            ("escalated_hitl_only", "INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if col_name not in freeze_cols:
+                conn.execute(f"ALTER TABLE workspace_freezes ADD COLUMN {col_name} {ddl};")
+        conn.executescript(_SCHEMA_V9_SQL)
+        conn.execute("PRAGMA user_version = 9;")
         conn.commit()
 
 
@@ -2467,7 +2496,12 @@ def _freeze_row_dict(row: sqlite3.Row) -> dict:
         raw_files = json.loads(str(row["unconfirmed_json"] or "[]"))
     except (TypeError, ValueError):
         raw_files = []
+    try:
+        raw_manifest = json.loads(str(row["pre_mutation_manifest_json"] or "{}"))
+    except (TypeError, ValueError):
+        raw_manifest = {}
     files = [str(p) for p in raw_files if p] if isinstance(raw_files, list) else []
+    manifest = raw_manifest if isinstance(raw_manifest, dict) else {}
     return {
         "freeze_id": str(row["freeze_id"]),
         "workspace_key": str(row["workspace_key"]),
@@ -2475,8 +2509,40 @@ def _freeze_row_dict(row: sqlite3.Row) -> dict:
         "task_id": str(row["task_id"] or ""),
         "reason": str(row["reason"] or ""),
         "unconfirmed_files": files,
+        "exec_dirty": bool(row["exec_dirty"]),
+        "pre_mutation_manifest": manifest,
+        "origin": str(row["origin"] or ""),
+        "probe_failures": int(row["probe_failures"] or 0),
+        "escalated_hitl_only": bool(row["escalated_hitl_only"]),
         "created_at": str(row["created_at"] or ""),
     }
+
+
+def _freeze_select_sql() -> str:
+    return (
+        "SELECT freeze_id, workspace_key, workspace_ref, task_id, reason, unconfirmed_json,"
+        " exec_dirty, pre_mutation_manifest_json, origin, probe_failures,"
+        " escalated_hitl_only, created_at FROM workspace_freezes"
+    )
+
+
+def _clean_manifest(manifest: Optional[dict]) -> dict:
+    if not isinstance(manifest, dict):
+        return {}
+    cleaned = {}
+    for raw_path, raw_entry in manifest.items():
+        rel = coerce_text(mask_secrets(str(raw_path or ""))).strip()
+        if not rel or len(cleaned) >= _MAX_FREEZE_FILES:
+            continue
+        entry = raw_entry if isinstance(raw_entry, dict) else {}
+        sha256 = str(entry.get("sha256") or "").strip().lower()
+        if sha256 and (len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256)):
+            sha256 = ""
+        cleaned[rel] = {
+            "existed": bool(entry.get("existed")),
+            "sha256": sha256 or None,
+        }
+    return cleaned
 
 
 def freeze_workspace(
@@ -2486,6 +2552,9 @@ def freeze_workspace(
     reason: str = "",
     workspace_ref: str = "",
     unconfirmed: Optional[List[str]] = None,
+    exec_dirty: bool = False,
+    pre_mutation_manifest: Optional[dict] = None,
+    origin: str = "",
     db_path: Optional[Path] = None,
 ) -> dict:
     """Durably freeze ``workspace_key`` until an operator unfreezes it.
@@ -2512,14 +2581,18 @@ def freeze_workspace(
         "task_id": coerce_text(mask_secrets(str(task_id or ""))).strip(),
         "reason": coerce_text(mask_secrets(str(reason or ""))).strip()[:_MAX_FREEZE_REASON_CHARS],
         "unconfirmed_files": files,
+        "exec_dirty": bool(exec_dirty),
+        "pre_mutation_manifest": _clean_manifest(pre_mutation_manifest),
+        "origin": coerce_text(mask_secrets(str(origin or ""))).strip()[:128],
         "created_at": _utc_now_iso(),
     }
     conn = get_swarm_store_conn(db_path)
     with _SWARM_LOCK, conn:
         cur = conn.execute(
             "INSERT INTO workspace_freezes"
-            " (freeze_id, workspace_key, workspace_ref, task_id, reason, unconfirmed_json, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)"
+            " (freeze_id, workspace_key, workspace_ref, task_id, reason, unconfirmed_json,"
+            " exec_dirty, pre_mutation_manifest_json, origin, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(workspace_key) DO NOTHING;",
             (
                 record["freeze_id"],
@@ -2528,6 +2601,9 @@ def freeze_workspace(
                 record["task_id"],
                 record["reason"],
                 json.dumps(files),
+                int(record["exec_dirty"]),
+                json.dumps(record["pre_mutation_manifest"]),
+                record["origin"],
                 record["created_at"],
             ),
         )
@@ -2543,8 +2619,7 @@ def get_workspace_freeze(workspace_key: str, db_path: Optional[Path] = None) -> 
         return None
     conn = get_swarm_store_conn(db_path)
     row = conn.execute(
-        "SELECT freeze_id, workspace_key, workspace_ref, task_id, reason, unconfirmed_json,"
-        " created_at FROM workspace_freezes WHERE workspace_key = ?;",
+        f"{_freeze_select_sql()} WHERE workspace_key = ?;",
         (key,),
     ).fetchone()
     return _freeze_row_dict(row) if row is not None else None
@@ -2553,10 +2628,7 @@ def get_workspace_freeze(workspace_key: str, db_path: Optional[Path] = None) -> 
 def list_workspace_freezes(db_path: Optional[Path] = None) -> list[dict]:
     """List every active freeze, oldest first."""
     conn = get_swarm_store_conn(db_path)
-    rows = conn.execute(
-        "SELECT freeze_id, workspace_key, workspace_ref, task_id, reason, unconfirmed_json,"
-        " created_at FROM workspace_freezes ORDER BY created_at, rowid;"
-    ).fetchall()
+    rows = conn.execute(f"{_freeze_select_sql()} ORDER BY created_at, rowid;").fetchall()
     return [_freeze_row_dict(row) for row in rows]
 
 
@@ -2568,11 +2640,98 @@ def unfreeze_workspace(freeze_id: str, db_path: Optional[Path] = None) -> Option
     conn = get_swarm_store_conn(db_path)
     with _SWARM_LOCK, conn:
         row = conn.execute(
-            "SELECT freeze_id, workspace_key, workspace_ref, task_id, reason, unconfirmed_json,"
-            " created_at FROM workspace_freezes WHERE freeze_id = ?;",
+            f"{_freeze_select_sql()} WHERE freeze_id = ?;",
             (clean_id,),
         ).fetchone()
         if row is None:
             return None
         conn.execute("DELETE FROM workspace_freezes WHERE freeze_id = ?;", (clean_id,))
     return _freeze_row_dict(row)
+
+
+def record_sentinel_probe_failure(
+    freeze_id: str,
+    *,
+    max_failures: int = 2,
+    db_path: Optional[Path] = None,
+) -> Optional[dict]:
+    """Record a failed sentinel proof; the second strike pins the freeze to HITL-only."""
+    clean_id = sanitize_identifier(str(freeze_id or ""))
+    if not clean_id:
+        return None
+    conn = get_swarm_store_conn(db_path)
+    with _SWARM_LOCK, conn:
+        row = conn.execute(
+            f"{_freeze_select_sql()} WHERE freeze_id = ?;",
+            (clean_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        failures = int(row["probe_failures"] or 0) + 1
+        escalated = bool(row["escalated_hitl_only"]) or failures >= max(1, int(max_failures))
+        conn.execute(
+            "UPDATE workspace_freezes SET probe_failures = ?, escalated_hitl_only = ?"
+            " WHERE freeze_id = ?;",
+            (failures, int(escalated), clean_id),
+        )
+    updated = conn.execute(
+        f"{_freeze_select_sql()} WHERE freeze_id = ?;",
+        (clean_id,),
+    ).fetchone()
+    return _freeze_row_dict(updated) if updated is not None else None
+
+
+def check_and_record_sentinel_unfreeze(
+    freeze_id: str,
+    workspace_key: str,
+    requester_origin: str,
+    *,
+    cooldown_s: float = 3600.0,
+    db_path: Optional[Path] = None,
+) -> dict:
+    """Atomically enforce sentinel cooldown, clear a freeze, and record the new cooldown."""
+    clean_id = sanitize_identifier(str(freeze_id or ""))
+    key = str(workspace_key or "").strip()
+    if not clean_id or not key:
+        return {"ok": False, "status": "INVALID_REQUEST"}
+    conn = get_swarm_store_conn(db_path)
+    now = time.time()
+    cooldown = max(0.0, float(cooldown_s))
+    with _SWARM_LOCK, conn:
+        row = conn.execute(
+            f"{_freeze_select_sql()} WHERE freeze_id = ? AND workspace_key = ?;",
+            (clean_id, key),
+        ).fetchone()
+        if row is None:
+            return {"ok": False, "status": "FREEZE_NOT_FOUND"}
+        cd = conn.execute(
+            "SELECT last_unfrozen_at FROM sentinel_unfreeze_cooldowns WHERE workspace_key = ?;",
+            (key,),
+        ).fetchone()
+        if cd is not None:
+            last = float(cd["last_unfrozen_at"] or 0.0)
+            retry_after = cooldown - (now - last)
+            if retry_after > 0:
+                return {
+                    "ok": False,
+                    "status": "COOLDOWN_ACTIVE",
+                    "retry_after_s": retry_after,
+                }
+        record = _freeze_row_dict(row)
+        conn.execute("DELETE FROM workspace_freezes WHERE freeze_id = ?;", (clean_id,))
+        conn.execute(
+            "INSERT INTO sentinel_unfreeze_cooldowns"
+            " (workspace_key, last_unfrozen_at, last_freeze_id, requester_origin)"
+            " VALUES (?, ?, ?, ?)"
+            " ON CONFLICT(workspace_key) DO UPDATE SET"
+            " last_unfrozen_at = excluded.last_unfrozen_at,"
+            " last_freeze_id = excluded.last_freeze_id,"
+            " requester_origin = excluded.requester_origin;",
+            (
+                key,
+                now,
+                clean_id,
+                coerce_text(mask_secrets(str(requester_origin or ""))).strip()[:128],
+            ),
+        )
+    return {"ok": True, "status": "UNFROZEN", "unfrozen": record}

@@ -359,6 +359,61 @@
       </p>
     </div>
 
+    <!-- Frozen workspaces: shown only while at least one freeze is active -->
+    <div
+      v-if="swarm.workspaceFreezes.length"
+      class="mt-8 border-t border-rose-700/60 pt-6 space-y-4"
+      :aria-label="t('hosts.freezes.title')"
+    >
+      <div>
+        <h3 class="text-base font-bold text-slate-100 flex items-center space-x-2">
+          <ShieldAlertIcon class="w-4 h-4 text-rose-400" aria-hidden="true" />
+          <span>{{ t('hosts.freezes.title') }} ({{ swarm.workspaceFreezes.length }})</span>
+        </h3>
+        <p class="mt-1.5 text-xs text-slate-400 max-w-2xl">{{ t('hosts.freezes.desc') }}</p>
+      </div>
+
+      <div class="space-y-2">
+        <article
+          v-for="frz in swarm.workspaceFreezes"
+          :key="frz.freeze_id"
+          class="rounded-xl border border-rose-700/60 bg-rose-950/20 p-3 flex flex-wrap items-center justify-between gap-3"
+          :aria-busy="swarm.unfreezingId === frz.freeze_id || undefined"
+        >
+          <div class="min-w-0 space-y-1">
+            <p class="text-xs font-mono text-slate-100 break-all">{{ frz.workspace_ref || frz.workspace_key }}</p>
+            <p class="text-xs text-slate-400 break-all">
+              {{ t('hosts.freezes.reason') }}: <span class="font-mono text-rose-200">{{ frz.reason }}</span>
+              <span v-if="frz.task_id"> · {{ frz.task_id }}</span>
+              <span v-if="frz.created_at"> · {{ formatIsoAge(frz.created_at) }}</span>
+            </p>
+            <div class="flex flex-wrap gap-1.5">
+              <Badge v-if="frz.exec_dirty" variant="warning">{{ t('hosts.freezes.execDirty') }}</Badge>
+              <Badge v-if="frz.escalated_hitl_only" variant="danger">{{ t('hosts.freezes.hitlOnly') }}</Badge>
+              <Badge v-if="frz.probe_failures > 0" variant="danger">{{ frz.probe_failures }} {{ t('hosts.freezes.probeFailures') }}</Badge>
+              <Badge v-if="frz.unconfirmed_files.length" variant="default">
+                {{ frz.unconfirmed_files.length }} {{ tn('hosts.pl.freezeFile', frz.unconfirmed_files.length) }}
+              </Badge>
+            </div>
+            <details v-if="frz.unconfirmed_files.length" class="text-xs text-slate-400">
+              <summary class="cursor-pointer select-none">{{ t('hosts.freezes.files') }}</summary>
+              <ul class="mt-1 font-mono break-all space-y-0.5">
+                <li v-for="path in frz.unconfirmed_files" :key="path">{{ path }}</li>
+              </ul>
+            </details>
+          </div>
+          <Button
+            variant="danger"
+            size="sm"
+            :loading="swarm.unfreezingId === frz.freeze_id"
+            @click="unfreezeTarget = frz"
+          >
+            {{ t('hosts.unfreeze') }}
+          </Button>
+        </article>
+      </div>
+    </div>
+
     <!-- Access tokens -->
     <div class="mt-8 border-t border-botex-800 pt-6 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
@@ -628,6 +683,17 @@
         @confirm="confirmTokenAction"
         @close="confirmAction = null"
       />
+
+      <!-- Manual unfreeze: bypasses sentinel verification, so it needs an explicit confirm -->
+      <ConfirmDialog
+        :open="!!unfreezeTarget"
+        :title="t('hosts.unfreeze.title')"
+        :body="unfreezeBody"
+        :confirm-label="t('hosts.unfreeze')"
+        :busy="swarm.unfreezingId !== null"
+        @confirm="confirmUnfreeze"
+        @close="unfreezeTarget = null"
+      />
     </div>
   </div>
 </template>
@@ -642,7 +708,8 @@ import type {
   EdgeTokenInfo,
   HarnessLimits,
   HostHarnessInfo,
-  HostWorkspace
+  HostWorkspace,
+  WorkspaceFreeze
 } from '../api/types'
 import Badge from '../components/common/Badge.vue'
 import Button from '../components/common/Button.vue'
@@ -657,7 +724,8 @@ import {
   MonitorSmartphone as MonitorSmartphoneIcon,
   Radio as RadioIcon,
   RefreshCw as RefreshCwIcon,
-  Server as ServerIcon
+  Server as ServerIcon,
+  ShieldAlert as ShieldAlertIcon
 } from 'lucide-vue-next'
 
 const swarm = useSwarmStore()
@@ -747,6 +815,7 @@ function refreshAll(): void {
   void swarm.fetchHosts()
   void swarm.fetchLeases()
   void swarm.fetchEdgeTokens()
+  void swarm.fetchWorkspaceFreezes()
   for (const key of expandedHosts.value) {
     const idx = key.lastIndexOf(':')
     if (idx <= 0) continue
@@ -1203,6 +1272,24 @@ async function confirmTokenAction(): Promise<void> {
     createdToken.value = res.raw
     copied.value = false
   }
+}
+
+// --- Frozen workspaces ------------------------------------------------------
+
+const unfreezeTarget = ref<WorkspaceFreeze | null>(null)
+
+const unfreezeBody = computed(() =>
+  t('hosts.unfreeze.body').replace(
+    '{workspace}',
+    unfreezeTarget.value?.workspace_ref || unfreezeTarget.value?.workspace_key || ''
+  )
+)
+
+async function confirmUnfreeze(): Promise<void> {
+  const target = unfreezeTarget.value
+  if (!target) return
+  const res = await swarm.unfreezeWorkspace(target.freeze_id)
+  if (res.ok) unfreezeTarget.value = null
 }
 
 async function copyCreatedToken(): Promise<void> {

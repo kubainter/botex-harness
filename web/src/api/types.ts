@@ -820,6 +820,32 @@ export interface DeviceDelegateResponse {
   approval_required: boolean
 }
 
+export interface WorkspaceFreeze {
+  freeze_id: string
+  workspace_key: string
+  workspace_ref: string
+  task_id: string
+  reason: string
+  unconfirmed_files: string[]
+  exec_dirty: boolean
+  escalated_hitl_only: boolean
+  probe_failures: number
+  created_at: string
+}
+
+export interface WorkspaceFreezeListResponse {
+  ok?: boolean
+  freezes: WorkspaceFreeze[]
+  count: number
+}
+
+export interface WorkspaceUnfreezeResponse {
+  ok: boolean
+  cleared_by?: string
+  unfrozen?: WorkspaceFreeze
+  detail?: string
+}
+
 // ---------------------------------------------------------------------------
 // Swarm Cockpit (teammates, edge hosts, work orders)
 // ---------------------------------------------------------------------------

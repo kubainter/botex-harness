@@ -3053,6 +3053,7 @@ def test_mcp_tool_surface():
         "clean_snapshots",
         "botex_report_violation",
         "botex_get_rap_sheet",
+        "request_workspace_unfreeze",
     }
 
     catalog = {

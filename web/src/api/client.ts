@@ -658,6 +658,23 @@ export const api = {
     return request<{ ok: boolean; devices: import('./types').ConnectedDeviceInfo[] }>('/api/edge/devices')
   },
 
+  async listWorkspaceFreezes(): Promise<import('./types').WorkspaceFreezeListResponse> {
+    return request<import('./types').WorkspaceFreezeListResponse>('/api/edge/freezes')
+  },
+
+  async unfreezeWorkspace(
+    freezeId: string,
+    reason?: string
+  ): Promise<import('./types').WorkspaceUnfreezeResponse> {
+    return request<import('./types').WorkspaceUnfreezeResponse>(
+      `/api/edge/freezes/${encodeURIComponent(freezeId)}/unfreeze`,
+      {
+        method: 'POST',
+        body: JSON.stringify(reason ? { reason } : {})
+      }
+    )
+  },
+
   async delegateToDevice(
     body: import('./types').DeviceDelegateRequest
   ): Promise<import('./types').DeviceDelegateResponse> {

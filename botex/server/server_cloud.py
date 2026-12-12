@@ -131,6 +131,7 @@ from botex.core.swarm_store import (
     list_stale_queued_orders,
     list_work_order_events,
     list_work_orders,
+    list_workspace_freezes,
     pause_bot,
     post_channel_message,
     record_bot_domain_turn,
@@ -138,6 +139,7 @@ from botex.core.swarm_store import (
     register_bot,
     resume_bot,
     sweep_expired_backlog_items,
+    unfreeze_workspace,
     update_backlog_item,
     update_work_order_status,
     upsert_bot_brief,
@@ -228,10 +230,14 @@ _SSE_SESSION_BINDINGS: Dict[str, Dict[str, Any]] = {}
 _SSE_SESSION_BINDINGS_CAP: int = 10_000
 
 
-def _bind_sse_session(session_id: str, client_ip: str) -> None:
+def _bind_sse_session(session_id: str, client_ip: str, principal: str = "operator") -> None:
     while len(_SSE_SESSION_BINDINGS) >= _SSE_SESSION_BINDINGS_CAP:
         _SSE_SESSION_BINDINGS.pop(next(iter(_SSE_SESSION_BINDINGS)), None)
-    _SSE_SESSION_BINDINGS[session_id] = {"ip": client_ip, "created": time.time()}
+    _SSE_SESSION_BINDINGS[session_id] = {
+        "ip": client_ip,
+        "created": time.time(),
+        "principal": str(principal or "operator"),
+    }
 
 
 def _cleanup_idempotency_cache() -> None:
@@ -430,6 +436,12 @@ class ApprovalDecisionRequest(BaseModel):
     approved: bool
     reason: str = ""
     remember: bool = False
+
+
+class SentinelUnfreezeVerifyRequest(BaseModel):
+    freeze_id: str = Field(..., min_length=1, max_length=128)
+    justification: str = Field(..., min_length=8, max_length=500)
+    requester_task_id: str = Field(default="", max_length=128)
 
 
 _ALLOWED_CALLER_MEMORY_STATUS: Dict[str, str] = {
@@ -1894,27 +1906,29 @@ async def _workspace_out_of_bounds_handler(
 
 
 def _is_auth_configured() -> bool:
-    """Return True if either plain token or token hash is configured in environment."""
+    """Return True when any operator or agent bearer credential is configured."""
     return bool(
         os.environ.get("BOTEX_ACCESS_TOKEN_HASH", "").strip()
         or os.environ.get("BOTEX_ACCESS_TOKEN", "").strip()
+        or os.environ.get("BOTEX_AGENT_TOKEN_HASH", "").strip()
+        or os.environ.get("BOTEX_AGENT_TOKEN", "").strip()
     )
 
 
-def _verify_access_token(candidate_token: Optional[str]) -> bool:
-    """
-    Verify candidate bearer token against configured token or SHA-256 hash.
-    Constant-time comparison via hmac.compare_digest.
-    Supports BOTEX_ACCESS_TOKEN_HASH as well as sha256:... hashes placed in BOTEX_ACCESS_TOKEN.
-    """
+def _verify_token_against_config(
+    candidate_token: Optional[str],
+    *,
+    token_env: str,
+    hash_env: str,
+) -> bool:
+    """Verify a bearer token against one configured plain/hash credential pair."""
     if not candidate_token:
         return False
     candidate_bytes = candidate_token.encode("utf-8")
     raw_hash = hashlib.sha256(candidate_bytes).hexdigest().lower()
     prefixed_hash = f"sha256:{raw_hash}"
 
-    # 1. Direct check against configured hash in BOTEX_ACCESS_TOKEN_HASH
-    expected_hash = os.environ.get("BOTEX_ACCESS_TOKEN_HASH", "").strip().strip('"').strip("'")
+    expected_hash = os.environ.get(hash_env, "").strip().strip('"').strip("'")
     if expected_hash:
         target_hash = expected_hash.lower()
         if target_hash.startswith("sha256:"):
@@ -1923,8 +1937,7 @@ def _verify_access_token(candidate_token: Optional[str]) -> bool:
         elif hmac.compare_digest(raw_hash, target_hash):
             return True
 
-    # 2. Check BOTEX_ACCESS_TOKEN (auto-detects if sha256:... hash was placed here)
-    expected_token = os.environ.get("BOTEX_ACCESS_TOKEN", "").strip().strip('"').strip("'")
+    expected_token = os.environ.get(token_env, "").strip().strip('"').strip("'")
     if expected_token:
         target_token = expected_token.lower()
         if target_token.startswith("sha256:"):
@@ -1933,11 +1946,34 @@ def _verify_access_token(candidate_token: Optional[str]) -> bool:
         elif len(target_token) == 64 and all(c in "0123456789abcdef" for c in target_token):
             if hmac.compare_digest(raw_hash, target_token):
                 return True
-        # Plain token comparison (skipped when configured value is hash-shaped)
         elif hmac.compare_digest(candidate_bytes, expected_token.encode("utf-8")):
             return True
 
     return False
+
+
+def _verify_access_token(candidate_token: Optional[str]) -> bool:
+    return _verify_token_against_config(
+        candidate_token,
+        token_env="BOTEX_ACCESS_TOKEN",
+        hash_env="BOTEX_ACCESS_TOKEN_HASH",
+    )
+
+
+def _verify_agent_token(candidate_token: Optional[str]) -> bool:
+    return _verify_token_against_config(
+        candidate_token,
+        token_env="BOTEX_AGENT_TOKEN",
+        hash_env="BOTEX_AGENT_TOKEN_HASH",
+    )
+
+
+def _principal_for_token(candidate_token: Optional[str]) -> str:
+    if _verify_access_token(candidate_token):
+        return "operator"
+    if _verify_agent_token(candidate_token):
+        return "agent"
+    return ""
 
 
 def _extract_mcp_origin_from_headers(headers: dict[bytes, bytes]) -> str:
@@ -2148,6 +2184,7 @@ class CloudAuthMiddleware:
                 return
 
             logger.info("Zero Friction Local mode: allowing unauthenticated request to %s", path)
+            scope["botex_principal"] = "operator"
             tok = MCP_CLIENT_ORIGIN.set(mcp_origin) if mcp_origin else None
             try:
                 await self.app(scope, receive, send)
@@ -2188,6 +2225,7 @@ class CloudAuthMiddleware:
                         )
                         await resp(scope, receive, send)
                         return
+                    scope["botex_principal"] = str(binding.get("principal") or "operator")
                     tok = MCP_CLIENT_ORIGIN.set(mcp_origin) if mcp_origin else None
                     try:
                         await self.app(scope, receive, send)
@@ -2197,9 +2235,9 @@ class CloudAuthMiddleware:
                     return
 
         # Constant-time token verification (supports plain token and SHA-256 hash)
-        is_valid = _verify_access_token(token)
+        principal = _principal_for_token(token)
 
-        if not is_valid:
+        if not principal:
             resp = JSONResponse(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 content={"detail": "Unauthorized: Invalid or missing bearer token"},
@@ -2208,6 +2246,7 @@ class CloudAuthMiddleware:
             await resp(scope, receive, send)
             return
 
+        scope["botex_principal"] = principal
         tok = MCP_CLIENT_ORIGIN.set(mcp_origin) if mcp_origin else None
         try:
             await self.app(scope, receive, send)
@@ -2293,12 +2332,20 @@ class _MCPSseErrorGuard:
                         for sid in getattr(_mcp_transport, "_read_stream_writers", {}).keys()
                     } - known_sids
                     if len(new_sids) == 1:
-                        _bind_sse_session(next(iter(new_sids)), client_ip)
+                        _bind_sse_session(
+                            next(iter(new_sids)),
+                            client_ip,
+                            str(scope.get("botex_principal") or "operator"),
+                        )
                         bound_sse = True
             elif not bound_sse and msg_type == "http.response.body":
                 match = re.search(rb"session_id=([0-9a-fA-F]{32})", message.get("body") or b"")
                 if match:
-                    _bind_sse_session(match.group(1).decode("ascii").lower(), client_ip)
+                    _bind_sse_session(
+                        match.group(1).decode("ascii").lower(),
+                        client_ip,
+                        str(scope.get("botex_principal") or "operator"),
+                    )
                     bound_sse = True
             await send(message)
 
@@ -3135,6 +3182,137 @@ async def cancel_task(task_id: str) -> Dict[str, Any]:
     return {"ok": True, "task_id": clean_tid, "status": "CANCELLED"}
 
 
+def _require_operator_browser_session(request: Request) -> None:
+    """Fail closed unless the caller is a human operator driving the cookie-gated PWA."""
+    if request.scope.get("botex_principal") != "operator":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: operator browser session required",
+        )
+    if not _is_auth_configured():
+        return
+    headers = {
+        key.encode("latin1", errors="ignore"): value.encode("latin1", errors="ignore")
+        for key, value in request.headers.items()
+    }
+    if not verify_gate_cookie(gate_cookie_from_headers(headers)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: valid operator gate cookie required",
+        )
+    origin = request.headers.get("origin", "")
+    host = request.headers.get("host", "")
+    if not origin or not _is_allowed_origin(origin, host):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: allowlisted browser origin required",
+        )
+    if request.headers.get("x-agent-id"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: agent provenance cannot use operator endpoints",
+        )
+
+
+# ---------------------------------------------------------------------------
+# REST Endpoints: Edge Workspace Freezes
+# ---------------------------------------------------------------------------
+
+
+def _public_workspace_freeze(rec: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "freeze_id": str(rec.get("freeze_id") or ""),
+        "workspace_key": str(rec.get("workspace_key") or ""),
+        "workspace_ref": str(rec.get("workspace_ref") or ""),
+        "task_id": str(rec.get("task_id") or ""),
+        "reason": str(rec.get("reason") or ""),
+        "unconfirmed_files": list(rec.get("unconfirmed_files") or []),
+        "exec_dirty": bool(rec.get("exec_dirty")),
+        "escalated_hitl_only": bool(rec.get("escalated_hitl_only")),
+        "probe_failures": int(rec.get("probe_failures") or 0),
+        "created_at": str(rec.get("created_at") or ""),
+    }
+
+
+@app.get("/api/edge/freezes")
+async def list_edge_workspace_freezes() -> Dict[str, Any]:
+    freezes = await asyncio.to_thread(list_workspace_freezes)
+    public = [botex_server.mask_secrets_recursive(_public_workspace_freeze(rec)) for rec in freezes]
+    return {"freezes": public, "count": len(public)}
+
+
+@app.post("/api/edge/freezes/{freeze_id}/unfreeze")
+async def operator_unfreeze_edge_workspace(freeze_id: str, request: Request) -> Dict[str, Any]:
+    """Operator-only emergency clearance; deliberately bypasses the sentinel cooldown."""
+    _require_operator_browser_session(request)
+    clean_id = sanitize_identifier(freeze_id)
+    if not clean_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid freeze_id format."
+        )
+    rec = await asyncio.to_thread(unfreeze_workspace, clean_id)
+    if rec is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Workspace freeze not found."
+        )
+    logger.warning(
+        "operator_pwa cleared workspace freeze %s for %s",
+        clean_id,
+        rec.get("workspace_key") or "",
+    )
+    return {
+        "ok": True,
+        "cleared_by": "operator_pwa",
+        "unfrozen": botex_server.mask_secrets_recursive(_public_workspace_freeze(rec)),
+    }
+
+
+def _resolve_edge_session_for_freeze_key(workspace_key: str) -> Optional[_EdgeSession]:
+    raw = str(workspace_key or "").strip()
+    if raw.startswith("edge:") and "/" in raw:
+        body = raw[len("edge:") :].strip("/")
+        dev, ws = body.split("/", 1)
+        return _EDGE_SESSIONS.get(f"{dev}:{ws}")
+    return _resolve_edge_session(raw)
+
+
+async def _edge_stat_probe_for_freeze(workspace_key: str, paths: List[str]) -> Dict[str, Any]:
+    session = _resolve_edge_session_for_freeze_key(workspace_key)
+    if session is None or not session.is_live():
+        return {"ok": False, "error": "edge session offline"}
+    return await session.executor.execute(
+        "edge_stat_and_hash",
+        {"paths": list(paths or [])},
+        Path("."),
+        task_id="steward:ops-sentinel",
+    )
+
+
+@app.post("/api/bots/ops-sentinel/unfreeze-verify")
+async def sentinel_unfreeze_verify(
+    body: SentinelUnfreezeVerifyRequest, request: Request
+) -> Dict[str, Any]:
+    principal = str(request.scope.get("botex_principal") or "")
+    if principal not in {"agent", "operator"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Bearer principal required."
+        )
+    from botex.ops.ops_sentinel import verify_and_unfreeze_via_sentinel
+
+    requester_task_id = sanitize_identifier(
+        str(request.headers.get("x-task-id") or body.requester_task_id or "")
+    )
+    freeze_id = str(body.freeze_id or request.query_params.get("freeze_id") or "")
+    res = await verify_and_unfreeze_via_sentinel(
+        freeze_id,
+        requester_origin=_request_origin(request),
+        requester_task_id=requester_task_id,
+        justification=body.justification,
+        edge_probe_fn=_edge_stat_probe_for_freeze,
+    )
+    return botex_server.mask_secrets_recursive(res)
+
+
 # ---------------------------------------------------------------------------
 # REST Endpoints: Operator Approvals
 # ---------------------------------------------------------------------------
@@ -3150,8 +3328,11 @@ async def list_approvals(task_id: Optional[str] = Query(default=None)) -> Dict[s
 
 
 @app.post("/api/approvals/{action_id}/decide")
-async def decide_approval(action_id: str, body: ApprovalDecisionRequest) -> Dict[str, Any]:
+async def decide_approval(
+    action_id: str, body: ApprovalDecisionRequest, request: Request
+) -> Dict[str, Any]:
     """Submit operator decision for a pending action."""
+    _require_operator_browser_session(request)
     clean_aid = sanitize_identifier(action_id)
     if not clean_aid:
         raise HTTPException(
@@ -5367,7 +5548,8 @@ async def post_swarm_channel_message_endpoint(
 
 
 @app.post("/api/bots/{slug}/pause")
-async def pause_bot_endpoint(slug: str) -> Dict[str, Any]:
+async def pause_bot_endpoint(slug: str, request: Request) -> Dict[str, Any]:
+    _require_operator_browser_session(request)
     clean_slug = sanitize_identifier(slug)
     if not clean_slug or clean_slug != str(slug).strip():
         raise HTTPException(
@@ -5389,7 +5571,8 @@ async def pause_bot_endpoint(slug: str) -> Dict[str, Any]:
 
 
 @app.post("/api/bots/{slug}/resume")
-async def resume_bot_endpoint(slug: str) -> Dict[str, Any]:
+async def resume_bot_endpoint(slug: str, request: Request) -> Dict[str, Any]:
+    _require_operator_browser_session(request)
     clean_slug = sanitize_identifier(slug)
     if not clean_slug or clean_slug != str(slug).strip():
         raise HTTPException(
@@ -8148,6 +8331,19 @@ def pwa_gate_page() -> HTMLResponse:
 
 @app.post("/api/auth/gate")
 def pwa_gate_issue(request: Request, response: Response) -> Dict[str, Any]:
+    if request.scope.get("botex_principal") == "agent":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: agent credentials cannot mint operator browser sessions",
+        )
+    if _is_auth_configured():
+        origin = request.headers.get("origin", "")
+        host = request.headers.get("host", "")
+        if not origin or not _is_allowed_origin(origin, host) or request.headers.get("x-agent-id"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: operator gate requires an allowlisted browser origin",
+            )
     proto = (
         (request.headers.get("x-forwarded-proto") or request.url.scheme or "")
         .split(",")[0]

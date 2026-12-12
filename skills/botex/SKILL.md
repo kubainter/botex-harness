@@ -51,8 +51,8 @@ BoteX enforces **Read-Before-Write** on existing files, confines all paths to `w
 
 ## 3. Caller vs Internal Worker Tools
 
-Caller-facing MCP tools (26):
-MCP tools: `bot_consult`, `bot_report_activity`, `botex_get_rap_sheet`, `botex_report_violation`, `check_health`, `clean_snapshots`, `delete_memory`, `fetch_url`, `find_graph_health`, `get_backlinks`, `get_outline`, `get_stats`, `get_task_status`, `init_obsidian_vault`, `list_tasks`, `patch_memory_section`, `read_memory`, `read_scratchpad`, `recall_memory`, `recommend_models`, `reflect_memory`, `run_subagent`, `save_memory`, `search_memory`, `start_task`, `swarm_list_bots`
+Caller-facing MCP tools (27):
+MCP tools: `bot_consult`, `bot_report_activity`, `botex_get_rap_sheet`, `botex_report_violation`, `check_health`, `clean_snapshots`, `delete_memory`, `fetch_url`, `find_graph_health`, `get_backlinks`, `get_outline`, `get_stats`, `get_task_status`, `init_obsidian_vault`, `list_tasks`, `patch_memory_section`, `read_memory`, `read_scratchpad`, `recall_memory`, `recommend_models`, `reflect_memory`, `request_workspace_unfreeze`, `run_subagent`, `save_memory`, `search_memory`, `start_task`, `swarm_list_bots`
 - **Internal Worker Tools (Sandbox Only):** `get_file_outline`, `read_file_lines`, `read_file`, `list_dir`, `apply_patch`, `create_file`, `delete_file`, `move_file`, `run_command`, `read_url`, `read_scratchpad`. Callers MUST NOT invoke internal worker tools over MCP.
 
 ## 4. Concrete Usage Examples
@@ -117,6 +117,11 @@ Peer cross-review violation tracking, isolated from the Memory Vault:
 - **Tools:** `botex_report_violation` (issue a peer cross-review violation ticket) and `botex_get_rap_sheet` (inspect an actor/workspace incident history before delegation or review).
 - **Violation codes:** `SEC_01` (security/secret/workspace boundary breach), `SKILL_01` (verification bypass / test theater), `SCOPE_01` (diff/scope explosion), `HAL_01` (hallucinated tool/path), `LOOP_01` (3+ turn failure loop).
 - **Isolation invariant:** the BlackBox ledger (`penal_vault.db`) is strictly separated from the Memory Vault (`ecc.memory.v1`) to prevent Context Poisoning — never log violations via `save_memory`.
+
+### Frozen Edge Workspaces
+
+- **Tool:** `request_workspace_unfreeze(freeze_id, justification)` asks the ops-sentinel to verify a frozen Edge workspace against its pre-mutation manifest and clear the freeze. The justification must be 8-500 characters and lands in the audit trail.
+- **Gates:** the sentinel refuses on manifest mismatch, unconfirmed local changes, a cooldown after a recent probe failure, or an offline Edge session; a second mismatch escalates to human approval.
 
 ## Troubleshooting
 

@@ -22,7 +22,8 @@ import type {
   SwarmRealtimeEvent,
   EdgeTokenInfo,
   EdgeTokenIssueRequest,
-  EdgeTokenUpgradeRequest
+  EdgeTokenUpgradeRequest,
+  WorkspaceFreeze
 } from '../api/types'
 
 const CHANNEL_MESSAGE_PAGE_SIZE = 50
@@ -78,10 +79,41 @@ export const useSwarmStore = defineStore('swarm', () => {
   const leasesByHost = ref<Record<string, BotLease[]>>({})
   const loadingHosts = ref<boolean>(false)
   const loadingLeases = ref<boolean>(false)
+  const workspaceFreezes = ref<WorkspaceFreeze[]>([])
+  const loadingWorkspaceFreezes = ref<boolean>(false)
+  const unfreezingId = ref<string | null>(null)
   const loadingWorkspacesHost = ref<Set<string>>(new Set())
   const workspaceErrors = ref<Record<string, string>>({})
   const loadingHarnessHost = ref<Set<string>>(new Set())
   const harnessErrors = ref<Record<string, string>>({})
+
+  async function fetchWorkspaceFreezes(): Promise<void> {
+    loadingWorkspaceFreezes.value = true
+    try {
+      const res = await api.listWorkspaceFreezes()
+      workspaceFreezes.value = res.freezes ?? []
+    } catch (e) {
+      error.value = errorMessage(e)
+    } finally {
+      loadingWorkspaceFreezes.value = false
+    }
+  }
+
+  async function unfreezeWorkspace(freezeId: string, reason?: string): Promise<ActionResult> {
+    unfreezingId.value = freezeId
+    error.value = null
+    try {
+      await api.unfreezeWorkspace(freezeId, reason)
+      workspaceFreezes.value = workspaceFreezes.value.filter((f) => f.freeze_id !== freezeId)
+      return { ok: true }
+    } catch (e) {
+      const message = errorMessage(e)
+      error.value = message
+      return { ok: false, message }
+    } finally {
+      unfreezingId.value = null
+    }
+  }
 
   // --- Edge access tokens ---------------------------------------------------
   const edgeTokens = ref<EdgeTokenInfo[]>([])
@@ -984,6 +1016,9 @@ export const useSwarmStore = defineStore('swarm', () => {
     leasesByHost,
     loadingHosts,
     loadingLeases,
+    workspaceFreezes,
+    loadingWorkspaceFreezes,
+    unfreezingId,
     loadingWorkspacesHost,
     workspaceErrors,
     loadingHarnessHost,
@@ -1039,6 +1074,8 @@ export const useSwarmStore = defineStore('swarm', () => {
     issueEdgeToken,
     upgradeEdgeToken,
     revokeEdgeToken,
+    fetchWorkspaceFreezes,
+    unfreezeWorkspace,
     fetchHosts,
     fetchHostWorkspaces,
     fetchHostHarnesses,
