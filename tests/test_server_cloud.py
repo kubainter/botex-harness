@@ -1733,6 +1733,33 @@ def test_memory_canvas_endpoint(client, tmp_path):
         assert e["fromSide"] in ("top", "right", "bottom", "left")
 
 
+def test_memory_canvas_self_link_no_duplicate_center(client, tmp_path):
+    """A note linking to itself must not duplicate the center node in the canvas."""
+    m1 = client.post(
+        "/api/memory",
+        json={
+            "workspace_dir": str(tmp_path),
+            "title": "Self Linker",
+            "content": "Links to [[self_linker]].",
+            "memory_id": "self_linker",
+            "kind": "context",
+            "tags": [],
+            "scope": "local",
+        },
+    ).json()
+    assert m1.get("ok") is True
+
+    resp = client.get(
+        f"/api/memory/canvas?workspace_dir={tmp_path}&memory_id=self_linker&scope=local"
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    node_ids = [n["id"] for n in data["canvas"]["nodes"]]
+    assert node_ids.count("self_linker") == 1
+    assert all(e["toNode"] != "self_linker" for e in data["canvas"]["edges"])
+
+
 def test_memory_canvas_unknown_id(client, tmp_path):
     """Unknown memory_id -> ok:false memory_not_found, never a 500."""
     client.post(

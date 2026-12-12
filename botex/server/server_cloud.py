@@ -5998,9 +5998,11 @@ def _fetch_memory_canvas_sync(ws: Path, scope: str, memory_id: str) -> Dict[str,
 
     hard_ids: List[str] = []
     for e in edges_list:
-        if e["source"] == memory_id and e["target"] in nodes_map:
+        # Self-links are excluded: the center is already emitted once, and
+        # re-emitting it as its own ring neighbor would duplicate the node id.
+        if e["source"] == memory_id and e["target"] in nodes_map and e["target"] != memory_id:
             hard_ids.append(e["target"])
-        elif e["target"] == memory_id and e["source"] in nodes_map:
+        elif e["target"] == memory_id and e["source"] in nodes_map and e["source"] != memory_id:
             hard_ids.append(e["source"])
     hard_ids = sorted(
         set(hard_ids),
