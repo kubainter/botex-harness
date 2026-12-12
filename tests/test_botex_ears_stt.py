@@ -21,6 +21,7 @@ from botex.voice.stt import (
     WhisperSTT,
     build_initial_prompt,
     evaluate_hallucination_gates,
+    normalize_stt_languages,
 )
 from botex.voice.triggers import (
     ERROR_HOTKEY_ALREADY_REGISTERED,
@@ -102,6 +103,8 @@ class _FakeSegment:
 @dataclass
 class _FakeInfo:
     language: str = "pl"
+    language_probability: float = 0.0
+    all_language_probs: object = None
 
 
 class _FakeWhisperModel:
@@ -300,3 +303,110 @@ def test_stt_hallucination_gates_and_transcribe() -> None:
     assert res_bad.accepted is False
     assert res_bad.text == ""
     assert res_bad.rejected_reason == "no_speech_prob"
+
+
+def test_stt_language_normalization_defaults_to_pl_en_and_supports_auto() -> None:
+    assert normalize_stt_languages(None) == ("pl", "en")
+    assert normalize_stt_languages("pl, en xx pl") == ("pl", "en")
+    assert normalize_stt_languages(["EN", "pl"]) == ("en", "pl")
+    assert normalize_stt_languages("auto") == ()
+    assert normalize_stt_languages(()) == ()
+
+
+def test_stt_redecodes_in_best_allowed_language_when_detection_is_outside_allowlist() -> None:
+    class _DetectingModel:
+        def __init__(self) -> None:
+            self.language_calls: list[object] = []
+
+        def transcribe(self, audio, **kwargs):
+            del audio
+            language = kwargs["language"]
+            self.language_calls.append(language)
+            if language is None:
+                return iter([]), _FakeInfo(
+                    language="xx",
+                    language_probability=0.40,
+                    all_language_probs=[("xx", 0.40), ("en", 0.35), ("pl", 0.25)],
+                )
+            return iter([_FakeSegment(text="run tests")]), _FakeInfo(
+                language=language,
+                language_probability=1.0,
+            )
+
+    model = _DetectingModel()
+    stt = WhisperSTT(config=STTConfig(allowed_languages=("pl", "en")), model=model)
+    res = stt.transcribe([0.1] * 1600)
+
+    assert model.language_calls == [None, "en"]
+    assert res.language == "en"
+    assert res.language_probability == pytest.approx(0.35)
+
+
+def test_stt_allowed_detected_language_reuses_initial_transcription() -> None:
+    class _DetectingModel:
+        def __init__(self) -> None:
+            self.language_calls: list[object] = []
+
+        def transcribe(self, audio, **kwargs):
+            del audio
+            language = kwargs["language"]
+            self.language_calls.append(language)
+            return iter([_FakeSegment(text="uruchom testy")]), _FakeInfo(
+                language="pl",
+                language_probability=0.40,
+                all_language_probs=[("pl", 0.40), ("en", 0.35), ("xx", 0.25)],
+            )
+
+    model = _DetectingModel()
+    stt = WhisperSTT(config=STTConfig(allowed_languages=("pl", "en")), model=model)
+    res = stt.transcribe([0.1] * 1600)
+
+    assert model.language_calls == [None]
+    assert res.language == "pl"
+    assert res.text == "uruchom testy"
+    assert res.language_probability == pytest.approx(0.40)
+
+
+def test_stt_disallowed_language_without_probability_list_uses_first_allowed_fallback() -> None:
+    class _DetectingModel:
+        def __init__(self) -> None:
+            self.language_calls: list[object] = []
+
+        def transcribe(self, audio, **kwargs):
+            del audio
+            language = kwargs["language"]
+            self.language_calls.append(language)
+            if language is None:
+                return iter([]), _FakeInfo(language="xx", language_probability=0.40)
+            return iter([_FakeSegment(text="fallback")]), _FakeInfo(
+                language=language,
+                language_probability=1.0,
+            )
+
+    model = _DetectingModel()
+    stt = WhisperSTT(config=STTConfig(allowed_languages=("pl", "en")), model=model)
+    res = stt.transcribe([0.1] * 1600)
+
+    assert model.language_calls == [None, "pl"]
+    assert res.language == "pl"
+    assert res.language_probability == 0.0
+
+
+def test_stt_fixed_language_still_forces_whisper_language() -> None:
+    model = _FakeWhisperModel([_FakeSegment(text="hello")], language="en")
+    stt = WhisperSTT(config=STTConfig(language="en", allowed_languages=("pl", "en")), model=model)
+    res = stt.transcribe([0.1] * 1600)
+
+    assert model.last_kwargs["language"] == "en"
+    assert res.accepted is True
+    assert res.language_probability == 1.0
+
+
+def test_stt_explicit_auto_language_remains_unrestricted() -> None:
+    model = _FakeWhisperModel([_FakeSegment(text="hello")], language="en")
+    stt = WhisperSTT(config=STTConfig(allowed_languages=()), model=model)
+    res = stt.transcribe([0.1] * 1600)
+
+    assert model.last_kwargs["language"] is None
+    assert res.accepted is True
+    assert res.language == "en"

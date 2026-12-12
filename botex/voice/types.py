@@ -67,6 +67,7 @@ class STTResult:
     no_speech_prob: float = 0.0
     compression_ratio: float = 1.0
     rejected_reason: Optional[str] = None
+    language_probability: float = 0.0
 
     @property
     def accepted(self) -> bool:

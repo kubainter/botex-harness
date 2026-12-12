@@ -10,13 +10,14 @@ import shutil
 import sys
 import threading
 import time
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from botex.edge.runner import default_swarm_home
 from botex.server.config import load_config
 from botex.voice import check_voice_environment, require_voice_environment
-from botex.voice.capture import MicrophoneRecorder, preprocess_audio_for_stt
+from botex.voice.capture import MicrophoneRecorder, compute_rms_level, preprocess_audio_for_stt
 from botex.voice.earcons import EarconPlayer, earcons_enabled_from_env
 from botex.voice.intent_router import (
     DEFERRED_QUEUE_FILENAME,
@@ -34,7 +35,7 @@ from botex.voice.osd_webview import (
     normalize_osd_backend,
     probe_webview2_environment,
 )
-from botex.voice.stt import STTConfig, WhisperSTT
+from botex.voice.stt import STTConfig, WhisperSTT, normalize_stt_languages
 from botex.voice.tray_win32 import Win32TrayController
 from botex.voice.triggers import HotkeyRegistrationError, HotkeyTrigger
 from botex.voice.tts_win32 import Win32SapiTTS
@@ -64,6 +65,43 @@ except ImportError:
     probe_piper_environment = None
 
 log = logging.getLogger(__name__)
+
+_STT_REJECTION_HINTS = {
+    "low_logprob": "speech was too unclear; move closer to the mic or reduce background noise",
+    "no_speech_prob": "mostly silence detected; check the microphone",
+    "empty_transcript": "no usable speech transcript was produced",
+    "empty_audio": "no microphone samples were captured",
+}
+
+
+def configure_voice_logging(log_dir: Optional[Path] = None) -> Optional[Path]:
+    """Attach a compact rotating local log without recording speech or transcripts."""
+    try:
+        target_dir = Path(log_dir) if log_dir is not None else Path.home() / ".botex" / "logs"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / "botex-ears.log"
+        logger = logging.getLogger("botex.voice")
+        target_abs = str(target.resolve())
+        for handler in logger.handlers:
+            if (
+                isinstance(handler, RotatingFileHandler)
+                and str(Path(getattr(handler, "baseFilename", "")).resolve()) == target_abs
+            ):
+                return target
+        handler = RotatingFileHandler(
+            target,
+            maxBytes=512 * 1024,
+            backupCount=2,
+            encoding="utf-8",
+        )
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        logger.addHandler(handler)
+        if logger.level == logging.NOTSET or logger.level > logging.INFO:
+            logger.setLevel(logging.INFO)
+        return target
+    except Exception:
+        return None
 
 
 def get_foreground_window_title() -> str:
@@ -487,6 +525,14 @@ class BotexEarsApp:
                 )
             )
             prepared = preprocess_audio_for_stt(samples) if samples else samples
+            sample_rate_hz = getattr(getattr(self.recorder, "ring", None), "sample_rate_hz", 16000)
+            log.info(
+                "STT input duration_s=%.2f prepared_duration_s=%.2f raw_rms=%.4f prepared_rms=%.4f",
+                len(samples) / float(sample_rate_hz) if samples else 0.0,
+                len(prepared) / float(sample_rate_hz) if prepared else 0.0,
+                compute_rms_level(samples),
+                compute_rms_level(prepared),
+            )
             stt_res = self.stt.transcribe(prepared)
             return self.process_stt_result(stt_res, _already_processing=True)
 
@@ -497,11 +543,23 @@ class BotexEarsApp:
     ) -> DispatchOutcome:
         if not stt_res.accepted:
             reason = stt_res.rejected_reason or "empty_transcript"
+            hint = _STT_REJECTION_HINTS.get(reason, "")
+            body = f"Speech rejected ({reason})" + (f" — {hint}" if hint else "")
+            log.info(
+                "STT rejected reason=%s language=%s lang_prob=%.2f duration_s=%.2f avg_logprob=%.2f no_speech_prob=%.2f compression_ratio=%.2f",
+                reason,
+                stt_res.language,
+                stt_res.language_probability,
+                stt_res.duration_s,
+                stt_res.avg_logprob,
+                stt_res.no_speech_prob,
+                stt_res.compression_ratio,
+            )
             self.osd.post_card(
                 OSDContractCard(
                     state=VoiceEventName.ERROR,
                     title="BoteX Ears — Ignored",
-                    body=f"Speech rejected ({reason})",
+                    body=body,
                 )
             )
             outcome = DispatchOutcome(status="rejected", detail=reason)
@@ -984,6 +1042,19 @@ def _voice_tts_settings() -> Dict[str, Any]:
     }
 
 
+def _voice_stt_settings() -> Dict[str, Any]:
+    try:
+        voice_cfg = load_config().get("voice", {}) or {}
+    except Exception:
+        voice_cfg = {}
+    return {"stt_languages": normalize_stt_languages(voice_cfg.get("stt_languages"))}
+
+
+def _stt_doctor_report() -> Dict[str, Any]:
+    languages = _voice_stt_settings()["stt_languages"]
+    return {"ok": True, "languages": list(languages) or ["auto"]}
+
+
 def _duplex_doctor_report() -> Dict[str, Any]:
     from botex.voice.duplex import DuplexPolicy
     from botex.voice.triggers import OpenWakeWordAdapter
@@ -1080,6 +1151,7 @@ def run_doctor(
         },
         "bot_briefs_cached": {"ok": True, "count": len(bot_slugs)},
         "tts": {"ok": True, **_tts_doctor_report()},
+        "stt": _stt_doctor_report(),
         "osd_webview": {
             "ok": True,
             "available": bool(webview_probe["available"]),
@@ -1100,7 +1172,7 @@ def run_doctor(
 
 
 def cli_ears(argv: list[str]) -> int:
-    """CLI entrypoint for `botex ears [--doctor] [--model tiny|base|small] [--no-tts] [--osd auto|webview|tk]`."""
+    """CLI entrypoint for `botex ears [--doctor] [--model tiny|base|small] [--stt-languages pl,en|auto] [--no-tts] [--osd auto|webview|tk]`."""
     if "--doctor" in argv:
         report = run_doctor(require_win32=(sys.platform == "win32"))
         for name, info in report["probes"].items():
@@ -1108,6 +1180,9 @@ def cli_ears(argv: list[str]) -> int:
             print(f"[{mark}] {name}: {info}")
         return 0 if report["ok"] else 1
 
+    log_path = None
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        log_path = configure_voice_logging()
     model_size = "small"
     if "--model" in argv:
         idx = argv.index("--model")
@@ -1115,6 +1190,11 @@ def cli_ears(argv: list[str]) -> int:
             model_size = argv[idx + 1]
     use_tts = "--no-tts" not in argv
     use_earcons = "--no-earcons" not in argv
+    stt_languages = _voice_stt_settings()["stt_languages"]
+    if "--stt-languages" in argv:
+        idx = argv.index("--stt-languages")
+        if idx + 1 < len(argv):
+            stt_languages = normalize_stt_languages(argv[idx + 1])
     osd_backend = None
     if "--osd" in argv:
         idx = argv.index("--osd")
@@ -1132,7 +1212,13 @@ def cli_ears(argv: list[str]) -> int:
         if use_tts
         else None
     )
-    stt = WhisperSTT(config=STTConfig(model_size=model_size))
+    stt = WhisperSTT(config=STTConfig(model_size=model_size, allowed_languages=stt_languages))
+    log.info(
+        "botex ears starting: model=%s stt_languages=%s log_path=%s",
+        model_size,
+        ",".join(stt_languages) or "auto",
+        log_path or "unavailable",
+    )
     app = BotexEarsApp(
         stt=stt,
         tts=tts,
@@ -1149,6 +1235,7 @@ def cli_ears(argv: list[str]) -> int:
 __all__ = [
     "BotexEarsApp",
     "cli_ears",
+    "configure_voice_logging",
     "get_foreground_window_title",
     "run_doctor",
 ]

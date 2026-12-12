@@ -898,6 +898,9 @@ DEFAULTS: Dict[str, Any] = {
         "auto_check": False,
         "min_balance_usd": 0.0,
     },
+    "voice": {
+        "stt_languages": ["pl", "en"],
+    },
     # Secrets belong ONLY in botex.config.local.json (gitignored) — never in
     # the committed botex.config.json. Environment variables take precedence.
     "secrets": {

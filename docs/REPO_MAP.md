@@ -190,7 +190,7 @@ targeted + integration tests.
 | File | Key Public Symbols | Tests |
 |---|---|---|
 | `botex/voice/__init__.py` | `VoiceEnvironmentError`, `check_voice_environment`, `require_voice_environment` | `test_botex_ears_stt.py` |
-| `botex/voice/app.py` | `BotexEarsApp`, `get_foreground_window_title`, `run_doctor`, `cli_ears` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_duplex_voice.py`, `test_swarm_watch.py`, +3 more |
+| `botex/voice/app.py` | `BotexEarsApp`, `configure_voice_logging`, `get_foreground_window_title`, `run_doctor`, `cli_ears` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_duplex_voice.py`, `test_swarm_watch.py`, +3 more |
 | `botex/voice/capture.py` | `AudioCaptureRing`, `MicrophoneRecorder`, `compute_rms_level`, `preprocess_audio_for_stt` | `test_botex_ears_stt.py`, `test_voice_capture_rms.py`, `test_voice_earcons.py` |
 | `botex/voice/duplex.py` | `DuplexPolicy`, `SentenceStreamBuffer`, `EchoGate`, `TTSQueuePlayer`, `MultiTurnWindow`, `VADDecision`, `+2 more` | `test_duplex_voice.py` |
 | `botex/voice/earcons.py` | `EarconPlayer`, `normalize_earcon_name`, `synthesize_earcon_pcm`, `earcons_enabled_from_env` | `test_voice_earcons.py` |
@@ -198,7 +198,7 @@ targeted + integration tests.
 | `botex/voice/intent_router.py` | `LoopbackDaemonInfo`, `DaemonProbe`, `DispatchOutcome`, `ResourceCheck`, `LocalDeferredQueue`, `VoiceIntentRouter`, `+4 more` | `test_botex_ears.py`, `test_botex_ears_router.py`, `test_duplex_voice.py`, `test_swarm_watch.py`, +3 more |
 | `botex/voice/osd_tk.py` | `OSDStateMachine`, `TransientOSD`, `hex_to_colorref`, `resolve_toplevel_hwnd`, `apply_noactivate_exstyle`, `apply_win11_rounded_corners` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_swarm_watch.py`, `test_voice_osd_webview.py` |
 | `botex/voice/osd_webview.py` | `WindowRegionController`, `HoverPeekController`, `WebViewOSD`, `normalize_osd_backend`, `normalize_osd_position`, `probe_webview2_environment`, `+5 more` | `test_botex_ears_ui.py`, `test_voice_osd_webview.py` |
-| `botex/voice/stt.py` | `STTModelUnavailableError`, `STTConfig`, `WhisperSTT`, `build_initial_prompt`, `evaluate_hallucination_gates` | `test_botex_ears_stt.py` |
+| `botex/voice/stt.py` | `STTModelUnavailableError`, `STTConfig`, `WhisperSTT`, `normalize_stt_languages`, `build_initial_prompt`, `evaluate_hallucination_gates` | `test_botex_ears_stt.py` |
 | `botex/voice/swarm_watch.py` | `SwarmWatchPolicy`, `SwarmWatchEvent`, `SwarmWatchDecision`, `SwarmWatchFilter`, `is_in_quiet_hours`, `sanitize_deep_link_hash`, `+1 more` | `test_swarm_watch.py` |
 | `botex/voice/tray_win32.py` | `TrayMenuItem`, `TrayBackend`, `Win32TrayController` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_duplex_voice.py`, `test_swarm_watch.py` |
 | `botex/voice/triggers.py` | `HotkeyRegistrationError`, `HotkeyBinding`, `Win32HotkeyAPI`, `HotkeyTrigger`, `WakeWordDetectorProtocol`, `OpenWakeWordAdapter`, `+1 more` | `test_botex_ears.py`, `test_botex_ears_stt.py`, `test_duplex_voice.py` |
