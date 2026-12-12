@@ -100,6 +100,82 @@ def test_fts5_indexing_and_search(memory_dirs):
     assert m1["id"] not in ids_fe
 
 
+def test_search_memory_match_centered_preview(memory_dirs):
+    """Match-centered preview: keyword deep in body anchors the window."""
+    ws_dir, _ = memory_dirs
+    deep = "boilerplate template header block. " * 15
+    body = deep + "PostgreSQL vacuum tuning notes here." + " trailing filler." * 10
+    m = memory.save_memory(
+        workspace_dir=str(ws_dir),
+        title="Vacuum Notes",
+        content=body,
+        kind="context",
+        tags=["db"],
+    )
+    res = memory.search_memory(workspace_dir=str(ws_dir), query="vacuum")
+    assert res["ok"] is True
+    hit = next(x for x in res["memories"] if x["id"] == m["id"])
+    assert "vacuum" in hit["preview"]
+    assert hit["preview"].startswith("…")
+    assert not hit["preview"].startswith("boilerplate template")
+
+
+def test_search_memory_preview_fallback_no_body_match(memory_dirs):
+    """No token match in body -> byte-identical legacy head window."""
+    ws_dir, _ = memory_dirs
+    body = "alpha body text without the title token. " * 12
+    m = memory.save_memory(
+        workspace_dir=str(ws_dir),
+        title="Unicornrunbook",
+        content=body,
+        kind="context",
+        tags=[],
+    )
+    res = memory.search_memory(workspace_dir=str(ws_dir), query="Unicornrunbook")
+    assert res["ok"] is True
+    hit = next(x for x in res["memories"] if x["id"] == m["id"])
+    assert hit["preview"] == body[:240] + ("…" if len(body) > 240 else "")
+
+    res_empty = memory.search_memory(workspace_dir=str(ws_dir), query="")
+    assert res_empty["ok"] is True
+    hit_empty = next(x for x in res_empty["memories"] if x["id"] == m["id"])
+    assert hit_empty["preview"] == body[:240] + ("…" if len(body) > 240 else "")
+
+
+def test_match_centered_preview_word_boundary():
+    """'rate' must not anchor inside 'generate' (council amendment 1)."""
+    body = (
+        "generate generals generation " * 5
+        + "padding filler text " * 30
+        + "the rate limit hit hard"
+    )
+    prev = memory._match_centered_preview(body, "rate")
+    assert "rate limit" in prev
+    assert "generate" not in prev
+    assert prev.startswith("…")
+
+
+def test_match_centered_preview_unicode_multitoken():
+    """Unicode tokens match case-insensitively; earliest body position wins."""
+    body = "nagłówek szablonu notatki " * 20 + "łączenie sieciowe działa poprawnie"
+    prev = memory._match_centered_preview(body, "łączenie")
+    assert "łączenie" in prev
+    assert prev.startswith("…")
+
+    body2 = "zebra start. " + "middle filler " * 30 + "alpha end."
+    prev2 = memory._match_centered_preview(body2, "alpha zebra")
+    assert "zebra" in prev2
+    assert not prev2.startswith("…")
+
+
+def test_match_centered_preview_fallbacks():
+    body = "short body text"
+    assert memory._match_centered_preview(body, "") == body
+    assert memory._match_centered_preview(body, "the") == body  # stop-token only
+    assert memory._match_centered_preview(body, "ab") == body  # too short
+    assert memory._match_centered_preview(body, "missing") == body
+
+
 def test_reciprocal_rank_fusion():
     """Verify RRF rank aggregation logic."""
     fts_ranks = {"docA": 0, "docB": 1, "docC": 2}

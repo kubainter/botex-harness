@@ -1082,6 +1082,32 @@ def save_memory(
         }
 
 
+def _match_centered_preview(body: str, q_lower: str) -> str:
+    """Head-window preview recentered on the earliest query-token match.
+
+    Falls back byte-identically to the legacy head window whenever the query
+    is empty, yields no eligible tokens, or no token matches the body.
+    """
+    fallback = body[:240] + ("…" if len(body) > 240 else "")
+    if not q_lower:
+        return fallback
+    tokens = [
+        tok
+        for tok in re.findall(r"[\w]+", q_lower)
+        if len(tok) >= 3 and tok not in _RECALL_STOP_TOKENS
+    ]
+    best_pos: Optional[int] = None
+    for tok in tokens:
+        m = re.search(rf"\b{re.escape(tok)}\b", body, re.IGNORECASE)
+        if m and (best_pos is None or m.start() < best_pos):
+            best_pos = m.start()
+    if best_pos is None:
+        return fallback
+    start = max(0, best_pos - 80)
+    end = min(len(body), best_pos + 160)
+    return ("…" if start > 0 else "") + body[start:end].strip() + ("…" if end < len(body) else "")
+
+
 def search_memory(
     workspace_dir: str = ".",
     query: str = "",
@@ -1371,7 +1397,7 @@ def search_memory(
                             continue
 
                     seen_ids.add((sc, entry_id))
-                    preview = body[:240] + ("…" if len(body) > 240 else "")
+                    preview = _match_centered_preview(body, q_lower)
                     if sc == "global":
                         path_str = f"~/.botex/memory/{file_p.name}"
                     elif sc == "swarm":
