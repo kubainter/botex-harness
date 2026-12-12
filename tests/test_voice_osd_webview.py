@@ -9,14 +9,11 @@ from botex.voice.hud_assets import HUD_CSP, build_hud_html
 from botex.voice.osd_tk import TransientOSD
 from botex.voice.osd_webview import (
     CARD_HEIGHT,
-    CARD_RADIUS,
     CARD_WIDTH,
     HUD_TOP_MARGIN,
     HUD_WIDTH,
     PILL_HEIGHT,
-    PILL_RADIUS,
     PILL_WIDTH,
-    SURFACE_RESIZE_DEBOUNCE_S,
     WS_EX_LAYERED,
     WS_EX_TRANSPARENT,
     HoverPeekController,
@@ -25,7 +22,8 @@ from botex.voice.osd_webview import (
     _compute_window_position,
     _HudJsApi,
     apply_click_through_exstyle,
-    apply_window_region,
+    apply_win11_corner_preferences,
+    apply_window_geometry,
     compute_hud_geometry,
     create_osd,
     normalize_osd_backend,
@@ -39,7 +37,6 @@ class _FakeUser32:
     def __init__(self, initial: int = 0) -> None:
         self.style = initial
         self.pos_calls: List[tuple[int, int, int, int, int]] = []
-        self.rgn_calls: List[tuple[int, int, bool]] = []
 
     def GetWindowLongW(self, _hwnd: int, _index: int) -> int:
         return self.style
@@ -54,24 +51,22 @@ class _FakeUser32:
         self.pos_calls.append((hwnd, x, y, w, h))
         return 1
 
-    def SetWindowRgn(self, hwnd: int, region: int, redraw: bool) -> int:
-        self.rgn_calls.append((hwnd, region, redraw))
-        return 1
 
+class _FakeDwmapi:
+    def __init__(self, fail: bool = False) -> None:
+        self.calls: List[tuple[int, int, int]] = []
+        self._fail = fail
 
-class _FakeGdi32:
-    def __init__(self) -> None:
-        self.regions_created: List[tuple[int, int, int, int]] = []
-        self.deleted: List[int] = []
-
-    def CreateRoundRectRgn(self, x1: int, y1: int, x2: int, y2: int, rw: int, rh: int) -> int:
-        handle = 1000 + len(self.regions_created)
-        self.regions_created.append((x2, y2, rw, rh))
-        return handle
-
-    def DeleteObject(self, region: int) -> int:
-        self.deleted.append(region)
-        return 1
+    def DwmSetWindowAttribute(self, hwnd: int, attribute: int, value, _size: int) -> int:
+        if self._fail:
+            return 0x80004005
+        raw = getattr(value, "_obj", value)  # unwrap ctypes.byref()
+        try:
+            numeric = int(getattr(raw, "value", 0))
+        except (TypeError, ValueError):
+            numeric = 0
+        self.calls.append((hwnd, attribute, numeric))
+        return 0
 
 
 class _FakeWindow:
@@ -102,6 +97,22 @@ def test_hud_html_enforces_strict_csp_and_escapes_badge():
     assert "window.botexHud" in html_doc
     assert "textContent" in html_doc
     assert "innerHTML" not in html_doc
+    # JS-driven window sizing: surface height is content-driven and reported
+    # back to Python with the rendered mode after every content change.
+    # pywebview exposes js_api methods under raw Python names — a camelCase
+    # call would fail the typeof guard and silently drop every report.
+    assert "post_surface_resize" in html_doc
+    assert "postSurfaceResize" not in html_doc
+    assert "ResizeObserver" in html_doc
+    assert "offsetHeight" in html_doc
+    assert "height: auto" in html_doc
+    assert "height: 100%" not in html_doc.split("hud-surface")[1].split("}")[0]
+    # Opaque rounded-rect surface: the page must paint every window pixel
+    # (no transparent leftovers) and match the Win11 DWM 8 px corner clip.
+    assert html_doc.count("background: var(--surface);") >= 2  # html/body + shell
+    assert "border-radius: 8px;" in html_doc
+    assert 'hud-surface[data-mode="pill"]' in html_doc
+    assert "chroma" not in html_doc
 
 
 def test_normalize_osd_backend_allowlist():
@@ -332,10 +343,12 @@ def test_hud_js_api_listen_callback_and_no_dwm_border_on_transparent_window():
     assert ctrl.is_in_trigger_strip((960, 0)) is True
     assert ctrl.is_in_trigger_strip((960, 10)) is False
 
-    # Verify osd_webview does not import or call apply_win11_rounded_corners
+    # Verify osd_webview does not use the forbidden legacy helper name; the
+    # DWM-based shape lives under apply_win11_corner_preferences instead.
     import botex.voice.osd_webview as mod
 
     assert not hasattr(mod, "apply_win11_rounded_corners")
+    assert hasattr(mod, "apply_win11_corner_preferences")
 
 
 def test_compute_hud_geometry_pill_and_card_modes():
@@ -345,13 +358,11 @@ def test_compute_hud_geometry_pill_and_card_modes():
         "y": HUD_TOP_MARGIN,
         "w": PILL_WIDTH,
         "h": PILL_HEIGHT,
-        "radius": PILL_RADIUS,
     }
 
     card = compute_hud_geometry("card", surface_height=120, screen_w=1920)
     assert card["w"] == CARD_WIDTH
     assert card["h"] == 120
-    assert card["radius"] == CARD_RADIUS
     assert card["x"] == (1920 - CARD_WIDTH) // 2
 
     # Unknown mode falls back to pill; card without height falls back to CARD_HEIGHT
@@ -361,88 +372,109 @@ def test_compute_hud_geometry_pill_and_card_modes():
     assert compute_hud_geometry("card", surface_height=10)["h"] == PILL_HEIGHT
 
 
-def test_apply_window_region_moves_and_clips_window():
+def test_apply_window_geometry_moves_window_without_zorder_touch():
     user32 = _FakeUser32()
-    gdi32 = _FakeGdi32()
-    ok = apply_window_region(
-        77,
-        x=100,
-        y=8,
-        w=PILL_WIDTH,
-        h=PILL_HEIGHT,
-        radius=PILL_RADIUS,
-        user32=user32,
-        gdi32=gdi32,
-    )
+    ok = apply_window_geometry(77, x=100, y=8, w=PILL_WIDTH, h=PILL_HEIGHT, user32=user32)
     assert ok is True
     assert user32.pos_calls == [(77, 100, 8, PILL_WIDTH, PILL_HEIGHT)]
-    assert gdi32.regions_created == [(PILL_WIDTH, PILL_HEIGHT, PILL_RADIUS, PILL_RADIUS)]
-    assert len(user32.rgn_calls) == 1
-    # Region handle handed to the system must not be deleted on success
-    assert gdi32.deleted == []
 
-    assert apply_window_region(0, x=0, y=0, w=10, h=10, radius=4) is False
+    assert apply_window_geometry(0, x=0, y=0, w=10, h=10) is False
 
 
-def test_window_region_controller_debounce_and_surface_resize_flow():
+def test_apply_win11_corner_preferences_sets_round_and_borderless():
+    dwm = _FakeDwmapi()
+    ok = apply_win11_corner_preferences(55, dwmapi=dwm)
+    assert ok is True
+    assert dwm.calls == [
+        (55, 33, 2),  # DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND
+        (55, 34, 0xFFFFFFFE),  # DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE
+    ]
+
+    # A failing DWM call surfaces as False
+    assert apply_win11_corner_preferences(56, dwmapi=_FakeDwmapi(fail=True)) is False
+    assert apply_win11_corner_preferences(0, dwmapi=dwm) is False
+
+
+def test_window_region_controller_immediate_apply_dedup_and_reset():
     calls: List[dict] = []
-    clock = [0.0]
     ctrl = WindowRegionController(
         hwnd=1,
         screen_w=1920,
         region_fn=lambda hwnd, **geo: calls.append(geo) or True,
-        monotonic=lambda: clock[0],
     )
 
-    # Pill request applies immediately (even before debounce window elapsed)
+    # Pill request applies immediately
     ctrl.request("pill")
     assert len(calls) == 1
     assert calls[0]["w"] == PILL_WIDTH
+    assert calls[0]["h"] == PILL_HEIGHT
 
-    # Card request without measured height is debounced until poll()
-    ctrl.request("card")
-    assert len(calls) == 1
-    clock[0] += SURFACE_RESIZE_DEBOUNCE_S
-    ctrl.poll()
+    # Card request with measured height applies immediately
+    ctrl.request("card", surface_height=132)
     assert len(calls) == 2
     assert calls[1]["w"] == CARD_WIDTH
-    assert calls[1]["h"] == CARD_HEIGHT
-
-    # Card with a measured surface height applies immediately
-    ctrl.request("card", surface_height=132)
-    assert len(calls) == 3
-    assert calls[2]["h"] == 132
+    assert calls[1]["h"] == 132
 
     # Duplicate request is a no-op
-    ctrl.request("card", surface_height=132)
+    assert ctrl.request("card", surface_height=132) is True
+    assert len(calls) == 2
+
+    # Back to pill shrinks the window again (peek / pill-mode card)
+    ctrl.request("pill")
     assert len(calls) == 3
+    assert calls[2]["w"] == PILL_WIDTH
 
     # reset() forces the next request to re-apply
     ctrl.reset()
-    ctrl.request("card", surface_height=132)
+    ctrl.request("pill")
+    assert len(calls) == 4
+
+    # Without hwnd nothing is applied but the request is not lost
+    ctrl.set_hwnd(0)
+    ctrl.reset()
+    assert ctrl.request("pill") is False
     assert len(calls) == 4
 
 
 def test_surface_resize_event_flows_from_js_api_through_drain():
-    events: List[str] = []
-    api = _HudJsApi(on_surface_resize=lambda h: events.append(h))
-    api.post_surface_resize("132")
-    assert events == ["132"]
+    events: List[tuple[str, str]] = []
+    api = _HudJsApi(on_surface_resize=lambda mode, h: events.append((mode, h)))
+    api.post_surface_resize("card", "132")
+    assert events == [("card", "132")]
 
     osd = WebViewOSD(auto_hide_ms=0)
     win = _FakeWindow()
     osd._window = win
-    osd._surface_mode = "card"
     applied: List[dict] = []
     osd._region = WindowRegionController(
         hwnd=1,
         screen_w=1920,
         region_fn=lambda hwnd, **geo: applied.append(geo) or True,
     )
+    # A card render alone must NOT resize the window: the in-page HUD reports
+    # the rendered mode + height afterwards (JS is the single source of truth).
     osd.post_card(OSDContractCard(state=VoiceEventName.LISTENING, title="Mic"))
-    osd._queue.put(("resize", "150"))
     osd.drain_once()
-    assert osd._surface_mode == "card"
-    assert any(geo["h"] == 150 for geo in applied)
-    # Card render forces the debounced card geometry, resize refines the height
-    assert any(geo["w"] == CARD_WIDTH for geo in applied)
+    assert applied == []
+
+    osd._queue.put(("resize", ("pill", "48")))
+    osd.drain_once()
+    assert applied == [
+        {
+            "x": (1920 - PILL_WIDTH) // 2,
+            "y": HUD_TOP_MARGIN,
+            "w": PILL_WIDTH,
+            "h": PILL_HEIGHT,
+        }
+    ]
+
+    osd._queue.put(("resize", ("card", "150")))
+    osd.drain_once()
+    assert applied[-1]["w"] == CARD_WIDTH
+    assert applied[-1]["h"] == 150
+
+    # Malformed payloads are ignored, not fatal
+    osd._queue.put(("resize", ("card", "NaN")))
+    osd._queue.put(("resize", (None, None)))
+    osd.drain_once()
+    assert len(applied) == 2

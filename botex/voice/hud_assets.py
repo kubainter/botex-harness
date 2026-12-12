@@ -27,7 +27,6 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
   :root {{
     --surface: #0b1120;
     --surface-elevated: #0f172a;
-    --chroma-key: #010203;
     --border: rgba(148, 163, 184, 0.24);
     --border-strong: rgba(51, 65, 85, 0.85);
     --ink: #f8fafc;
@@ -41,7 +40,7 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: var(--chroma-key);
+    background: var(--surface);
     font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
     color: var(--ink);
     user-select: none;
@@ -50,7 +49,7 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
   .hud-shell {{
     width: 100%;
     height: 100%;
-    background: var(--chroma-key);
+    background: var(--surface);
     display: flex;
     align-items: flex-start;
     justify-content: center;
@@ -58,7 +57,7 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
   .hud-surface {{
     position: relative;
     width: 100%;
-    height: 100%;
+    height: auto;
     background: var(--surface);
     border: none;
     box-shadow: none;
@@ -82,11 +81,11 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
       transform 140ms ease-in;
   }}
   .hud-surface[data-mode="pill"] {{
-    border-radius: 999px;
+    border-radius: 8px;
     padding: 8px 14px 8px 10px;
   }}
   .hud-surface[data-mode="card"] {{
-    border-radius: 16px;
+    border-radius: 8px;
     padding: 12px 16px;
   }}
   .hud-row {{
@@ -344,25 +343,29 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
     pillEl.textContent = theme.label;
   }}
 
-  function callApi(method, arg) {{
+  function callApi(method) {{
+    var extra = Array.prototype.slice.call(arguments, 1);
     try {{
       if (window.pywebview && window.pywebview.api && typeof window.pywebview.api[method] === "function") {{
-        window.pywebview.api[method](arg);
+        window.pywebview.api[method].apply(null, extra);
       }}
     }} catch (_err) {{}}
   }}
 
+  let lastReportedMode = "";
   let lastReportedHeight = 0;
-  function reportSurfaceHeight() {{
-    const rect = surfaceEl.getBoundingClientRect();
-    const h = Math.round(rect.height);
-    if (h > 0 && h !== lastReportedHeight) {{
+  function reportSurface() {{
+    const h = Math.round(surfaceEl.offsetHeight);
+    const mode = surfaceEl.getAttribute("data-mode") || "pill";
+    if (h > 0 && (h !== lastReportedHeight || mode !== lastReportedMode)) {{
       lastReportedHeight = h;
-      callApi("postSurfaceResize", String(h));
+      lastReportedMode = mode;
+      // pywebview exposes js_api methods under their raw Python names.
+      callApi("post_surface_resize", mode, String(h));
     }}
   }}
   if (window.ResizeObserver) {{
-    new window.ResizeObserver(reportSurfaceHeight).observe(surfaceEl);
+    new window.ResizeObserver(reportSurface).observe(surfaceEl);
   }}
 
   document.getElementById("btnConfirm").addEventListener("click", () => callApi("confirm"));
@@ -431,6 +434,7 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
       }}
 
       surfaceEl.classList.remove("hidden");
+      reportSurface();
     }},
     setSpeaking: function(active) {{
       isSpeaking = Boolean(active);
@@ -454,6 +458,7 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
       chipEl.style.display = "none";
       listenBtn.classList.add("visible");
       surfaceEl.classList.remove("hidden");
+      reportSurface();
     }},
     setLevel: function(rms) {{
       const val = Number(rms);
@@ -463,6 +468,7 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
       surfaceEl.classList.add("hidden");
       targetRms = 0;
       isSpeaking = false;
+      lastReportedMode = "";
       lastReportedHeight = 0;
     }}
   }};
