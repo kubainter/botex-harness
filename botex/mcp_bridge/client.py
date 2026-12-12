@@ -32,7 +32,6 @@ CONNECT_RETRIES = 3
 # Read-only tools may retry after the request was sent; mutating calls retry
 # ONCE and only on a transport-level error (at-least-once semantics).
 IDEMPOTENT_TOOLS = {
-    "check_health",
     "get_stats",
     "get_task_status",
     "recommend_models",
@@ -49,7 +48,7 @@ IDEMPOTENT_TOOLS = {
 }
 
 # Read-class tools eligible for the stateless /mcp/http fast path.
-HTTP_READ_TOOLS = {"check_health", "recall_memory", "get_task_status", "list_tasks"}
+HTTP_READ_TOOLS = {"recall_memory", "get_task_status", "list_tasks"}
 
 
 def _env_num(name: str, default: float, cast=float) -> float:
@@ -322,7 +321,7 @@ class McpBridgeClient:
                 return self._tools_cache  # serve stale schema rather than nothing
             return [
                 {
-                    "name": "check_health",
+                    "name": "swarm_list_bots",
                     "description": f"Connection error: {e}",
                     "inputSchema": {"type": "object", "properties": {}},
                 }

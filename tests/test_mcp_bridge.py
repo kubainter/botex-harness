@@ -24,7 +24,7 @@ def _session_mock(tools=None):
         return_value=SimpleNamespace(
             tools=[
                 SimpleNamespace(
-                    name="check_health",
+                    name="list_tasks",
                     description="h",
                     input_schema={"type": "object"},
                 )
@@ -166,7 +166,7 @@ def test_http_read_gating(monkeypatch):
     slot._teardown = AsyncMock()
     c._slots = [slot]
 
-    text, err = asyncio.run(c.call_tool("check_health", {}))
+    text, err = asyncio.run(c.call_tool("list_tasks", {}))
     assert called["http"] == 1
     c2 = _client(monkeypatch, http_reads="0")
     slot2 = MagicMock(spec=_SseSlot)
@@ -174,7 +174,7 @@ def test_http_read_gating(monkeypatch):
     slot2.acquire = AsyncMock(return_value=_session_mock())
     slot2._teardown = AsyncMock()
     c2._slots = [slot2]
-    text2, _ = asyncio.run(c2.call_tool("check_health", {}))
+    text2, _ = asyncio.run(c2.call_tool("list_tasks", {}))
     assert "ok" in text2
 
 

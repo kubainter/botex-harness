@@ -285,10 +285,75 @@ def test_gate_disabled_without_auth_config(client):
 
 
 def test_api_still_requires_bearer(client, monkeypatch):
-    """Regression: /api/health stays public while other /api/* routes require Bearer."""
+    """Regression: direct loopback /api/health stays public while other /api/* routes require Bearer."""
     monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "strict-token-abc")
     assert client.get("/api/health").status_code == 200
     assert client.get("/api/tasks").status_code == 401
+
+
+PROXIED = {"X-Forwarded-For": "203.0.113.77"}
+
+
+def test_health_proxied_requires_operator_session(client, monkeypatch):
+    """Through a reverse proxy /api/health answers only operator sessions, never anonymous callers."""
+    token = "strict-token-abc"
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", token)
+
+    anon = client.get("/api/health", headers=PROXIED)
+    assert anon.status_code == 401
+    assert "healthy" not in anon.text and "uptime" not in anon.text
+
+    assert (
+        client.get(
+            "/api/health", headers={**PROXIED, "Authorization": f"Bearer {token}"}
+        ).status_code
+        == 200
+    )
+
+    issue = client.post(
+        "/api/auth/gate",
+        headers={"Authorization": f"Bearer {token}", "Origin": "http://testserver"},
+    )
+    assert issue.status_code == 200
+    cookies = {"Cookie": f"botex_gate={issue.cookies.get('botex_gate')}"}
+    assert client.get("/api/health", headers={**PROXIED, **cookies}).status_code == 200
+
+    assert (
+        client.get("/api/health", headers={**PROXIED, "Cookie": "botex_gate=1.forged"}).status_code
+        == 401
+    )
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"X-Agent-Id": "some-agent"},
+        {"Authorization": "Bearer agent-token-xyz"},
+        {**PROXIED, "X-Agent-Id": "some-agent"},
+        {**PROXIED, "Authorization": "Bearer agent-token-xyz"},
+    ],
+)
+def test_health_rejects_agent_callers(client, monkeypatch, headers):
+    """Agents get pointed to ops-sentinel on both the loopback and the proxied path."""
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "strict-token-abc")
+    monkeypatch.setenv("BOTEX_AGENT_TOKEN", "agent-token-xyz")
+    resp = client.get("/api/health", headers=headers)
+    assert resp.status_code == 403
+    assert "ops-sentinel" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("header", ["X-Real-IP", "Forwarded"])
+def test_health_forwarding_header_marks_request_external(client, monkeypatch, header):
+    """Any forwarding header removes the anonymous loopback allowance."""
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "strict-token-abc")
+    assert client.get("/api/health", headers={header: "203.0.113.77"}).status_code == 401
+
+
+def test_health_loopback_unaffected_when_auth_not_configured(client, monkeypatch):
+    """Zero Friction Local keeps /api/health open, proxied or not."""
+    monkeypatch.delenv("BOTEX_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("BOTEX_ACCESS_TOKEN_HASH", raising=False)
+    assert client.get("/api/health", headers=PROXIED).status_code == 200
 
 
 # ---------------------------------------------------------------------------
@@ -1166,7 +1231,7 @@ def test_mcp_sse_transport_mounted(client):
         "search_memory",
         "read_memory",
         "get_stats",
-        "check_health",
+        "recall_memory",
         "clean_snapshots",
     }
     assert len(expected_tools) == 12

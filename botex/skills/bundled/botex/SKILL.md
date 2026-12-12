@@ -16,8 +16,8 @@ Define the normative caller-facing contract for AI orchestrators delegating boun
 
 ## Prerequisites
 
-- BoteX MCP server running and reachable (`check_health()` returns ready).
-  - **Multiplexing Cloud Bridge (`botex mcp-bridge` / `server.py mcp-bridge`):** Connects to BoteX Cloud via a pool of concurrent SSE sessions (`BOTEX_MCP_POOL_SIZE`, default `3`, least-loaded dispatch) plus a stateless `/mcp/http` fast path (`BOTEX_MCP_HTTP_READS=1`) for read-class tools (`check_health`, `recall_memory`, `get_task_status`, `list_tasks`). Multiple delegations (`run_subagent`, `start_task`) and status checks can be dispatched in parallel without head-of-line blocking (see `docs/MCP_BRIDGE.md`).
+- BoteX MCP server running and reachable. Check readiness through the ops-sentinel: the Edge Daemon's local brief cache (`~/.ai/.swarm/bot_briefs/ops-sentinel.md`, `0 ms`) or `bot_consult(bot_id="ops-sentinel", query="status")`.
+  - **Multiplexing Cloud Bridge (`botex mcp-bridge` / `server.py mcp-bridge`):** Connects to BoteX Cloud via a pool of concurrent SSE sessions (`BOTEX_MCP_POOL_SIZE`, default `3`, least-loaded dispatch) plus a stateless `/mcp/http` fast path (`BOTEX_MCP_HTTP_READS=1`) for read-class tools (`recall_memory`, `get_task_status`, `list_tasks`). Multiple delegations (`run_subagent`, `start_task`) and status checks can be dispatched in parallel without head-of-line blocking (see `docs/MCP_BRIDGE.md`).
 - Target `workspace_dir` is reachable by the **BoteX server host**:
   - For **remote BoteX Cloud** (`https://.../mcp/sse`), NEVER pass a local workstation path (`C:\Users\...` or unpushed local repo path) — the server falls back to its own VPS checkout (`/opt/botex`, deployed `main`).
   - To inspect or edit local/unpushed workstation files from BoteX Cloud, an outbound `botex edge` runner must be connected (`docs/EDGE_BRIDGE.md`) and `workspace_dir` MUST be set to `"edge://<device_id>/<workspace_id>"` (or `"<workspace_id>"`). If no edge runner is online, do not delegate local-file work to Cloud.
@@ -51,8 +51,8 @@ BoteX enforces **Read-Before-Write** on existing files, confines all paths to `w
 
 ## 3. Caller vs Internal Worker Tools
 
-Caller-facing MCP tools (27):
-MCP tools: `bot_consult`, `bot_report_activity`, `botex_get_rap_sheet`, `botex_report_violation`, `check_health`, `clean_snapshots`, `delete_memory`, `fetch_url`, `find_graph_health`, `get_backlinks`, `get_outline`, `get_stats`, `get_task_status`, `init_obsidian_vault`, `list_tasks`, `patch_memory_section`, `read_memory`, `read_scratchpad`, `recall_memory`, `recommend_models`, `reflect_memory`, `request_workspace_unfreeze`, `run_subagent`, `save_memory`, `search_memory`, `start_task`, `swarm_list_bots`
+Caller-facing MCP tools (26):
+MCP tools: `bot_consult`, `bot_report_activity`, `botex_get_rap_sheet`, `botex_report_violation`, `clean_snapshots`, `delete_memory`, `fetch_url`, `find_graph_health`, `get_backlinks`, `get_outline`, `get_stats`, `get_task_status`, `init_obsidian_vault`, `list_tasks`, `patch_memory_section`, `read_memory`, `read_scratchpad`, `recall_memory`, `recommend_models`, `reflect_memory`, `request_workspace_unfreeze`, `run_subagent`, `save_memory`, `search_memory`, `start_task`, `swarm_list_bots`
 - **Internal Worker Tools (Sandbox Only):** `get_file_outline`, `read_file_lines`, `read_file`, `list_dir`, `apply_patch`, `create_file`, `delete_file`, `move_file`, `run_command`, `read_url`, `read_scratchpad`. Callers MUST NOT invoke internal worker tools over MCP.
 
 ## 4. Concrete Usage Examples

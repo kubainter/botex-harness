@@ -24,7 +24,7 @@ McpBridgeClient   (botex/mcp_bridge/client.py)
 - **Pool of N sessions** (`BOTEX_MCP_POOL_SIZE`, default 3): each slot holds one
   `ClientSession` over `sse_client` inside a single owner task, so anyio
   cancel scopes stay task-local. A long `run_subagent` occupies one session
-  and never blocks `check_health` on another.
+  and never blocks `list_tasks` on another.
 - **Least-loaded dispatch**: calls land on the slot with fewest in-flight
   requests — the old single-session serializer is gone.
 - **Retry semantics** preserved from the legacy bridge: idempotent tools may
@@ -32,7 +32,7 @@ McpBridgeClient   (botex/mcp_bridge/client.py)
   error — a `TimeoutError` is never retried for mutating calls (the write may
   have succeeded).
 - **`/mcp/http` fast path** (`BOTEX_MCP_HTTP_READS=1`, default on): read-class
-  tools (`check_health`, `recall_memory`, `get_task_status`, `list_tasks`)
+  tools (`recall_memory`, `get_task_status`, `list_tasks`)
   take a stateless streamable-http exchange instead of holding an SSE slot;
   a fast-path failure falls back to the SSE pool.
 - **Reconnect**: each slot lazily re-acquires with exponential backoff
@@ -107,7 +107,7 @@ working-tree code — the same trade-off as `botex-local` today.
    `<repo>\.venv\Scripts\botex.exe mcp-bridge`) with the same env vars.
 2. Keep `BOTEX_AGENT_ID`/`BOTEX_HOST` identical so Memory Vault provenance
    stays continuous.
-3. Retire `~/.ai/botex_mcp/` once the new entry answers `check_health`.
+3. Retire `~/.ai/botex_mcp/` once the new entry answers `list_tasks`.
 
 ## Notes
 
