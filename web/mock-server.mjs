@@ -653,6 +653,14 @@ function route(method, pathname, query, body, res) {
   if (method === 'GET' && pathname === '/api/skills') return json(res, 200, { ok: true, count: 0, skills: [], skills_dir: '.botex/skills' })
   if (method === 'GET' && pathname === '/api/plugins') return json(res, 200, { ok: true, plugins: { local: [], global: [], staging: [] }, index_markdown: { local: '', global: '' } })
   if (method === 'GET' && pathname === '/api/edge/devices') return json(res, 200, { ok: true, devices: EDGE_DEVICES })
+  if (method === 'GET' && pathname === '/api/edge/freezes') return json(res, 200, { ok: true, freezes: WORKSPACE_FREEZES, count: WORKSPACE_FREEZES.length })
+  if (method === 'POST' && pathname.startsWith('/api/edge/freezes/') && pathname.endsWith('/unfreeze')) {
+    const freezeId = decodeURIComponent(pathname.split('/')[4])
+    const idx = WORKSPACE_FREEZES.findIndex((f) => f.freeze_id === freezeId)
+    if (idx < 0) return json(res, 404, { detail: 'mock: unknown freeze' })
+    const [unfrozen] = WORKSPACE_FREEZES.splice(idx, 1)
+    return json(res, 200, { ok: true, cleared_by: 'operator_pwa', unfrozen })
+  }
   if (method === 'GET' && pathname.startsWith('/api/edge/hosts/') && pathname.endsWith('/workspaces')) {
     const hostId = decodeURIComponent(pathname.split('/')[4])
     const ws = HOST_WORKSPACES[hostId] || []
@@ -682,6 +690,21 @@ function route(method, pathname, query, body, res) {
   if (method === 'POST' && pathname === '/api/chat') return streamChat(res, body)
   return json(res, 404, { detail: `mock-unimplemented: ${method} ${pathname}${query.size ? '?' + query : ''}` })
 }
+
+const WORKSPACE_FREEZES = [
+  {
+    freeze_id: 'frz_mock01',
+    workspace_key: 'edge:host-a/ws-alpha',
+    workspace_ref: 'edge:host-a/ws-alpha',
+    task_id: 'task_mock_freeze',
+    reason: 'unverified_rollback',
+    unconfirmed_files: ['src/example.ts'],
+    exec_dirty: false,
+    escalated_hitl_only: false,
+    probe_failures: 0,
+    created_at: new Date(Date.now() - 3600e3).toISOString(),
+  },
+]
 
 const BOOT = Date.now()
 

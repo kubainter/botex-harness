@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { api, ApiError } from '../api/client'
 import { wsManager } from '../api/ws'
 import { useSwarmStore } from '../stores/swarm'
-import type { ChannelMessageInfo, WorkOrderEvent, WorkOrderInfo } from '../api/types'
+import type { ChannelMessageInfo, WorkOrderEvent, WorkOrderInfo, WorkspaceFreeze } from '../api/types'
 import type { FakeWsManager } from './support/fakeWs'
 
 // The fake is loaded inside the factory: vi.mock is hoisted above every import.
@@ -347,6 +347,59 @@ describe('useSwarmStore · host workspaces', () => {
     expect(store.workspacesByHost['host-a']).toEqual([
       { workspace_id: 'ws-1', label: 'A', state: 'disabled', connected: false, last_seen: 't1' }
     ])
+  })
+})
+
+describe('useSwarmStore · workspace freezes', () => {
+  function freeze(freeze_id: string): WorkspaceFreeze {
+    return {
+      freeze_id,
+      workspace_key: `edge:host-a/${freeze_id}`,
+      workspace_ref: `edge://host-a/${freeze_id}`,
+      task_id: 'task_1',
+      reason: 'dirty_workspace',
+      unconfirmed_files: [],
+      exec_dirty: true,
+      escalated_hitl_only: false,
+      probe_failures: 0,
+      created_at: '2026-12-12T08:00:00Z'
+    }
+  }
+
+  it('loads the active freezes', async () => {
+    const store = useSwarmStore()
+    vi.spyOn(api, 'listWorkspaceFreezes').mockResolvedValue({ freezes: [freeze('frz_1')], count: 1 })
+    await store.fetchWorkspaceFreezes()
+    expect(store.workspaceFreezes.map((f) => f.freeze_id)).toEqual(['frz_1'])
+    expect(store.loadingWorkspaceFreezes).toBe(false)
+  })
+
+  it('drops only the cleared freeze and tracks the in-flight id', async () => {
+    const store = useSwarmStore()
+    store.workspaceFreezes = [freeze('frz_1'), freeze('frz_2')]
+    let release: () => void = () => undefined
+    vi.spyOn(api, 'unfreezeWorkspace').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ ok: true, cleared_by: 'operator_pwa' })
+        })
+    )
+    const pending = store.unfreezeWorkspace('frz_1')
+    expect(store.unfreezingId).toBe('frz_1')
+    release()
+    expect(await pending).toEqual({ ok: true })
+    expect(store.workspaceFreezes.map((f) => f.freeze_id)).toEqual(['frz_2'])
+    expect(store.unfreezingId).toBeNull()
+  })
+
+  it('keeps the freeze and reports the error when clearance is refused', async () => {
+    const store = useSwarmStore()
+    store.workspaceFreezes = [freeze('frz_1')]
+    vi.spyOn(api, 'unfreezeWorkspace').mockRejectedValue(new ApiError(403, 'operator browser session required'))
+    expect(await store.unfreezeWorkspace('frz_1')).toEqual({ ok: false, message: 'operator browser session required' })
+    expect(store.workspaceFreezes).toHaveLength(1)
+    expect(store.error).toBe('operator browser session required')
+    expect(store.unfreezingId).toBeNull()
   })
 })
 

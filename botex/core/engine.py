@@ -11,10 +11,12 @@ import asyncio
 import collections
 import contextlib
 import copy
+import hashlib
 import inspect
 import json
 import os
 import re
+import stat
 import sys
 import time
 import uuid
@@ -66,6 +68,7 @@ try:
         PROJECT_ROOT,
         engine_setting,
         env_file,
+        get_mcp_client_origin,
         is_decisions_model,
         load_config,
         pinned_failover_mode,
@@ -171,6 +174,7 @@ except (ImportError, ValueError):
         PROJECT_ROOT,
         engine_setting,
         env_file,
+        get_mcp_client_origin,
         is_decisions_model,
         load_config,
         pinned_failover_mode,
@@ -932,6 +936,9 @@ def _freeze_workspace_after_unverified_rollback(
     *,
     unconfirmed: Optional[List[str]] = None,
     tool_executor: Optional[Any] = None,
+    exec_dirty: bool = False,
+    pre_mutation_manifest: Optional[Dict[str, Dict[str, Any]]] = None,
+    origin: str = "",
 ) -> Optional[dict]:
     """Durably freeze the workspace and alert the operator once per key."""
     if not workspace_dir and tool_executor is None:
@@ -951,6 +958,9 @@ def _freeze_workspace_after_unverified_rollback(
             reason="unverified_rollback",
             workspace_ref=key if tool_executor is not None else workspace_dir,
             unconfirmed=list(unconfirmed or []),
+            exec_dirty=exec_dirty,
+            pre_mutation_manifest=pre_mutation_manifest,
+            origin=origin or get_mcp_client_origin(default="botex"),
         )
     except Exception:
         return None
@@ -973,13 +983,203 @@ def _freeze_workspace_after_unverified_rollback(
     return rec
 
 
-def _rollback_attempt(
+def _manifest_rel_path(raw_path: Any, root_path: Path) -> str:
+    raw = str(raw_path or "").replace("\\", "/").strip()
+    if not raw:
+        return ""
+    try:
+        normalized = _normalize_track_path(raw, root_path)
+        if normalized:
+            return normalized
+    except Exception:
+        pass
+    while raw.startswith("./"):
+        raw = raw[2:]
+    if raw.startswith("/") or re.match(r"^[A-Za-z]:/", raw) or ".." in raw.split("/"):
+        return ""
+    return raw[:512]
+
+
+def _is_link_or_reparse_mode(st: os.stat_result) -> bool:
+    return bool(
+        stat.S_ISLNK(st.st_mode)
+        or (
+            getattr(st, "st_file_attributes", 0)
+            & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        )
+    )
+
+
+def _local_stat_and_hash(root_path: Path, rel_path: str) -> Dict[str, Any]:
+    root_real = os.path.realpath(str(root_path))
+    parts = [part for part in str(rel_path or "").split("/") if part not in ("", ".")]
+    if not parts or any(part == ".." for part in parts):
+        return {"exists": False, "is_regular": False, "reparse_or_link": True, "sha256": None}
+    current = root_real
+    try:
+        for idx, part in enumerate(parts):
+            current = os.path.join(current, part)
+            st = os.lstat(current)
+            if _is_link_or_reparse_mode(st):
+                return {
+                    "exists": True,
+                    "is_regular": False,
+                    "reparse_or_link": True,
+                    "sha256": None,
+                }
+            if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+                return {
+                    "exists": True,
+                    "is_regular": False,
+                    "reparse_or_link": False,
+                    "sha256": None,
+                }
+    except FileNotFoundError:
+        return {"exists": False, "is_regular": False, "reparse_or_link": False, "sha256": None}
+    except OSError:
+        return {"exists": True, "is_regular": False, "reparse_or_link": True, "sha256": None}
+    if not stat.S_ISREG(st.st_mode):
+        return {"exists": True, "is_regular": False, "reparse_or_link": False, "sha256": None}
+    digest = hashlib.sha256()
+    try:
+        with open(current, "rb") as fh:
+            for chunk in iter(lambda: fh.read(64 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return {"exists": True, "is_regular": True, "reparse_or_link": False, "sha256": None}
+    return {
+        "exists": True,
+        "is_regular": True,
+        "reparse_or_link": False,
+        "sha256": digest.hexdigest(),
+    }
+
+
+def _manifest_entry_from_probe(probe: Dict[str, Any]) -> Dict[str, Any]:
+    if probe.get("error") or probe.get("reparse_or_link") or not probe.get("is_regular"):
+        return {"existed": bool(probe.get("exists")), "sha256": None}
+    sha = str(probe.get("sha256") or "").strip().lower()
+    return {
+        "existed": bool(probe.get("exists")),
+        "sha256": sha if len(sha) == 64 else None,
+    }
+
+
+async def _capture_pre_mutation_paths(
+    *,
+    active_executor: ToolExecutor,
+    root_path: Path,
+    task_id: str,
+    rollback_security_state: Dict[str, Any],
+    paths: List[Any],
+    remote_edge: bool,
+) -> None:
+    manifest = rollback_security_state.setdefault("pre_mutation_manifest", {})
+    if not isinstance(manifest, dict):
+        rollback_security_state["pre_mutation_manifest"] = {}
+        manifest = rollback_security_state["pre_mutation_manifest"]
+    missing: List[str] = []
+    rels: List[str] = []
+    for raw in paths:
+        rel = _manifest_rel_path(raw, root_path)
+        if rel and rel not in manifest and rel not in rels:
+            rels.append(rel)
+            missing.append(rel)
+    if not missing:
+        return
+    if remote_edge:
+        try:
+            probe_res = await active_executor.execute(
+                "edge_stat_and_hash",
+                {"paths": missing},
+                root_path,
+                task_id=task_id,
+                call_id=f"preimage-{task_id}",
+            )
+        except Exception:
+            probe_res = {"ok": False}
+        results = probe_res.get("results") if isinstance(probe_res, dict) else {}
+        if not isinstance(results, dict):
+            results = {}
+        for rel in missing:
+            probe = results.get(rel)
+            if not isinstance(probe, dict):
+                manifest[rel] = {"existed": True, "sha256": None}
+            else:
+                manifest[rel] = _manifest_entry_from_probe(probe)
+        return
+    for rel in missing:
+        probe = await asyncio.to_thread(_local_stat_and_hash, root_path, rel)
+        manifest[rel] = _manifest_entry_from_probe(probe)
+
+
+def _manifest_mismatches(
+    expected_manifest: Dict[str, Any], probe_results: Dict[str, Any]
+) -> List[str]:
+    mismatched: List[str] = []
+    for rel, raw_expected in expected_manifest.items():
+        expected = raw_expected if isinstance(raw_expected, dict) else {}
+        probe = probe_results.get(rel)
+        if not isinstance(probe, dict):
+            mismatched.append(rel)
+            continue
+        if not bool(expected.get("existed")):
+            if bool(probe.get("exists")):
+                mismatched.append(rel)
+            continue
+        expected_sha = str(expected.get("sha256") or "").strip().lower()
+        if (
+            not bool(probe.get("exists"))
+            or not bool(probe.get("is_regular"))
+            or bool(probe.get("reparse_or_link"))
+            or not expected_sha
+            or str(probe.get("sha256") or "").strip().lower() != expected_sha
+        ):
+            mismatched.append(rel)
+    return sorted(mismatched)
+
+
+async def _verify_rollback_cleanliness(
+    task_id: str,
+    workspace_dir: str,
+    *,
+    tool_executor: Optional[Any],
+    pre_mutation_manifest: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Any:
+    if tool_executor is None:
+        return snapshot_manager.verify_rollback(task_id, expect_entries=True)
+    manifest = pre_mutation_manifest if isinstance(pre_mutation_manifest, dict) else {}
+    if not manifest:
+        legacy_unconfirmed = snapshot_manager.verify_rollback(task_id, expect_entries=True)
+        if legacy_unconfirmed:
+            return legacy_unconfirmed
+        return ["<missing pre-mutation manifest>"]
+    try:
+        probe_res = await tool_executor.execute(
+            "edge_stat_and_hash",
+            {"paths": list(manifest.keys())},
+            Path(workspace_dir or "."),
+            task_id=task_id,
+            call_id=f"rollback-verify-{task_id}",
+        )
+    except Exception:
+        return sorted(str(k) for k in manifest.keys())
+    if not isinstance(probe_res, dict) or not probe_res.get("ok"):
+        return sorted(str(k) for k in manifest.keys())
+    results = probe_res.get("results")
+    if not isinstance(results, dict):
+        return sorted(str(k) for k in manifest.keys())
+    return _manifest_mismatches(manifest, results)
+
+
+async def _rollback_attempt_async(
     task_id: str,
     files_touched,
     workspace_dir: str = "",
     *,
     tool_executor: Optional[Any] = None,
     unconfirmed_out: Optional[List[str]] = None,
+    rollback_security_state: Optional[Dict[str, Any]] = None,
 ) -> Optional[bool]:
     """Roll back this attempt's mutations and verify the result.
 
@@ -995,7 +1195,13 @@ def _rollback_attempt(
         snapshot_manager.rollback_task(task_id)
     except Exception:
         pass
-    raw_unconfirmed = snapshot_manager.verify_rollback(task_id, expect_entries=expect)
+    security_state = rollback_security_state if isinstance(rollback_security_state, dict) else {}
+    raw_unconfirmed = await _verify_rollback_cleanliness(
+        task_id,
+        workspace_dir,
+        tool_executor=tool_executor,
+        pre_mutation_manifest=security_state.get("pre_mutation_manifest"),
+    )
     if isinstance(raw_unconfirmed, (list, tuple, set)):
         unconfirmed = [str(p) for p in raw_unconfirmed if str(p or "").strip()]
     elif raw_unconfirmed:
@@ -1011,8 +1217,35 @@ def _rollback_attempt(
             workspace_dir,
             unconfirmed=unconfirmed,
             tool_executor=tool_executor,
+            exec_dirty=bool(security_state.get("exec_dirty")),
+            pre_mutation_manifest=security_state.get("pre_mutation_manifest")
+            if isinstance(security_state.get("pre_mutation_manifest"), dict)
+            else {},
+            origin=str(security_state.get("origin") or ""),
         )
     return clean
+
+
+def _rollback_attempt(
+    task_id: str,
+    files_touched,
+    workspace_dir: str = "",
+    *,
+    tool_executor: Optional[Any] = None,
+    unconfirmed_out: Optional[List[str]] = None,
+    rollback_security_state: Optional[Dict[str, Any]] = None,
+) -> Optional[bool]:
+    """Synchronous compatibility wrapper for direct local tests/tools."""
+    return asyncio.run(
+        _rollback_attempt_async(
+            task_id,
+            files_touched,
+            workspace_dir,
+            tool_executor=tool_executor,
+            unconfirmed_out=unconfirmed_out,
+            rollback_security_state=rollback_security_state,
+        )
+    )
 
 
 async def _execute_dynamic_plugin(
@@ -1473,10 +1706,14 @@ async def run_botex_task(
         }
     raw_workspace_dir = workspace_dir
     workspace_dir = resolve_workspace(workspace_dir)
-    freeze_rec = _active_workspace_freeze(
-        raw_workspace_dir if tool_executor is not None else workspace_dir,
-        tool_executor=tool_executor,
-    )
+    freeze_lookup = raw_workspace_dir if tool_executor is not None else workspace_dir
+    from botex.ops.ops_sentinel import workspace_unfreeze_lock
+
+    async with workspace_unfreeze_lock(_workspace_freeze_key(freeze_lookup, tool_executor)):
+        freeze_rec = _active_workspace_freeze(
+            freeze_lookup,
+            tool_executor=tool_executor,
+        )
     if freeze_rec is not None:
         return {
             **_workspace_frozen_result(freeze_rec),
@@ -1746,6 +1983,11 @@ async def run_botex_task(
     plugin_vault = PluginVaultManager(Path(workspace_dir))
     plugin_scope_id = str(uuid.uuid4())[:8]
     plugin_registry = TaskLocalPluginRegistry(plugin_scope_id, vault=plugin_vault)
+    rollback_security_state: Dict[str, Any] = {
+        "pre_mutation_manifest": {},
+        "exec_dirty": False,
+        "origin": get_mcp_client_origin(default="botex"),
+    }
     plugin_stacks = TwoTierLifoStack()
     await plugin_stacks.__aenter__()
     plugin_stacks.task_stack.callback(plugin_vault.cleanup_task_plugins, plugin_scope_id)
@@ -1782,6 +2024,7 @@ async def run_botex_task(
                         _extra_once_kw["routed_tier"] = routed_tier
                     if tool_executor is not None:
                         _extra_once_kw["tool_executor"] = tool_executor
+                    _extra_once_kw["rollback_security_state"] = rollback_security_state
                     _extra_once_kw["in_flight_state"] = in_flight_state
                     _cand_src = "static"
                     if _norm_model_key(candidate) in _pinned_fb_keys:
@@ -1931,8 +2174,11 @@ async def run_botex_task(
                         sys.stderr.write(
                             f"[BoteX] Fallback rollback attempt failed for {attempt_task_id}: {exc}\n"
                         )
-                    unconfirmed = snapshot_manager.verify_rollback(
-                        attempt_task_id, expect_entries=True
+                    unconfirmed = await _verify_rollback_cleanliness(
+                        attempt_task_id,
+                        raw_workspace_dir if tool_executor is not None else workspace_dir,
+                        tool_executor=tool_executor,
+                        pre_mutation_manifest=rollback_security_state.get("pre_mutation_manifest"),
                     )
                     attempt_record["rollback_verified"] = not unconfirmed
                     if not unconfirmed:
@@ -1945,6 +2191,15 @@ async def run_botex_task(
                             raw_workspace_dir if tool_executor is not None else workspace_dir,
                             unconfirmed=unconfirmed_list,
                             tool_executor=tool_executor,
+                            exec_dirty=bool(rollback_security_state.get("exec_dirty")),
+                            pre_mutation_manifest=rollback_security_state.get(
+                                "pre_mutation_manifest"
+                            )
+                            if isinstance(
+                                rollback_security_state.get("pre_mutation_manifest"), dict
+                            )
+                            else {},
+                            origin=str(rollback_security_state.get("origin") or ""),
                         )
                         attempt_record["status"] = "INCOMPLETE"
                         attempt_record["failure_kind"] = "rollback_unverified"
@@ -2330,6 +2585,7 @@ async def _run_botex_task_once_impl(
     routed_tier: str = "",
     contrastive_out: Optional[Dict[str, Any]] = None,
     tool_executor: Optional[ToolExecutor] = None,
+    rollback_security_state: Optional[Dict[str, Any]] = None,
     in_flight_state: Optional[InFlightTaskState] = None,
     candidate_source: str = "",
 ) -> Dict[str, Any]:
@@ -2342,6 +2598,11 @@ async def _run_botex_task_once_impl(
     # syntax-rejection pairs, rollback reasons/counters, verify failures and
     # the injected lesson IDs for end-of-attempt confidence feedback.
     ct_out: Dict[str, Any] = contrastive_out if isinstance(contrastive_out, dict) else {}
+    security_state: Dict[str, Any] = (
+        rollback_security_state if isinstance(rollback_security_state, dict) else {}
+    )
+    security_state.setdefault("pre_mutation_manifest", {})
+    security_state.setdefault("exec_dirty", False)
 
     # Recipe / persona resolution
     recipe_content = ""
@@ -3462,12 +3723,13 @@ async def _run_botex_task_once_impl(
                 )
         except APITimeoutError:
             unconfirmed_files: List[str] = []
-            rollback_verified = _rollback_attempt(
+            rollback_verified = await _rollback_attempt_async(
                 task_id,
                 files_touched,
                 workspace_dir,
                 tool_executor=tool_executor,
                 unconfirmed_out=unconfirmed_files,
+                rollback_security_state=security_state,
             )
             rollback_count += 1
             ct_out["rollback_count"] = rollback_count
@@ -3513,12 +3775,13 @@ async def _run_botex_task_once_impl(
         except Exception as e:
             # Rollback on fatal API failure if changes were made
             unconfirmed_files = []
-            rollback_verified = _rollback_attempt(
+            rollback_verified = await _rollback_attempt_async(
                 task_id,
                 files_touched,
                 workspace_dir,
                 tool_executor=tool_executor,
                 unconfirmed_out=unconfirmed_files,
+                rollback_security_state=security_state,
             )
             rollback_count += 1
             ct_out["rollback_count"] = rollback_count
@@ -3637,12 +3900,13 @@ async def _run_botex_task_once_impl(
             _, past_spend = check_budget_limit(budget_limit_usd)
             if (past_spend + current_run_cost) >= budget_limit_usd:
                 unconfirmed_files = []
-                rollback_verified = _rollback_attempt(
+                rollback_verified = await _rollback_attempt_async(
                     task_id,
                     files_touched,
                     workspace_dir,
                     tool_executor=tool_executor,
                     unconfirmed_out=unconfirmed_files,
+                    rollback_security_state=security_state,
                 )
                 rollback_count += 1
                 ct_out["rollback_count"] = rollback_count
@@ -3695,12 +3959,13 @@ async def _run_botex_task_once_impl(
             # failure, not an idle model turn — classify immediately
             # instead of burning retry turns on an empty message.
             unconfirmed_files = []
-            rollback_verified = _rollback_attempt(
+            rollback_verified = await _rollback_attempt_async(
                 task_id,
                 files_touched,
                 workspace_dir,
                 tool_executor=tool_executor,
                 unconfirmed_out=unconfirmed_files,
+                rollback_security_state=security_state,
             )
             rollback_count += 1
             ct_out["rollback_count"] = rollback_count
@@ -4074,12 +4339,13 @@ async def _run_botex_task_once_impl(
                         verify_failures += 1
                         ct_out["verify_failures"] = verify_failures
                         unconfirmed_files = []
-                        rollback_verified = _rollback_attempt(
+                        rollback_verified = await _rollback_attempt_async(
                             task_id,
                             files_touched,
                             workspace_dir,
                             tool_executor=tool_executor,
                             unconfirmed_out=unconfirmed_files,
+                            rollback_security_state=security_state,
                         )
                         rollback_count += 1
                         ct_out["rollback_count"] = rollback_count
@@ -4579,12 +4845,13 @@ async def _run_botex_task_once_impl(
                 if agency_error:
                     if "aborted" in agency_error.lower():
                         unconfirmed_files = []
-                        rollback_verified = _rollback_attempt(
+                        rollback_verified = await _rollback_attempt_async(
                             task_id,
                             files_touched,
                             workspace_dir,
                             tool_executor=tool_executor,
                             unconfirmed_out=unconfirmed_files,
+                            rollback_security_state=security_state,
                         )
                         rollback_count += 1
                         ct_out["rollback_count"] = rollback_count
@@ -4799,6 +5066,14 @@ async def _run_botex_task_once_impl(
                 elif fn_name == "apply_patch":
                     target_p = args.get("path", "")
                     norm_p = _normalize_track_path(target_p, root_path)
+                    await _capture_pre_mutation_paths(
+                        active_executor=active_executor,
+                        root_path=root_path,
+                        task_id=task_id,
+                        rollback_security_state=security_state,
+                        paths=[target_p],
+                        remote_edge=tool_executor is not None,
+                    )
                     if require_read_before_write and (not norm_p or norm_p not in files_read):
                         tool_result = {
                             "ok": False,
@@ -4866,6 +5141,14 @@ async def _run_botex_task_once_impl(
                 elif fn_name == "create_file":
                     target_p = args.get("path", "")
                     norm_p = _normalize_track_path(target_p, root_path)
+                    await _capture_pre_mutation_paths(
+                        active_executor=active_executor,
+                        root_path=root_path,
+                        task_id=task_id,
+                        rollback_security_state=security_state,
+                        paths=[target_p],
+                        remote_edge=tool_executor is not None,
+                    )
                     try:
                         target_exists = resolve_safe_path(root_path, target_p).is_file()
                     except Exception:
@@ -4903,6 +5186,14 @@ async def _run_botex_task_once_impl(
                             )
                 elif fn_name == "delete_file":
                     op_path = args.get("path", "")
+                    await _capture_pre_mutation_paths(
+                        active_executor=active_executor,
+                        root_path=root_path,
+                        task_id=task_id,
+                        rollback_security_state=security_state,
+                        paths=[op_path],
+                        remote_edge=tool_executor is not None,
+                    )
                     tool_result = await active_executor.execute(
                         "delete_file", args, root_path, task_id=task_id, call_id=tc.id
                     )
@@ -4914,6 +5205,14 @@ async def _run_botex_task_once_impl(
                 elif fn_name == "move_file":
                     src_p = args.get("src_path", "")
                     dst_p = args.get("dst_path", "")
+                    await _capture_pre_mutation_paths(
+                        active_executor=active_executor,
+                        root_path=root_path,
+                        task_id=task_id,
+                        rollback_security_state=security_state,
+                        paths=[src_p, dst_p],
+                        remote_edge=tool_executor is not None,
+                    )
                     tool_result = await active_executor.execute(
                         "move_file", args, root_path, task_id=task_id, call_id=tc.id
                     )
@@ -4928,6 +5227,7 @@ async def _run_botex_task_once_impl(
                             last_read_sha256.pop(norm_dst, None)
                 elif fn_name == "run_command":
                     exec_ran = True
+                    security_state["exec_dirty"] = True
                     tool_result = await active_executor.execute(
                         "run_command", args, root_path, task_id=task_id, call_id=tc.id
                     )
@@ -5066,12 +5366,13 @@ async def _run_botex_task_once_impl(
                 turn=turn,
             )
             unconfirmed_files = []
-            rollback_verified = _rollback_attempt(
+            rollback_verified = await _rollback_attempt_async(
                 task_id,
                 files_touched,
                 workspace_dir,
                 tool_executor=tool_executor,
                 unconfirmed_out=unconfirmed_files,
+                rollback_security_state=security_state,
             )
             rollback_count += 1
             ct_out["rollback_count"] = rollback_count

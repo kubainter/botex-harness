@@ -11,13 +11,16 @@ Daemons sync ``~/.ai/.swarm/bot_briefs/ops-sentinel.md`` automatically.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import logging
 import subprocess
+import time
+import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +33,10 @@ OPS_SENTINEL_ROLE = (
     "readiness, recent API_ERROR bursts, and swarm lease hygiene every 12h."
 )
 OPS_SENTINEL_SPECIALIZATIONS: Dict[str, Any] = {
-    "domains": ["ops", "vps", "providers", "deploy", "health"],
+    "domains": ["ops", "vps", "providers", "deploy", "health", "edge"],
     "preferred_harness": "botex",
     "mode": "readonly",
+    "guarded_capabilities": ["edge_unfreeze_verify"],
 }
 
 
@@ -59,6 +63,307 @@ def ensure_ops_sentinel_registered(db_path: Optional[Path] = None) -> Dict[str, 
     except Exception as exc:
         logger.debug("ops-sentinel specializations update skipped: %s", type(exc).__name__)
     return reg
+
+
+_WORKSPACE_UNFREEZE_LOCKS: Dict[str, asyncio.Lock] = {}
+
+
+def workspace_unfreeze_lock(workspace_key: str) -> asyncio.Lock:
+    key = str(workspace_key or "").strip() or "unknown"
+    lock = _WORKSPACE_UNFREEZE_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _WORKSPACE_UNFREEZE_LOCKS[key] = lock
+    return lock
+
+
+def _sentinel_hitl_action(
+    *,
+    freeze: Dict[str, Any],
+    reason: str,
+    requester_origin: str,
+    justification: str,
+    mismatched_files: Optional[List[str]] = None,
+) -> str:
+    """Register a non-blocking operator approval for a fail-closed unfreeze decision."""
+    try:
+        from botex.core.approval import PendingAction, default_approval_manager
+    except (ImportError, ValueError):
+        return ""
+    params = {
+        "freeze_id": str(freeze.get("freeze_id") or ""),
+        "workspace_key": str(freeze.get("workspace_key") or ""),
+        "workspace_ref": str(freeze.get("workspace_ref") or ""),
+        "reason": str(reason or ""),
+        "requester_origin": str(requester_origin or ""),
+        "justification": str(justification or "")[:500],
+        "mismatched_files": list(mismatched_files or []),
+    }
+    preview = (
+        f"Workspace unfreeze requires operator review: {params['workspace_ref'] or params['workspace_key']}\n"
+        f"Freeze: {params['freeze_id']} | gate: {reason}\n"
+        f"Requester: {requester_origin}\n"
+        f"Justification: {str(justification or '')[:300]}"
+    )
+    action = PendingAction(
+        action_id=f"unfreeze-{uuid.uuid4().hex[:10]}",
+        task_id=str(freeze.get("task_id") or "ops-sentinel"),
+        tool_name="workspace_unfreeze",
+        params=params,
+        preview=preview,
+        _future=None,
+    )
+    try:
+        with default_approval_manager._lock:
+            default_approval_manager._actions[action.action_id] = action
+            listeners = list(default_approval_manager._listeners)
+        for listener in listeners:
+            try:
+                listener(action)
+            except Exception:
+                pass
+        return action.action_id
+    except Exception:
+        return ""
+
+
+def _sentinel_telegram(message: str) -> None:
+    try:
+        from botex.ops.curator.telegram import send_telegram_notification
+
+        send_telegram_notification(message)
+    except Exception:
+        pass
+
+
+def _cooldown_active(conn: Any, workspace_key: str, cooldown_s: float = 3600.0) -> float:
+    try:
+        row = conn.execute(
+            "SELECT last_unfrozen_at FROM sentinel_unfreeze_cooldowns WHERE workspace_key = ?;",
+            (str(workspace_key or ""),),
+        ).fetchone()
+    except Exception:
+        return 0.0
+    if row is None:
+        return 0.0
+    try:
+        last = float(row["last_unfrozen_at"] if hasattr(row, "keys") else row[0])
+    except (TypeError, ValueError, IndexError, KeyError):
+        return 0.0
+    return max(0.0, float(cooldown_s) - (time.time() - last))
+
+
+def _probe_mismatches(manifest: Dict[str, Any], results: Dict[str, Any]) -> List[str]:
+    mismatched: List[str] = []
+    for rel, raw_expected in manifest.items():
+        expected = raw_expected if isinstance(raw_expected, dict) else {}
+        probe = results.get(rel)
+        if not isinstance(probe, dict):
+            mismatched.append(str(rel))
+            continue
+        if not bool(expected.get("existed")):
+            if bool(probe.get("exists")):
+                mismatched.append(str(rel))
+            continue
+        expected_sha = str(expected.get("sha256") or "").strip().lower()
+        if (
+            not bool(probe.get("exists"))
+            or not bool(probe.get("is_regular"))
+            or bool(probe.get("reparse_or_link"))
+            or not expected_sha
+            or str(probe.get("sha256") or "").strip().lower() != expected_sha
+        ):
+            mismatched.append(str(rel))
+    return sorted(mismatched)
+
+
+async def verify_and_unfreeze_via_sentinel(
+    freeze_id: str,
+    *,
+    requester_origin: str,
+    requester_task_id: str = "",
+    justification: str,
+    edge_probe_fn: Callable[[str, List[str]], Awaitable[Dict[str, Any]]],
+    db_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Verify a frozen Edge workspace against the Cloud-held pre-image, then unfreeze.
+
+    The bot remains tool-less: the only privileged effect is mediated here after
+    a cryptographic proof, separation-of-duties checks, and cooldown enforcement.
+    """
+    from botex.core.swarm_store import (
+        check_and_record_sentinel_unfreeze,
+        get_bot,
+        get_swarm_store_conn,
+        get_workspace_freeze,
+        record_sentinel_probe_failure,
+    )
+    from botex.tools.security import mask_secrets, sanitize_identifier
+
+    clean_id = sanitize_identifier(str(freeze_id or ""))
+    clean_origin = mask_secrets(str(requester_origin or "")).strip()[:128] or "unknown"
+    clean_justification = mask_secrets(str(justification or "")).strip()
+    if not clean_id or not (8 <= len(clean_justification) <= 500):
+        return {"ok": False, "status": "INVALID_REQUEST"}
+
+    conn = get_swarm_store_conn(db_path)
+    try:
+        row = conn.execute(
+            "SELECT workspace_key FROM workspace_freezes WHERE freeze_id = ?;",
+            (clean_id,),
+        ).fetchone()
+        workspace_key = str(row["workspace_key"] if hasattr(row, "keys") else row[0]) if row else ""
+    except Exception:
+        workspace_key = ""
+    if not workspace_key:
+        return {"ok": False, "status": "FREEZE_NOT_FOUND"}
+
+    async with workspace_unfreeze_lock(workspace_key):
+        freeze = None
+        try:
+            # Re-read inside the workspace lock: the row may have changed while waiting.
+            rows = conn.execute(
+                "SELECT workspace_key FROM workspace_freezes WHERE freeze_id = ?;",
+                (clean_id,),
+            ).fetchone()
+            if rows is not None:
+                key = str(rows["workspace_key"] if hasattr(rows, "keys") else rows[0])
+                freeze = get_workspace_freeze(key, db_path=db_path)
+        except Exception:
+            freeze = None
+        if not freeze or str(freeze.get("freeze_id") or "") != clean_id:
+            return {"ok": False, "status": "FREEZE_NOT_FOUND"}
+
+        bot = get_bot(OPS_SENTINEL_SLUG, db_path=db_path)
+        if not bot or str(bot.get("status") or "") != "active":
+            return {"ok": False, "status": "BOT_INACTIVE"}
+
+        if requester_task_id and str(freeze.get("task_id") or "") == str(requester_task_id):
+            return {"ok": False, "status": "SEPARATION_OF_DUTIES"}
+
+        def hitl(reason: str, mismatched: Optional[List[str]] = None) -> Dict[str, Any]:
+            action_id = _sentinel_hitl_action(
+                freeze=freeze,
+                reason=reason,
+                requester_origin=clean_origin,
+                justification=clean_justification,
+                mismatched_files=mismatched,
+            )
+            _sentinel_telegram(
+                "BoteX ops-sentinel refused autonomous unfreeze `{}` ({}) - operator review required.".format(
+                    clean_id, reason
+                )
+            )
+            out: Dict[str, Any] = {
+                "ok": False,
+                "status": "HITL_REQUIRED",
+                "reason": reason,
+                "freeze_id": clean_id,
+            }
+            if action_id:
+                out["approval_action_id"] = action_id
+            if mismatched:
+                out["mismatched_files"] = list(mismatched)
+            return out
+
+        if bool(freeze.get("escalated_hitl_only")):
+            return hitl("escalated_hitl_only")
+        if bool(freeze.get("exec_dirty")):
+            return hitl("exec_dirty")
+        manifest = freeze.get("pre_mutation_manifest")
+        if not isinstance(manifest, dict) or not manifest:
+            return hitl("missing_pre_mutation_manifest")
+        retry_after = _cooldown_active(conn, workspace_key)
+        if retry_after > 0:
+            out = hitl("sentinel_cooldown_active")
+            out["retry_after_s"] = retry_after
+            return out
+
+        try:
+            probe_res = await edge_probe_fn(workspace_key, list(manifest.keys()))
+        except Exception:
+            return hitl("edge_offline_or_probe_unavailable")
+        if not isinstance(probe_res, dict) or not probe_res.get("ok"):
+            return hitl("edge_offline_or_probe_unavailable")
+        results = probe_res.get("results")
+        if not isinstance(results, dict):
+            return hitl("edge_offline_or_probe_unavailable")
+
+        mismatched = _probe_mismatches(manifest, results)
+        if mismatched:
+            updated = record_sentinel_probe_failure(clean_id, max_failures=2, db_path=db_path)
+            reason = "dirty_workspace"
+            if updated and bool(updated.get("escalated_hitl_only")):
+                reason = "dirty_workspace_escalated_hitl_only"
+            action_id = _sentinel_hitl_action(
+                freeze=freeze,
+                reason=reason,
+                requester_origin=clean_origin,
+                justification=clean_justification,
+                mismatched_files=mismatched,
+            )
+            _sentinel_telegram(
+                "BoteX ops-sentinel detected dirty frozen workspace `{}` ({} mismatched paths).".format(
+                    workspace_key, len(mismatched)
+                )
+            )
+            out = {
+                "ok": False,
+                "status": "DIRTY_WORKSPACE_ESCALATED",
+                "freeze_id": clean_id,
+                "mismatched_files": mismatched,
+                "probe_failures": int((updated or {}).get("probe_failures") or 0),
+                "escalated_hitl_only": bool((updated or {}).get("escalated_hitl_only")),
+            }
+            if action_id:
+                out["approval_action_id"] = action_id
+            return out
+
+        cleared = check_and_record_sentinel_unfreeze(
+            clean_id,
+            workspace_key,
+            clean_origin,
+            cooldown_s=3600.0,
+            db_path=db_path,
+        )
+        if not cleared.get("ok"):
+            if cleared.get("status") == "COOLDOWN_ACTIVE":
+                out = hitl("sentinel_cooldown_active")
+                out["retry_after_s"] = cleared.get("retry_after_s")
+                return out
+            return {"ok": False, "status": str(cleared.get("status") or "FREEZE_NOT_FOUND")}
+
+        attestation = {
+            rel: str((manifest.get(rel) or {}).get("sha256") or "")
+            for rel in sorted(manifest.keys())
+        }
+        try:
+            from botex.core.swarm_store import record_bot_domain_turn, upsert_host_lease
+
+            attest_summary = "sha256 attestation: " + json.dumps(attestation, sort_keys=True)
+            upsert_host_lease(
+                OPS_SENTINEL_SLUG,
+                "ops-sentinel",
+                workspace_key,
+                attest_summary[:1000],
+                fencing_token=int(time.time() * 1000),
+                ttl_s=300,
+                db_path=db_path,
+            )
+            record_bot_domain_turn(OPS_SENTINEL_SLUG, db_path=db_path)
+        except Exception:
+            pass
+        _sentinel_telegram(
+            "BoteX ops-sentinel verified SHA-256 pre-image and unfroze `{}`.".format(workspace_key)
+        )
+        return {
+            "ok": True,
+            "status": "UNFROZEN_VERIFIED",
+            "cleared_by": OPS_SENTINEL_SLUG,
+            "freeze_id": clean_id,
+            "unfrozen": cleared.get("unfrozen"),
+            "sha256_attestation": attestation,
+        }
 
 
 def _git_rev_parse(workspace_dir: str, ref: str) -> Optional[str]:

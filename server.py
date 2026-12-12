@@ -1859,6 +1859,38 @@ async def bot_consult(
 
 
 @mcp.tool()
+async def request_workspace_unfreeze(
+    freeze_id: Annotated[str, Field(description="Workspace freeze identifier.")],
+    justification: Annotated[
+        str, Field(description="Operator-auditable justification, 8-500 characters.")
+    ],
+) -> dict[str, Any]:
+    """Ask the tool-less ops-sentinel to cryptographically verify and clear a frozen Edge workspace."""
+    clean_id = sanitize_identifier(str(freeze_id or ""))
+    if not clean_id:
+        return {"ok": False, "status": "INVALID_REQUEST"}
+    try:
+        from botex.ops.ops_sentinel import verify_and_unfreeze_via_sentinel
+        from botex.server import server_cloud as cloud_gateway
+    except Exception as exc:
+        return {
+            "ok": False,
+            "status": "EDGE_PROBE_UNAVAILABLE",
+            "error": coerce_text(mask_secrets(str(exc))),
+        }
+    try:
+        res = await verify_and_unfreeze_via_sentinel(
+            clean_id,
+            requester_origin=sanitize_origin_claim(get_mcp_client_origin("botex")) or "mcp_client",
+            justification=str(justification or ""),
+            edge_probe_fn=cloud_gateway._edge_stat_probe_for_freeze,
+        )
+    except Exception as exc:
+        return {"ok": False, "status": "ERROR", "error": coerce_text(mask_secrets(str(exc)))}
+    return mask_secrets_recursive(res)
+
+
+@mcp.tool()
 async def bot_report_activity(
     bot_id: str,
     scope_path: Annotated[str, Field(description="Lease scope (workspace path or identifier).")],

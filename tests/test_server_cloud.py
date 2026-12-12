@@ -171,7 +171,9 @@ def test_api_docs_require_bearer(client, monkeypatch):
     for path in ("/api/docs", "/api/redoc", "/api/openapi.json"):
         anon = client.get(path, follow_redirects=False)
         assert anon.status_code == 401, f"{path} should reject anonymous requests"
-        authed = client.get(path, headers={"Authorization": f"Bearer {token}"})
+        authed = client.get(
+            path, headers={"Authorization": f"Bearer {token}", "Origin": "http://testserver"}
+        )
         assert authed.status_code == 200, f"{path} should allow valid Bearer"
 
 
@@ -184,7 +186,10 @@ def test_root_docs_paths_not_exposed(client, monkeypatch):
         assert anon.status_code == 303
         assert anon.headers.get("location") == "/gate"
 
-    issue = client.post("/api/auth/gate", headers={"Authorization": f"Bearer {token}"})
+    issue = client.post(
+        "/api/auth/gate",
+        headers={"Authorization": f"Bearer {token}", "Origin": "http://testserver"},
+    )
     assert issue.status_code == 200
     cookie_val = issue.cookies.get("botex_gate")
     assert cookie_val
@@ -226,7 +231,11 @@ def test_gate_issue_requires_bearer(client, monkeypatch):
 
     ok = client.post(
         "/api/auth/gate",
-        headers={"Authorization": f"Bearer {token}", "X-Forwarded-Proto": "https"},
+        headers={
+            "Authorization": f"Bearer {token}",
+            "X-Forwarded-Proto": "https",
+            "Origin": "http://testserver",
+        },
     )
     assert ok.status_code == 200
     assert ok.json() == {"ok": True}
@@ -241,7 +250,10 @@ def test_gate_cookie_unlocks_static(client, monkeypatch):
     """A valid botex_gate cookie bypasses the /gate redirect for static paths."""
     token = "strict-token-abc"
     monkeypatch.setenv("BOTEX_ACCESS_TOKEN", token)
-    issue = client.post("/api/auth/gate", headers={"Authorization": f"Bearer {token}"})
+    issue = client.post(
+        "/api/auth/gate",
+        headers={"Authorization": f"Bearer {token}", "Origin": "http://testserver"},
+    )
     cookie_val = issue.cookies.get("botex_gate")
     assert cookie_val
 
@@ -1520,7 +1532,10 @@ def test_pwa_static_shell_served(client, monkeypatch):
     """PWA static entrypoint index.html is served at root / after gate cookie exchange."""
     token = "strict-token-abc"
     monkeypatch.setenv("BOTEX_ACCESS_TOKEN", token)
-    issue = client.post("/api/auth/gate", headers={"Authorization": f"Bearer {token}"})
+    issue = client.post(
+        "/api/auth/gate",
+        headers={"Authorization": f"Bearer {token}", "Origin": "http://testserver"},
+    )
     assert issue.status_code == 200
     cookie_val = issue.cookies.get("botex_gate")
     resp = client.get("/", headers={"Cookie": f"botex_gate={cookie_val}"})
@@ -1538,7 +1553,10 @@ def test_pwa_manifest_and_sw(client, monkeypatch):
     """PWA manifest and Service Worker are accessible to gate-authenticated clients."""
     token = "strict-token-abc"
     monkeypatch.setenv("BOTEX_ACCESS_TOKEN", token)
-    issue = client.post("/api/auth/gate", headers={"Authorization": f"Bearer {token}"})
+    issue = client.post(
+        "/api/auth/gate",
+        headers={"Authorization": f"Bearer {token}", "Origin": "http://testserver"},
+    )
     assert issue.status_code == 200
     cookie_val = issue.cookies.get("botex_gate")
     headers = {"Cookie": f"botex_gate={cookie_val}"}
@@ -1560,7 +1578,10 @@ def test_static_files_reject_path_traversal(client, monkeypatch):
     """Static mount rejects encoded and literal .. path traversal attempts."""
     token = "super-secret-key-12345"
     monkeypatch.setenv("BOTEX_ACCESS_TOKEN", token)
-    issue = client.post("/api/auth/gate", headers={"Authorization": f"Bearer {token}"})
+    issue = client.post(
+        "/api/auth/gate",
+        headers={"Authorization": f"Bearer {token}", "Origin": "http://testserver"},
+    )
     cookie_val = issue.cookies.get("botex_gate")
     assert cookie_val
 
@@ -2678,7 +2699,16 @@ def test_bots_pause_resume_and_host_harnesses_rest(client, monkeypatch, tmp_path
     db_file = tmp_path / "swarm_bots_harnesses.db"
     monkeypatch.setattr(swarm_store, "_swarm_store_db_path", lambda: db_file)
     monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "swarm-secret-token")
-    hdrs = {"Authorization": "Bearer swarm-secret-token"}
+    issue = client.post(
+        "/api/auth/gate",
+        headers={"Authorization": "Bearer swarm-secret-token", "Origin": "http://testserver"},
+    )
+    assert issue.status_code == 200
+    hdrs = {
+        "Authorization": "Bearer swarm-secret-token",
+        "Origin": "http://testserver",
+        "Cookie": f"botex_gate={issue.cookies.get('botex_gate')}",
+    }
 
     swarm_store.register_bot("bot-beta", "ops", "Beta bot", db_path=db_file)
     assert client.post("/api/bots/unknown-bot/pause", headers=hdrs).status_code == 404
@@ -2930,7 +2960,16 @@ def test_swarm_rest_mutations_emit_ws_events(client, monkeypatch, tmp_path):
     db_file = tmp_path / "swarm_ws_events.db"
     monkeypatch.setattr(swarm_store, "_swarm_store_db_path", lambda: db_file)
     monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "swarm-secret-token")
-    hdrs = {"Authorization": "Bearer swarm-secret-token"}
+    issue = client.post(
+        "/api/auth/gate",
+        headers={"Authorization": "Bearer swarm-secret-token", "Origin": "http://testserver"},
+    )
+    assert issue.status_code == 200
+    hdrs = {
+        "Authorization": "Bearer swarm-secret-token",
+        "Origin": "http://testserver",
+        "Cookie": f"botex_gate={issue.cookies.get('botex_gate')}",
+    }
 
     events = []
     monkeypatch.setattr(
