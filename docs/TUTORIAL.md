@@ -357,5 +357,5 @@ botex serve
 python -m pytest tests/
 ```
 
-Runs the complete hermetic test suite (2572 tests across 112 files). All socket access is hermetically mocked.
+Runs the complete hermetic test suite (3400+ tests across 140+ files; `docs/REPO_MAP.md` carries the live module→test map). All socket access is hermetically mocked.
 A secondary, opt-in suite `tests/test_live_e2e.py` runs against live provider APIs when `OPENROUTER_API_TESTS_KEY` is provided.

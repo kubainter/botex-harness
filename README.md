@@ -128,6 +128,7 @@ BoteX exposes a focused set of MCP tools:
 * **`run_subagent(task, ...)`**: Runs a full coding task synchronously and blocks until finished. Returns both human-readable text and detailed structured metadata.
 * **`start_task(task, ...)`**: Launches a task asynchronously in the background and returns a `task_id`.
 * **`get_task_status(task_id)`**: Polls progress, logs, and results for a background task.
+* **`list_tasks(origin, limit, uncollected_only)`**: Lists background tasks for orphan and startup recovery, optionally only finished tasks whose result was never collected.
 
 ### Context Inclusion Layer (Swarm Relay)
 
@@ -156,10 +157,19 @@ BoteX provides an in-process, deterministic Context Inclusion Layer (`botex/core
 ### Diagnostics & Utility
 * **`get_outline(path, workspace_dir)`**: Returns a high-level symbol outline of a file without reading all lines.
 * **`get_stats(period)`**: Generates token usage and cost reports from the local analytics ledger.
-* **`check_health()`**: Checks readiness of providers, models, keys, and budget limits.
 * **`clean_snapshots(max_age_days, max_total_mb)`**: Prunes old workspace backup snapshots.
 * **`recommend_models(task_type, limit, include_free, provider, profile, tier)`**: Queries `/api/v1/models` with authenticated headers, classifies models into `high` / `standard` / `budget` tiers, filters for tool-calling support (`require_tools=true`) and interactive endpoints (excluding `:batch`), and ranks models by task aptitude and token cost. `include_free=true` admits `:free` variants.
 * **`fetch_url(url, max_bytes)`**: Safe, caller-side URL fetching with strict host and size filters.
+
+Readiness is not an MCP tool: run `botex health` for a local harness, or read the `ops-sentinel` brief on BoteX Cloud.
+
+### Tethered Bots & Stewardship
+* **`swarm_list_bots()`**: Lists registered Tethered Bots, active host leases, and brief metadata.
+* **`bot_consult(bot_id, query)`**: Single-hop consult of a Tethered Bot — returns its brief and its active vault recall.
+* **`bot_report_activity(bot_id, scope_path, summary, fencing_token)`**: Acquires or refreshes a fenced activity lease for a bot on a scope.
+* **`request_workspace_unfreeze(freeze_id, justification)`**: Asks the `ops-sentinel` to verify a frozen Edge workspace against its pre-mutation manifest and clear the freeze once the on-disk state matches.
+* **`botex_report_violation(offender, violation_code, ...)`**: Records a verified peer rule violation in the isolated BlackBox ledger (never through `save_memory`).
+* **`botex_get_rap_sheet(actor_agent, workspace_dir, window_days, limit)`**: Reads an agent's or workspace's BlackBox incident history before a review or delegation.
 
 ---
 
@@ -443,9 +453,9 @@ Run BoteX as a background cloud daemon with SSE transport, WebSocket chat, and R
 # Start cloud server on default port 8000
 botex cloud --host 0.0.0.0 --port 8000
 ```
-*Zero-Friction Local mode runs unauthenticated when `BOTEX_ACCESS_TOKEN` is unset. Set `BOTEX_ACCESS_TOKEN` in `.env` to enforce Bearer token verification on all protected endpoints.*
+*Zero-Friction Local mode runs unauthenticated when no access token is configured. Set `BOTEX_ACCESS_TOKEN` in `.env` to enforce Bearer token verification on all protected endpoints; set `BOTEX_AGENT_TOKEN` separately to hand out agent-scoped credentials that cannot reach operator endpoints. The PWA shell is served through the `/gate` page, which exchanges the operator token for a signed `botex_gate` cookie.*
 
-REST surface (all under `/api/`): `health`, `wallet`, `key/status`, `analytics` (+`POST analytics/digest`), `models`, `models/recommended`, `recipes`, `skills` (+`/{name}`), `tasks` (+`/{id}`, `/{id}/cancel`, `/{id}/events` SSE), `approvals` (+`/{id}/decide`), `memory` (+`/graph`, `/backlinks`, `/projects`), `curator/status`, `curator/run`, `learning/status`, `rate_limits`, `chat` (+`/abort`, `/sessions`, `/sessions/{id}`, `/sessions/{id}/save_to_memory`), `bots` (+`/{slug}`, `/{slug}/brief`, `/{slug}/pause`, `/{slug}/resume`), `swarm` (`/orders` +`/{id}/dispatch`, `/{id}/fence`, `/{id}/pause`, `/{id}/resume`, `/{id}/cancel`; `/channels` +`/{id}/messages`; `/leases/renew`), `edge` (`/tokens` +`/upgrade`, `/devices`, `/hosts/{id}/harnesses`, `/hosts/{id}/workspaces`, `/delegate`), `plugins` (+`POST /resolve`), `vision/inspect`, plus WebSocket `/api/chat/ws` and `/api/edge/ws`. `/api/health` and the PWA shell stay public; all other `/api/*` routes require Bearer authentication.
+REST surface (all under `/api/`): `health`, `auth/gate`, `wallet`, `key/status`, `analytics` (+`POST analytics/digest`), `models`, `models/recommended`, `recipes`, `skills` (+`/{name}`), `tasks` (+`/{id}`, `/{id}/cancel`, `/{id}/events` SSE), `approvals` (+`/{id}/decide`), `memory` (+`/graph`, `/backlinks`, `/canvas`, `/projects`), `curator/status`, `curator/run`, `learning/status`, `backlog` (+`/{item_id}`), `truth-proposals` (+`/stats`, `/{id}/decide`), `rate_limits`, `chat` (+`/abort`, `/sessions`, `/sessions/{id}`, `/sessions/{id}/save_to_memory`), `bots` (+`/{slug}`, `/{slug}/brief`, `/{slug}/brief/refresh`, `/{slug}/pause`, `/{slug}/resume`), `swarm` (`/orders` +`/reconcile`, `/{id}`, `/{id}/dispatch`, `/{id}/triage`, `/{id}/fence`, `/{id}/pause`, `/{id}/resume`, `/{id}/cancel`; `/channels` +`/{id}/messages`; `/leases/renew`; `/watch/policy`), `edge` (`/tokens` +`/upgrade`, `/{jti}`, `/devices`, `/hosts/{id}/harnesses`, `/hosts/{id}/workspaces`, `/freezes` +`/{id}/unfreeze`, `/delegate`), `plugins` (+`POST /resolve`), `vision/inspect`, plus WebSocket `/api/chat/ws` and `/api/edge/ws`. `/api/health` answers without authentication only for direct loopback probes (no proxy forwarding headers); behind a reverse proxy it requires an operator session. All other `/api/*` routes require Bearer authentication.
 
 ### Maintenance & Observability
 
@@ -470,11 +480,12 @@ botex serve                # Force MCP stdio server mode explicitly
 ```
 server.py              MCP server entry point & CLI dispatcher
 bin/                   Zero-install launchers (`botex.cmd`, `botex.sh`, `botex-edge.*`)
-pyproject.toml         Package configuration (exposes `botex` CLI command)
+pyproject.toml         Package configuration (exposes the `botex` and `botex-mcp-bridge` commands)
 requirements.txt       Runtime dependencies (loose ">=" floor for dev/CI installs)
-requirements.lock      Pinned deploy lockfile — regenerate via
-                       `uv pip compile pyproject.toml --universal --python-version 3.13 -o requirements.lock`
+requirements.lock      Pinned, hashed deploy lockfile — regenerate via
+                       `uv pip compile --generate-hashes pyproject.toml --universal --python-version 3.13 -o requirements.lock`
 botex.config.json      Committed defaults (providers, engine limits, exec/net policy)
+AGENTS.md              Operational rulebook for AI agents working on this repo
 ROADMAP.md             Deferred features & technical rationale
 botex/                 Domain subpackages (legacy flat imports like `botex.engine`
                        still resolve via the alias graft in `botex/__init__.py`;
@@ -491,7 +502,17 @@ botex/                 Domain subpackages (legacy flat imports like `botex.engin
     context_inclusion.py Deterministic swarm context relay (ContextKnapsack)
     meta_harness.py      Task taxonomy, episodic lesson extraction/recall,
                          infra-failure gate, lesson budget packing
+    tool_executor.py     One executor contract for local runs and Edge bridges
+    swarm_store.py       Versioned SQLite store: bots, leases, channels, work orders,
+                         workspace freezes
+    bot_router.py        Deterministic bot work-order triage & harness selection
+    work_orders.py       WorkOrder supervisor, policy & cost ledger
+    device_tokens.py     Hashed per-device Edge tokens & revocation
+    blackbox.py          Isolated peer-review penal ledger
     tracing.py           OTel-style span helpers
+  edge/                 Outbound WSS Edge Bridge: runner.py (tunnel, daemon, file
+                        hash probe), host_os_driver.py, verify_gate.py, adapters.py,
+                        credentials.py, delegation.py, workspaces.py
   providers/
     providers.py         Provider registry & adapters + request normalizer
     analytics.py         Cost/token ledger, run attribution, shadow meta-routing
@@ -504,6 +525,8 @@ botex/                 Domain subpackages (legacy flat imports like `botex.engin
     wallet.py            Credit balance & key budget status
     http_pool.py         Pooled httpx clients
     prompt_cache.py      Prompt-cache policy gating
+    dynamic_candidates.py  Opt-in catalog-backed candidate model tails
+    incident_probe.py    Redacted provider incident records
   tools/
     file_tools.py        Outline-first reads, create/move/delete
     patch_engine.py      Fuzzy patching, in-memory syntax checks & snapshots
@@ -517,10 +540,13 @@ botex/                 Domain subpackages (legacy flat imports like `botex.engin
     curator.py           Facade re-exporting botex.ops.curator service API
     embeddings.py        Local embedding helpers for memory/graph features
     obsidian.py          Obsidian PKM vault export & _GRAPH_INDEX.md
+    truth_proposals.py   HITL review queue for Curator compiled-truth synthesis
+    worker_bridge.py     Read-only vault bridge for BoteX workers
   ops/
     curator/             Nightly Knowledge-Graph curator (CuratorService):
                          lesson promotion, PR-only skill crystallization into
                          .botex/proposals/, recall cascade, Telegram dispatch
+    ops_sentinel.py      Read-only Tethered Bot for Cloud & provider health
     maintenance.py       Maintenance jobs (WAL checkpoints, index sync)
     migrate_projects.py  Vault migration tooling
   skills/
@@ -530,21 +556,31 @@ botex/                 Domain subpackages (legacy flat imports like `botex.engin
     recipes.py           Recipe loader & system-prompt injection
     recipes/             Bundled persona prompts (planner, reviewer, tdd,
                          code-explorer, build-resolver, security-reviewer,
-                         security-taint-hardener, architecture-adr, ui-craftsman)
+                         security-taint-hardener, architecture-adr, ui-craftsman,
+                         plans-status-synthesis)
+    bundled/             Packaged copy of the caller skill (kept identical by tests)
   server/
-    server_cloud.py      FastAPI Cloud Gateway, Remote MCP SSE/HTTP, REST API
-                         & memory-origin hardening
+    server_cloud.py      FastAPI Cloud Gateway, Remote MCP SSE/HTTP, REST API,
+                         operator/agent auth & memory-origin hardening
+    pwa_gate.py          Signed-cookie gate for the PWA static bundle
+    task_store.py        Persistent task registry restore
     chat.py              Conversational chat sessions & read-only sandbox
     config.py            Layered config loader & workspace containment
     plugins.py           ZeroTrust subprocess plugin runner
     i18n.py / ui.py      CLI localization & ANSI styling
-web/                   Vue 3 + Vite + Pinia + Tailwind CSS PWA frontend
-skills/                Caller-side SKILL.md (botex) + server-side skill packs
-tests/                 Comprehensive test suite (2572 tests across 112 files)
+  mcp_bridge/           MCP client bridge: pooled SSE sessions + /mcp/http read path
+  voice/                Windows 11 voice assistant (`botex ears`)
+web/                   Vue 3 + Vite + Pinia + Tailwind CSS PWA frontend (+ Vitest suite)
+skills/                Caller-side SKILL.md packs (botex, architecture-planner, ...)
+tests/                 Test suite (140+ files; see docs/REPO_MAP.md for the
+                       module→test map)
 deploy/oracle-vps/     systemd units & one-click installer for Oracle A1.Flex ARM64
 docs/
   TUTORIAL.md          Architecture deep dive and technical walkthrough
+  REPO_MAP.md          Auto-generated module, symbol and test map (CI-verified)
   IMPORT_MAP.md        Canonical vs legacy import paths (v2.1.0 modularization)
+  EDGE_BRIDGE.md       Edge Bridge & daemon operations
+  MCP_BRIDGE.md        MCP client bridge (`botex mcp-bridge`)
   TELEGRAM_NOTIFICATIONS.md  Curator alert setup guide
 ```
 

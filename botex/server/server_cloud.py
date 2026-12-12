@@ -2539,7 +2539,7 @@ def _catalog_drift_health() -> Dict[str, Any]:
 
 @app.get("/api/health")
 async def get_health() -> Dict[str, Any]:
-    """Health check endpoint for container probes and load balancers (unauthenticated)."""
+    """Health check for container probes (anonymous only for direct loopback; see CloudAuthMiddleware)."""
     now = time.time()
     return {
         "status": "healthy",
