@@ -39,6 +39,21 @@
           <span class="text-xs text-slate-400 font-mono">
             {{ formattedTime }}
           </span>
+          <!-- One-click Flag Incident for assistant bubbles (operator-only BlackBox) -->
+          <button
+            v-if="!isUser && message.content && !message.streaming"
+            type="button"
+            class="min-h-[44px] lg:min-h-[36px] px-2 py-0.5 rounded text-xs font-mono transition flex items-center space-x-1"
+            :class="
+              'bg-botex-950 hover:bg-amber-950 text-slate-300 hover:text-amber-300 border border-botex-800 hover:border-amber-700'
+            "
+            :title="t('chat.flag.button')"
+            :aria-label="t('chat.flag.button')"
+            @click="flagMessage"
+          >
+            <FlagIcon class="w-3 h-3" aria-hidden="true" />
+            <span class="text-xs">{{ t('chat.flag.button') }}</span>
+          </button>
           <!-- One-click Copy Button for both user prompts and model responses -->
           <button
             v-if="message.content"
@@ -84,6 +99,16 @@
         </div>
       </div>
 
+      <!-- System-prompt leak blocked badge -->
+      <div
+        v-if="message.leakBlocked"
+        class="mt-2 rounded-lg border border-amber-600/50 bg-amber-950/30 px-2.5 py-1.5 text-xs text-amber-200 flex items-center gap-2 select-none"
+        role="status"
+      >
+        <ShieldAlertIcon class="w-3.5 h-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+        <span>{{ t('chat.flag.leak_blocked') }}</span>
+      </div>
+
       <!-- Streaming cursor indicator -->
       <div v-if="message.streaming && message.content" class="mt-1 flex items-center space-x-1 text-sky-400 text-xs" aria-hidden="true">
         <span class="w-1.5 h-3.5 bg-sky-400 animate-pulse inline-block"></span>
@@ -96,14 +121,16 @@
 import { ref, computed } from 'vue'
 import type { ChatMessage } from '../../api/types'
 import { useI18n } from '../../i18n'
+import { useChatStore } from '../../stores/chat'
 import MarkdownViewer from '../common/MarkdownViewer.vue'
-import { Copy as CopyIcon, Check as CheckIcon, Brain as BrainIcon, Wrench as WrenchIcon } from 'lucide-vue-next'
+import { Copy as CopyIcon, Check as CheckIcon, Brain as BrainIcon, Wrench as WrenchIcon, Flag as FlagIcon, ShieldAlert as ShieldAlertIcon } from 'lucide-vue-next'
 
 const props = defineProps<{
   message: ChatMessage
 }>()
 
 const { t } = useI18n()
+const chatStore = useChatStore()
 const copied = ref(false)
 
 const isUser = computed(() => props.message.role === 'user')
@@ -117,6 +144,10 @@ const formattedTime = computed(() => {
   const d = new Date(props.message.timestamp)
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 })
+
+function flagMessage() {
+  chatStore.requestFlagIncident(props.message)
+}
 
 async function copyContent() {
   if (!props.message.content) return

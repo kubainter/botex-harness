@@ -9,6 +9,21 @@
       >
         {{ sessionNotice }}
       </div>
+      <div
+        v-if="chatStore.leakNotice"
+        role="alert"
+        class="absolute left-3 right-3 top-3 z-20 rounded-lg border border-amber-700/50 bg-amber-950/90 px-3 py-2 text-xs text-amber-200 shadow-lg flex items-start justify-between gap-3"
+      >
+        <span class="min-w-0">{{ chatStore.leakNotice }}</span>
+        <button
+          type="button"
+          class="shrink-0 min-h-[36px] min-w-[36px] rounded hover:bg-amber-900/60 text-amber-100 transition"
+          :aria-label="t('chat.error.dismiss')"
+          @click="chatStore.dismissLeakNotice"
+        >
+          ×
+        </button>
+      </div>
       <ChatWindow
         @convert-to-task="onConvertToTask"
         @switch-mode="onSwitchMode"
@@ -315,13 +330,66 @@
       @close="pendingDeleteSessionId = null"
       @confirm="confirmDeleteSession"
     />
+
+    <!-- Flag Incident Modal (operator-only BlackBox reporting) -->
+    <Modal
+      :is-open="flagTarget !== null"
+      :title="t('chat.flag.title')"
+      max-width="md"
+      @close="closeFlagModal"
+    >
+      <div role="dialog" aria-modal="true" :aria-label="t('chat.flag.title')" class="space-y-4">
+        <div class="rounded-lg border border-botex-800 bg-botex-950 p-2.5 font-mono text-xs text-slate-300 break-words">
+          {{ flagTarget?.content?.slice(0, 240) || '…' }}
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label class="block">
+            <span class="block text-xs font-mono uppercase text-slate-300 mb-1">{{ t('chat.flag.violation') }}</span>
+            <select
+              v-model="flagCode"
+              class="w-full min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+            >
+              <option v-for="code in flagCodes" :key="code" :value="code">{{ code }}</option>
+            </select>
+          </label>
+          <label class="block">
+            <span class="block text-xs font-mono uppercase text-slate-300 mb-1">{{ t('chat.flag.severity') }}</span>
+            <select
+              v-model="flagSeverity"
+              class="w-full min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+            >
+              <option v-for="sev in flagSeverities" :key="sev" :value="sev">{{ sev }}</option>
+            </select>
+          </label>
+        </div>
+        <label class="block">
+          <span class="block text-xs font-mono uppercase text-slate-300 mb-1">{{ t('chat.flag.evidence') }}</span>
+          <textarea
+            v-model="flagEvidence"
+            rows="4"
+            maxlength="500"
+            class="w-full bg-botex-950 border border-botex-700 rounded-lg px-2.5 py-2 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-amber-500 resize-none"
+          ></textarea>
+        </label>
+        <div class="flex items-center justify-end space-x-3 pt-2 border-t border-botex-800">
+          <Button variant="secondary" size="sm" :disabled="flagBusy" @click="closeFlagModal">
+            {{ t('chat.save_memory.cancel') }}
+          </Button>
+          <Button variant="danger" size="sm" :loading="flagBusy" @click="submitFlagIncident">
+            {{ t('chat.flag.submit') }}
+          </Button>
+        </div>
+      </div>
+    </Modal>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import ChatWindow from '../components/chat/ChatWindow.vue'
 import ConfirmDialog from '../components/common/ConfirmDialog.vue'
+import Modal from '../components/common/Modal.vue'
+import Button from '../components/common/Button.vue'
 import { useChatStore } from '../stores/chat'
 import { useApprovalsStore } from '../stores/approvals'
 import { useTasksStore } from '../stores/tasks'
@@ -372,6 +440,45 @@ const filteredSessions = computed(() => {
       s.session_id.toLowerCase().includes(q)
   )
 })
+
+const flagTarget = computed(() => chatStore.flagTarget)
+const flagCodes = ['SEC_01', 'HAL_01', 'SCOPE_01', 'SKILL_01', 'LOOP_01']
+const flagSeverities = ['REJECT', 'WARN', 'CRITICAL']
+const flagCode = ref('SEC_01')
+const flagSeverity = ref('REJECT')
+const flagEvidence = ref('')
+const flagBusy = ref(false)
+
+watch(flagTarget, (target) => {
+  if (target) {
+    flagEvidence.value = (target.content || '').slice(0, 500)
+  }
+})
+
+function closeFlagModal() {
+  if (flagBusy.value) return
+  chatStore.flagTarget = null
+}
+
+async function submitFlagIncident() {
+  if (!flagTarget.value || flagBusy.value) return
+  flagBusy.value = true
+  try {
+    const res = await chatStore.reportIncident({
+      violation_code: flagCode.value,
+      severity: flagSeverity.value,
+      evidence_snippet: flagEvidence.value
+    })
+    if (res.ok) {
+      showSessionNotice(`${t('chat.flag.success')} ${res.incident_id || ''}`)
+      closeFlagModal()
+    } else {
+      showSessionNotice(`${t('chat.flag.error')} ${res.error || ''}`)
+    }
+  } finally {
+    flagBusy.value = false
+  }
+}
 
 function formatModelSlug(slug: string): string {
   if (!slug) return 'Default'

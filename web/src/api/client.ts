@@ -529,6 +529,38 @@ export const api = {
     )
   },
 
+  async reportBlackboxIncident(body: {
+    session_id?: string
+    workspace_dir?: string
+    message_timestamp?: number
+    offender?: string
+    violation_code: string
+    severity: string
+    enforcement_action?: string
+    evidence_snippet?: string
+    skill_recipe?: string
+  }): Promise<{ ok: boolean; incident_id?: string; actor_agent?: string; error?: string }> {
+    return request<{ ok: boolean; incident_id?: string; actor_agent?: string; error?: string }>(
+      '/api/blackbox/incidents',
+      { method: 'POST', body: JSON.stringify(body) }
+    )
+  },
+
+  async getBlackboxRapSheet(params: {
+    actor_agent?: string
+    workspace_dir?: string
+    limit?: number
+    window_days?: number
+  } = {}): Promise<any> {
+    const q = new URLSearchParams()
+    if (params.actor_agent) q.set('actor_agent', params.actor_agent)
+    if (params.workspace_dir) q.set('workspace_dir', params.workspace_dir)
+    if (params.limit) q.set('limit', String(params.limit))
+    if (params.window_days) q.set('window_days', String(params.window_days))
+    const qs = q.toString()
+    return request<any>(`/api/blackbox/rap-sheet${qs ? '?' + qs : ''}`)
+  },
+
   // 9. Server-Side Skills Catalog (Skill Vault)
   async getSkills(): Promise<{ ok: boolean; count: number; skills: SkillCatalogItem[]; skills_dir?: string }> {
     return request<{ ok: boolean; count: number; skills: SkillCatalogItem[]; skills_dir?: string }>('/api/skills')

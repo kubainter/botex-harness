@@ -236,16 +236,20 @@ export interface ChatMessage {
   timestamp: number
   streaming?: boolean
   model?: string
+  provider?: string
   cost_usd?: number
   duration_ms?: number
   kind?: 'tool'
   tool_name?: string
   tool_status?: 'running' | 'completed' | 'error'
   tool_output?: string
+  // Set when the backend stream guard blocked a system-prompt disclosure and
+  // replaced the bubble content with the refusal.
+  leakBlocked?: boolean
 }
 
 export interface ChatChunk {
-  type: 'chunk' | 'content_chunk' | 'reasoning_chunk' | 'message' | 'tool_call' | 'tool_call_start' | 'tool_result' | 'approval_required' | 'error' | 'done' | 'ping' | 'pong' | 'auth_ok' | string
+  type: 'chunk' | 'content_chunk' | 'reasoning_chunk' | 'message' | 'tool_call' | 'tool_call_start' | 'tool_result' | 'approval_required' | 'error' | 'done' | 'leak_detected' | 'ping' | 'pong' | 'auth_ok' | string
   delta?: string
   chunk?: string
   accumulated?: string
@@ -261,6 +265,8 @@ export interface ChatChunk {
   finish_reason?: string
   usage?: Record<string, any>
   timestamp?: number
+  session_id?: string
+  incident_id?: string
 }
 
 export interface RecommendedModel {
