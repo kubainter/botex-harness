@@ -361,7 +361,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { useChatAutoScroll } from '../../composables/useChatAutoScroll'
 import { storeToRefs } from 'pinia'
 import { useChatStore } from '../../stores/chat'
 import { useAuthStore } from '../../stores/auth'
@@ -599,6 +600,8 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   }
 }
 
+const { scrollToBottom } = useChatAutoScroll(scrollContainer, sessionId, messages)
+
 onMounted(() => {
   window.addEventListener('keydown', handleGlobalKeydown)
   if (selectedProvider.value === 'nvidia') {
@@ -608,31 +611,13 @@ onMounted(() => {
       chatStore.selectModel(defaultChatModel.id, defaultChatModel.provider)
     }
   }
+  if (messages.value.length > 0) {
+    void scrollToBottom()
+  }
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleGlobalKeydown)
 })
-
-// Auto scroll on new messages or chunk updates
-watch(
-  () => messages.value.length,
-  async () => {
-    await nextTick()
-    if (scrollContainer.value) {
-      scrollContainer.value.scrollTop = scrollContainer.value.scrollHeight
-    }
-  }
-)
-
-watch(
-  () => messages.value[messages.value.length - 1]?.content,
-  async () => {
-    await nextTick()
-    if (scrollContainer.value) {
-      scrollContainer.value.scrollTop = scrollContainer.value.scrollHeight
-    }
-  }
-)
 </script>
 

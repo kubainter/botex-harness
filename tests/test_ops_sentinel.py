@@ -73,7 +73,7 @@ def test_run_ops_sentinel_healthy_and_upserts_brief(tmp_path: Path, monkeypatch)
     assert len(saved) == 1
     assert saved[0]["memory_id"] == OPS_SENTINEL_MEMORY_ID
     assert saved[0]["scope"] == "global"
-    assert saved[0]["project"] == "swarm"
+    assert saved[0]["project"] == "ops"
 
     brief = get_bot_brief(OPS_SENTINEL_SLUG, db_path=db_path)
     assert brief is not None
@@ -171,3 +171,96 @@ def test_run_ops_sentinel_flags_journal_errors(tmp_path: Path, monkeypatch) -> N
     brief = get_bot_brief(OPS_SENTINEL_SLUG, db_path=db_path)
     assert brief is not None
     assert "journal_errors=2" in brief["content"]
+
+
+def test_check_journal_errors_detects_chat_warnings(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from botex.ops.ops_sentinel import build_sentinel_status_markdown, check_journal_errors
+
+    sample_log = "\n".join(
+        [
+            "Dec 14 18:00:01 vps botex: WARNING: chat provider error: session=s1 provider=groq model=m status=413 phase=request error_class=provider_error code=request_too_large",
+            "Dec 14 18:01:02 vps botex: WARNING: chat preflight error: session=s1 provider=openrouter model=m2 phase=preflight error_class=price_block code=paid_consent_required",
+            "Dec 14 18:02:00 vps botex: INFO: healthy request",
+        ]
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.subprocess.run",
+        lambda *a, **kw: SimpleNamespace(returncode=0, stdout=sample_log, stderr=""),
+    )
+    res = check_journal_errors()
+    assert res["available"] is True
+    assert res["error_count"] == 0
+    assert res["chat_error_count"] == 2
+    assert len(res["chat_error_samples"]) == 2
+
+    md = build_sentinel_status_markdown(
+        {
+            "overall_status": "HEALTHY",
+            "checked_at_utc": "2026-12-14T18:00:00+00:00",
+            "stale_after_utc": "2026-12-15T06:00:00+00:00",
+            "degraded_checks": [],
+            "deploy_drift": {"head": "75c5766", "origin_main": "75c5766", "in_sync": True},
+            "providers": {
+                "configured_providers": ["groq"],
+                "missing_auth_providers": [],
+                "recent_runs": 0,
+                "recent_errors_by_provider": {},
+            },
+            "swarm": {"registered_bots": 1, "active_leases": 0},
+            "journal": res,
+        }
+    )
+    assert "## Chat Mode Errors (12h)" in md
+    assert "Matched chat error lines: `2`" in md
+
+
+def test_run_ops_sentinel_saves_memory_in_ops_namespace(tmp_path: Path, monkeypatch) -> None:
+    from botex.ops.ops_sentinel import OPS_SENTINEL_NAMESPACE
+
+    captured: dict = {}
+
+    def _fake_save_memory(**kwargs):
+        captured.update(kwargs)
+        return {"ok": True, "memory_id": kwargs.get("memory_id")}
+
+    monkeypatch.setattr("botex.memory.save_memory", _fake_save_memory)
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_deploy_drift",
+        lambda ws: {"ok": True, "in_sync": True, "head": "75c5766", "origin_main": "75c5766"},
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_providers_and_recent_errors",
+        lambda cfg=None: {
+            "configured_providers": ["groq"],
+            "missing_auth_providers": [],
+            "window_hours": 12.0,
+            "recent_runs": 0,
+            "recent_errors_by_provider": {},
+            "recent_failure_kinds": {},
+        },
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_journal_errors",
+        lambda: {
+            "available": True,
+            "error_count": 0,
+            "samples": [],
+            "chat_error_count": 3,
+            "chat_error_samples": ["WARNING: chat provider error: ..."],
+        },
+    )
+
+    db_path = tmp_path / "swarm.db"
+    run_ops_sentinel(
+        workspace_dir=str(tmp_path),
+        db_path=db_path,
+        save_to_vault=True,
+        refresh_brief=True,
+    )
+    assert captured["project"] == OPS_SENTINEL_NAMESPACE
+    assert captured["scope"] == "global"
+    brief = get_bot_brief(OPS_SENTINEL_SLUG, db_path=db_path)
+    assert brief is not None
+    assert "chat_errors=3" in brief["content"]

@@ -29,9 +29,9 @@ targeted + integration tests.
 | `botex.server.config` | `botex/server/config.py` | 30 | 30 |
 | `botex.memory` | `botex/memory/__init__.py` | 11 | 28 |
 | `botex.memory.memory` | `botex/memory/memory.py` | 11 | 7 |
+| `botex.providers.analytics` | `botex/providers/analytics.py` | 10 | 9 |
 | `botex.skills.skills` | `botex/skills/skills.py` | 10 | 2 |
 | `botex.providers` | `botex/providers/__init__.py` | 9 | 19 |
-| `botex.providers.analytics` | `botex/providers/analytics.py` | 9 | 8 |
 | `botex.providers.denylist` | `botex/providers/denylist.py` | 8 | 6 |
 | `botex.providers.providers` | `botex/providers/providers.py` | 8 | 13 |
 | `botex.voice.types` | `botex/voice/types.py` | 8 | 10 |
@@ -136,14 +136,14 @@ targeted + integration tests.
 |---|---|---|
 | `botex/providers/__init__.py` | — | `test_botex.py`, `test_catalog.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, +15 more |
 | `botex/providers/adapters/__init__.py` | — | — |
-| `botex/providers/analytics.py` | `is_free_model`, `calculate_cost_usd`, `load_analytics`, `save_analytics`, `log_run`, `check_budget_limit`, `+6 more` | `test_analytics.py`, `test_botex.py`, `test_groq_cloudflare_providers.py`, `test_idle_layers_l1.py`, +4 more |
+| `botex/providers/analytics.py` | `is_free_model`, `calculate_cost_usd`, `load_analytics`, `save_analytics`, `log_run`, `check_budget_limit`, `+6 more` | `test_analytics.py`, `test_botex.py`, `test_catalog.py`, `test_groq_cloudflare_providers.py`, +5 more |
 | `botex/providers/benchmarks.py` | `fetch_openrouter_benchmarks`, `get_recommended_models`, `estimate_task_tier`, `normalize_task_tier`, `resolve_tier_profile` | `test_challenger_m5_empiric.py`, `test_integration.py`, `test_nvidia_streaming.py`, `test_stage_4_6.py`, +2 more |
 | `botex/providers/catalog.py` | `ModelMetadata`, `ModelCatalog`, `get_consolidated_models`, `get_free_tier_failover_candidates`, `sync_provider_catalogs`, `compute_config_drift` | `test_catalog.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_catalog_sync.py`, +12 more |
 | `botex/providers/denylist.py` | `DenialRecord`, `DenylistFilter`, `matches_pattern`, `get_default_denylist_filter`, `check_model_denylist`, `filter_model_candidates` | `test_challenger_m4_3.py`, `test_challenger_m5_empiric.py`, `test_denylist.py`, `test_groq_cloudflare_providers.py`, +2 more |
 | `botex/providers/dynamic_candidates.py` | `normalize_dynamic_mode`, `normalize_model_key`, `is_infra_failure_row`, `is_quality_failure_row`, `evaluate_candidate_gates`, `build_dynamic_candidates_snapshot`, `+3 more` | `test_dynamic_candidates.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py` |
 | `botex/providers/http_pool.py` | `NonClosingAsyncClient`, `get_async_client`, `get_sync_client`, `close_http_pool`, `reset_http_pool` | `test_challenger_m7_concurrency.py`, `test_challenger_m7_empirical.py`, `test_cloudflare_catalog_probe.py`, `test_credits_stress.py`, +8 more |
 | `botex/providers/incident_probe.py` | `normalize_operation`, `redact_url_template`, `redact_headers`, `summarize_payload`, `summarize_response`, `build_incident_record`, `+2 more` | `test_provider_incident_redaction.py` |
-| `botex/providers/pricing.py` | `load_catalog`, `model_price`, `model_supports_tools`, `check_model_tools`, `check_model_price` | `test_botex.py`, `test_groq_cloudflare_providers.py`, `test_providers.py`, `test_vertex_wiring.py` |
+| `botex/providers/pricing.py` | `load_catalog`, `model_price`, `model_supports_tools`, `check_model_tools`, `check_model_price` | `test_botex.py`, `test_catalog.py`, `test_groq_cloudflare_providers.py`, `test_providers.py`, +1 more |
 | `botex/providers/prompt_cache.py` | `CachePolicy`, `resolve_policy`, `apply_prompt_cache`, `map_usage`, `should_disable_cache` | `test_prompt_cache.py`, `test_vertex_wiring.py` |
 | `botex/providers/providers.py` | `NormalizedToolCall`, `NormalizedUsage`, `NormalizedResponse`, `GenerationStats`, `CreditsInfo`, `BaseProvider`, `+20 more` | `test_catalog_sync.py`, `test_challenger_m8_empiric.py`, `test_challenger_m8_empirical.py`, `test_cloudflare_catalog_probe.py`, +9 more |
 | `botex/providers/rate_limiter.py` | `TokenBucket`, `ProviderLimit`, `ProviderRateLimiter`, `parse_rate_limits`, `mark_admission_acquired`, `consume_admission_acquired`, `+3 more` | `test_idle_layers_l1.py`, `test_rate_limiter.py`, `test_rate_limiter_guards.py` |

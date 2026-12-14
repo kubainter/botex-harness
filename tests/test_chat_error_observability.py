@@ -12,7 +12,13 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from botex.server.chat import _classify_provider_error_code, _provider_error_payload
+from botex.server.chat import (
+    _apply_provider_input_cap,
+    _classify_price_block_code,
+    _classify_provider_error_code,
+    _log_chat_preflight_error,
+    _provider_error_payload,
+)
 
 
 class _FakeProviderError(Exception):
@@ -157,3 +163,40 @@ def test_llamacpp_context_size_plain_message_is_classified() -> None:
     msg = "request (21054 tokens) exceeds the available context size (8192)"
     exc = _FakeProviderError(400, msg)
     assert _classify_provider_error_code(exc) == "context_length_exceeded"
+
+
+def test_groq_413_tpm_error_is_classified() -> None:
+    msg = (
+        "Request too large for model `openai/gpt-oss-20b` on tokens per minute (TPM): "
+        "Limit 8000, Requested 13850"
+    )
+    exc = _FakeProviderError(413, {"error": {"message": msg}})
+    assert _classify_provider_error_code(exc) == "request_too_large"
+
+
+def test_preflight_error_logging_is_taint_safe(caplog: Any) -> None:
+    assert _classify_price_block_code("pricing.paid_consent_required is enabled") == (
+        "paid_consent_required"
+    )
+    assert _classify_price_block_code("is not a verified-free model") == "price_unknown"
+    assert _classify_price_block_code("exceeds pricing guardrail") == "price_cap_exceeded"
+
+    with caplog.at_level("WARNING", logger="botex.server.chat"):
+        _log_chat_preflight_error(
+            _session(),
+            "openrouter",
+            "openai/gpt-4o",
+            "price_block",
+            "paid_consent_required",
+        )
+    joined = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "chat preflight error:" in joined
+    assert "provider=openrouter" in joined
+    assert "error_class=price_block" in joined
+    assert "code=paid_consent_required" in joined
+
+
+def test_groq_input_budget_is_capped() -> None:
+    assert _apply_provider_input_cap(120000, "groq", 1200) == 4300
+    assert _apply_provider_input_cap(120000, "groq", 5000) == 1024
+    assert _apply_provider_input_cap(120000, "openrouter-free", 1200) == 120000

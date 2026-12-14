@@ -821,12 +821,11 @@ def get_consolidated_models(
     providers_cfg = (config or {}).get("providers", {}) if isinstance(config, dict) else {}
     entries_by_key: Dict[str, Dict[str, Any]] = {}
 
+    from botex.providers.analytics import _FREE_PROVIDER_NAMES, _PAID_ONLY_PROVIDER_NAMES
+
     def _add_meta(meta: ModelMetadata, target_provider: str) -> None:
         prov_literal = _VALID_PROVIDERS_MAP.get(target_provider, "openrouter")
         prov_cfg = providers_cfg.get(prov_literal) if isinstance(providers_cfg, dict) else None
-        # Local endpoints (e.g. Ollama / Bielik) and quota/package-bound
-        # providers (Google AI Studio, NVIDIA NIM) do not bill per token —
-        # they are zero-cost in BoteX.
         local_free = bool(
             isinstance(prov_cfg, dict)
             and (
@@ -835,13 +834,28 @@ def get_consolidated_models(
                 or prov_cfg.get("api_key_fallback")
             )
         )
-        provider_free = prov_literal in ("ollama", "nvidia", "google", "openrouter-free")
-        free_flag = bool(meta.is_free) or local_free or provider_free
-        # Route OpenRouter free models to openrouter-free provider when enabled
-        if prov_literal == "openrouter" and free_flag and "openrouter-free" in norm_providers:
-            prov_literal = "openrouter-free"
-        elif prov_literal == "openrouter-free" and not free_flag:
-            return
+        if prov_literal == "vertex":
+            free_flag = False
+        elif prov_literal == "openrouter":
+            if meta.is_free:
+                if "openrouter-free" in norm_providers:
+                    prov_literal = "openrouter-free"
+                    free_flag = True
+                else:
+                    return
+            else:
+                free_flag = False
+        elif prov_literal == "openrouter-free":
+            if not meta.is_free:
+                return
+            free_flag = True
+        else:
+            provider_free = prov_literal in _FREE_PROVIDER_NAMES
+            free_flag = (
+                False
+                if prov_literal in _PAID_ONLY_PROVIDER_NAMES
+                else (bool(meta.is_free) or local_free or provider_free)
+            )
 
         prompt_p = 0.0 if free_flag else round(float(meta.prompt_price_per_m or 0.0), 4)
         comp_p = 0.0 if free_flag else round(float(meta.completion_price_per_m or 0.0), 4)
@@ -889,10 +903,15 @@ def get_consolidated_models(
                 continue
         except Exception:
             pass
+        _use_short_or_ttl = "openrouter-free" in norm_providers and prov_name in (
+            "openrouter",
+            "openrouter-free",
+        )
         cat = ModelCatalog(
             provider_name=prov_name,
             provider_cfg=pcfg if isinstance(pcfg, dict) else None,
             cache_file=resolved_cache_file,
+            ttl_hours=4.0 if _use_short_or_ttl else DEFAULT_TTL_HOURS,
         )
         b_key = cat.cache_key
         if not force_refresh and b_key in loaded_by_base_url:
@@ -989,8 +1008,14 @@ def get_consolidated_models(
             is_zdr_compliant=True,
         ),
     ]
+    has_live_or_free = any(k.startswith("openrouter-free:") for k in entries_by_key)
+    has_live_or_paid = any(k.startswith("openrouter:") for k in entries_by_key)
     for seed in _fallback_seeds:
         target_p = "openrouter-free" if seed.is_free else "openrouter"
+        if target_p == "openrouter-free" and has_live_or_free:
+            continue
+        if target_p == "openrouter" and has_live_or_paid:
+            continue
         if target_p in norm_providers and f"{target_p}:{seed.id}" not in entries_by_key:
             _add_meta(seed, target_p)
 
