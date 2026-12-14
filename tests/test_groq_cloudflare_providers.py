@@ -108,7 +108,7 @@ def test_cloudflare_fetch_catalog_native_fallback(monkeypatch):
     class FakeClient:
         def get(self, url, headers=None, timeout=None):
             calls.append(url)
-            if url.endswith("/ai/models/search"):
+            if url.endswith("/ai/models/search?task=Text%20Generation&per_page=100"):
                 return FakeResp(
                     {
                         "result": [
@@ -135,7 +135,7 @@ def test_cloudflare_fetch_catalog_native_fallback(monkeypatch):
         {"id": "@cf/qwen/qwen2.5-coder-32b-instruct"},
     ]
     assert calls == [calls[0]]
-    assert calls[0].endswith("/ai/models/search")
+    assert calls[0].endswith("/ai/models/search?task=Text%20Generation&per_page=100")
 
 
 def test_config_registers_providers():
