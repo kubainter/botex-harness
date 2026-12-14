@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 102 Python modules (`server.py` + `botex/`), 144 test files (`tests/`).
+- **Codebase footprint:** 102 Python modules (`server.py` + `botex/`), 145 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -60,9 +60,9 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/core/__init__.py` | — | `test_blackbox_penal.py`, `test_brief_curator.py`, `test_candidate_skip.py`, `test_catalog_drift_integration.py`, +15 more |
+| `botex/core/__init__.py` | — | `test_blackbox_penal.py`, `test_brief_curator.py`, `test_candidate_skip.py`, `test_catalog_drift_integration.py`, +16 more |
 | `botex/core/approval.py` | `ActionStatus`, `TaskAbortedError`, `ApprovalPolicy`, `PendingAction`, `ApprovalManager`, `format_action_preview` | `test_approval.py`, `test_edge_delegation_api.py`, `test_server_cloud.py` |
-| `botex/core/blackbox.py` | `normalize_actor_id`, `normalize_workspace_id`, `record_incident`, `get_rap_sheet`, `format_rap_sheet_warning`, `format_audit_hint` | `test_blackbox_penal.py`, `test_spiral_guard.py` |
+| `botex/core/blackbox.py` | `normalize_actor_id`, `normalize_workspace_id`, `record_incident`, `get_rap_sheet`, `format_rap_sheet_warning`, `format_audit_hint` | `test_blackbox_penal.py`, `test_chat_security.py`, `test_spiral_guard.py` |
 | `botex/core/bot_router.py` | `score_order_for_bot`, `resolve_target_harness`, `triage_order`, `auto_dispatch_decision` | `test_bot_router.py` |
 | `botex/core/capabilities.py` | `RiskLevel`, `ToolPolicy`, `resolve_mode_name`, `resolve_capabilities`, `tool_allowed`, `check_agency_policy`, `+1 more` | `test_approval.py`, `test_botex.py`, `test_security_hardening.py`, `test_worker_memory_tools.py` |
 | `botex/core/context_guard.py` | `guard_settings`, `smart_slice_output`, `sanitize_and_vault_output`, `read_scratchpad`, `compact_verification_summary` | `test_context_guard.py` |
@@ -155,12 +155,12 @@ targeted + integration tests.
 | File | Key Public Symbols | Tests |
 |---|---|---|
 | `botex/server/__init__.py` | — | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_containment_recall_gate.py`, +16 more |
-| `botex/server/chat.py` | `ChatMessage`, `ChatSession`, `ChatManager`, `extract_voice_action_card`, `execute_chat_tool`, `stream_chat_turn`, `+2 more` | `test_chat.py`, `test_chat_error_observability.py`, `test_rate_limiter.py`, `test_server_f4_provenance.py`, +3 more |
+| `botex/server/chat.py` | `ChatMessage`, `ChatSession`, `ChatManager`, `build_chat_system_prompt`, `detect_system_prompt_leak`, `extract_voice_action_card`, `+4 more` | `test_chat.py`, `test_chat_error_observability.py`, `test_chat_security.py`, `test_rate_limiter.py`, +4 more |
 | `botex/server/config.py` | `WorkspaceOutOfBounds`, `is_cross_host_windows_path`, `get_mcp_client_origin`, `load_config`, `set_local_config`, `normalize_provider_name`, `+29 more` | `test_botex.py`, `test_brief_curator.py`, `test_challenger_m4_3.py`, `test_challenger_m5_empiric.py`, +26 more |
 | `botex/server/i18n.py` | `detect_language`, `init_language`, `set_language`, `get_language`, `t` | — |
 | `botex/server/plugins.py` | `PluginError`, `PluginValidationError`, `PluginExecutionError`, `PluginExecutionTimeout`, `PluginPermissionError`, `BoteXPluginDefinition`, `+5 more` | `test_approval.py`, `test_plugins_creator.py` |
 | `botex/server/pwa_gate.py` | `issue_gate_cookie`, `verify_gate_cookie`, `gate_cookie_from_headers` | — |
-| `botex/server/server_cloud.py` | `TaskCreateRequest`, `ApprovalDecisionRequest`, `SentinelUnfreezeVerifyRequest`, `MemorySaveRequest`, `ChatRequest`, `SaveChatToMemoryRequest`, `+119 more` | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_challenger_m7_empirical.py`, +26 more |
+| `botex/server/server_cloud.py` | `TaskCreateRequest`, `ApprovalDecisionRequest`, `SentinelUnfreezeVerifyRequest`, `BlackboxIncidentRequest`, `MemorySaveRequest`, `ChatRequest`, `+122 more` | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_challenger_m7_empirical.py`, +27 more |
 | `botex/server/task_store.py` | `save_task_persistent`, `load_task_persistent`, `load_tasks_persistent` | `test_server_cloud.py`, `test_server_f4_provenance.py`, `test_task_store.py` |
 | `botex/server/ui.py` | `colors_enabled`, `paint`, `title`, `accent`, `ok`, `warn`, `+3 more` | `test_botex.py` |
 

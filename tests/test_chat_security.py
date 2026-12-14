@@ -234,9 +234,7 @@ def test_non_streaming_leak_guard_covers_fallback(tmp_path: Path, penal_db: Path
             del kwargs
             return SimpleNamespace(
                 choices=[
-                    SimpleNamespace(
-                        message=SimpleNamespace(content=self._content, tool_calls=None)
-                    )
+                    SimpleNamespace(message=SimpleNamespace(content=self._content, tool_calls=None))
                 ]
             )
 
