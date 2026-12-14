@@ -49,7 +49,7 @@ McpBridgeClient   (botex/mcp_bridge/client.py)
 | Env var | Default | Purpose |
 |---|---|---|
 | `BOTEX_CLOUD_URL` | — (required) | Cloud base URL, e.g. `https://botex.example.com` |
-| `BOTEX_ACCESS_TOKEN` | — (required) | Bearer token; **fails fast at startup when missing** |
+| `BOTEX_ACCESS_TOKEN` | — (required) | Bearer token; **fails fast at startup when missing**. For agent sessions hold the **agent-scoped** token value (the server's `BOTEX_AGENT_TOKEN`); the operator token value stays for human PWA login — see `deploy/oracle-vps/README.md` §2.6 |
 | `BOTEX_AGENT_ID` | `unknown-agent` | `X-Agent-Id` provenance header |
 | `SWARM_HOST` / `BOTEX_HOST` | hostname | `X-Host` provenance header |
 | `BOTEX_MCP_POOL_SIZE` | `3` | Concurrent SSE sessions |
@@ -64,6 +64,19 @@ Secrets resolution order: process env wins; then `BOTEX_MCP_ENV` (explicit
 file); otherwise standard upward `.env` discovery from the spawned cwd.
 When spawned via `server.py mcp-bridge`, `botex.server.config` already loads
 `<repo>/.env`, so a token placed there is picked up with no extra setup.
+
+### Principals
+
+The Cloud classifies a Bearer token as `operator` (`BOTEX_ACCESS_TOKEN` /
+`BOTEX_ACCESS_TOKEN_HASH`) or `agent` (`BOTEX_AGENT_TOKEN` /
+`BOTEX_AGENT_TOKEN_HASH`) — the bridge itself is principal-agnostic and sends
+whatever token it holds. Point agent clients at the **agent-scoped** token
+value so they cannot mint `botex_gate` cookies, approve HITL, unfreeze
+workspaces, pause/resume bots, or read `/api/health` (they use the
+`ops-sentinel` brief / `bot_consult` instead). Per-agent identity travels in
+`X-Agent-Id` / `X-Host`, so each agent's bridge env sets its own
+`BOTEX_AGENT_ID` (`devin`, `zcode`, `agy`, ...). Provisioning:
+`deploy/oracle-vps/README.md` §2.6.
 
 ## Toolport / registry entry
 
