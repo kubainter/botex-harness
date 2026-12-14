@@ -1044,3 +1044,106 @@ def test_consolidated_models_glm_not_openrouter_free():
 
     assert "glm-5.3" not in free_ids
     assert "glm-5.3-flash" not in free_ids
+
+
+def test_is_free_provider_truth_table_matches_pricing():
+    """Verify cloudflare/groq are free, vertex/openrouter paid-only, and pricing agrees."""
+    from botex.providers.analytics import is_free_model
+    from botex.providers.pricing import check_model_price
+
+    pricing_cfg = {"enabled": True, "paid_consent_required": True, "paid_allowlist": []}
+
+    assert is_free_model("@cf/meta/llama-3.1-8b-instruct", {}, "cloudflare") is True
+    assert is_free_model("openai/gpt-oss-20b", {}, "groq") is True
+    assert is_free_model("google/gemini-3-flash-preview", {}, "vertex") is False
+    assert is_free_model("openai/gpt-4o", {}, "openrouter") is False
+
+    ok_cf, _ = check_model_price(
+        "@cf/meta/llama-3.1-8b-instruct", {}, pricing_cfg, provider_name="cloudflare"
+    )
+    ok_groq, _ = check_model_price("openai/gpt-oss-20b", {}, pricing_cfg, provider_name="groq")
+    ok_vertex, _ = check_model_price(
+        "google/gemini-3-flash-preview",
+        {"pricing_overrides": {"google/gemini-3-flash-preview": {"input": 0.15, "output": 0.60}}},
+        pricing_cfg,
+        provider_name="vertex",
+    )
+    assert ok_cf is True
+    assert ok_groq is True
+    assert ok_vertex is False
+
+
+def test_openrouter_free_live_catalog_suppresses_fallback_seeds(isolated_cache_path):
+    """When live openrouter-free models exist, hardcoded fallback seeds are not appended."""
+    from unittest.mock import MagicMock
+
+    from botex.catalog import ModelCatalog, get_consolidated_models
+
+    mock_provider = MagicMock()
+    mock_provider.name = "openrouter-free"
+    mock_provider.base_url = "https://openrouter.ai/api/v1"
+    mock_provider.config = {}
+    mock_provider.resolve_api_key.return_value = "or-free-key"
+    mock_provider.get_model_capabilities.return_value = {}
+    mock_provider.fetch_catalog.return_value = [
+        {
+            "id": "meta-llama/live-only:free",
+            "name": "Live Only Free",
+            "pricing": {"prompt": "0", "completion": "0"},
+            "context_length": 65536,
+            "supported_parameters": ["tools"],
+        }
+    ]
+    cat = ModelCatalog(
+        provider_name="openrouter-free",
+        provider=mock_provider,
+        cache_file=isolated_cache_path,
+    )
+    cat.load(force_refresh=True)
+
+    models = get_consolidated_models(
+        providers=("openrouter-free",),
+        cache_file=isolated_cache_path,
+        force_refresh=False,
+    )
+    or_free_ids = {m["id"] for m in models if m["provider"] == "openrouter-free"}
+    assert or_free_ids == {"meta-llama/live-only:free"}
+
+
+def test_openrouter_paid_never_emits_free_models(isolated_cache_path):
+    """Paid openrouter provider never advertises is_free=True entries."""
+    from unittest.mock import MagicMock
+
+    from botex.catalog import ModelCatalog, get_consolidated_models
+
+    mock_provider = MagicMock()
+    mock_provider.name = "openrouter"
+    mock_provider.base_url = "https://openrouter.ai/api/v1"
+    mock_provider.config = {}
+    mock_provider.resolve_api_key.return_value = "or-paid-key"
+    mock_provider.get_model_capabilities.return_value = {}
+    mock_provider.fetch_catalog.return_value = [
+        {
+            "id": "meta-llama/live-only:free",
+            "pricing": {"prompt": "0", "completion": "0"},
+        },
+        {
+            "id": "anthropic/claude-3.7-sonnet",
+            "pricing": {"prompt": "0.000003", "completion": "0.000015"},
+        },
+    ]
+    cat = ModelCatalog(
+        provider_name="openrouter",
+        provider=mock_provider,
+        cache_file=isolated_cache_path,
+    )
+    cat.load(force_refresh=True)
+
+    models = get_consolidated_models(
+        providers=("openrouter",),
+        cache_file=isolated_cache_path,
+        force_refresh=False,
+    )
+    or_entries = [m for m in models if m["provider"] == "openrouter"]
+    assert all(m["is_free"] is False for m in or_entries)
+    assert all(m["id"] != "meta-llama/live-only:free" for m in or_entries)

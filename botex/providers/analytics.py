@@ -88,8 +88,11 @@ _FREE_PROVIDER_NAMES = frozenset(
         "gemini",
         "aistudio",
         "openrouter-free",
+        "groq",
+        "cloudflare",
     }
 )
+_PAID_ONLY_PROVIDER_NAMES = frozenset({"openrouter", "vertex"})
 
 
 def is_free_model(
@@ -102,17 +105,21 @@ def is_free_model(
     Covers free-tier slugs (``:free``, ``openrouter/free``, ``openrouter-free/``),
     zero-cost namespaces (``ollama/``, ``nvidia/``), package/quota-bound
     providers (``nvidia``, ``google`` / ``gemini`` / ``aistudio``, ``ollama``,
-    ``openrouter-free``), and providers that cannot bill per request —
-    ``local: true``, ``free_tier: true``, or static ``api_key_fallback``.
+    ``openrouter-free``, ``groq``, ``cloudflare``), and providers that cannot
+    bill per request — ``local: true``, ``free_tier: true``, or static
+    ``api_key_fallback``.
 
-    Namespace prefixes (``nvidia/``, ``ollama/``, ``gemini-`` ...) only mark a
-    model free while no billable provider is resolved: the same slug hosted on
-    a paid provider (e.g. ``nvidia/*`` on OpenRouter) is priced per token.
+    Paid-only providers (``vertex``, and ``openrouter`` for non-``:free`` slugs)
+    always return ``False``.
     """
     slug = (model or "").strip().lower()
+    pname = (provider_name or "").strip().lower()
+    if pname == "vertex":
+        return False
     if any(marker in slug for marker in _FREE_MODEL_MARKERS):
         return True
-    pname = (provider_name or "").strip().lower()
+    if pname in _PAID_ONLY_PROVIDER_NAMES:
+        return False
     if not pname or pname in _FREE_PROVIDER_NAMES:
         if slug.startswith(_FREE_MODEL_PREFIXES):
             return True

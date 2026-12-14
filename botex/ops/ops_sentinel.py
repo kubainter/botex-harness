@@ -498,6 +498,11 @@ _JOURNAL_ERROR_MARKERS = (
     "ERROR:",
 )
 
+_JOURNAL_CHAT_ERROR_MARKERS = (
+    "chat provider error:",
+    "chat preflight error:",
+)
+
 
 def check_journal_errors(
     service_name: str = "botex-cloud.service",
@@ -508,6 +513,13 @@ def check_journal_errors(
     """Scan recent systemd journal lines for tracebacks/errors (read-only, masked)."""
     from botex.tools.security import mask_secrets
 
+    _unavailable = {
+        "available": False,
+        "error_count": 0,
+        "samples": [],
+        "chat_error_count": 0,
+        "chat_error_samples": [],
+    }
     try:
         proc = subprocess.run(
             [
@@ -526,27 +538,37 @@ def check_journal_errors(
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return {"available": False, "error_count": 0, "samples": []}
+        return dict(_unavailable)
 
     if proc.returncode != 0:
-        return {"available": False, "error_count": 0, "samples": []}
+        return dict(_unavailable)
 
     matched: List[str] = []
     seen: set[str] = set()
     total_matches = 0
+    chat_matched: List[str] = []
+    chat_seen: set[str] = set()
+    chat_total = 0
     for raw_line in proc.stdout.splitlines():
-        if not any(marker in raw_line for marker in _JOURNAL_ERROR_MARKERS):
-            continue
-        total_matches += 1
-        cleaned = mask_secrets(raw_line.strip())[:160]
-        if cleaned and cleaned not in seen and len(matched) < max_samples:
-            seen.add(cleaned)
-            matched.append(cleaned)
+        if any(marker in raw_line for marker in _JOURNAL_ERROR_MARKERS):
+            total_matches += 1
+            cleaned = mask_secrets(raw_line.strip())[:160]
+            if cleaned and cleaned not in seen and len(matched) < max_samples:
+                seen.add(cleaned)
+                matched.append(cleaned)
+        if any(marker in raw_line for marker in _JOURNAL_CHAT_ERROR_MARKERS):
+            chat_total += 1
+            cleaned = mask_secrets(raw_line.strip())[:160]
+            if cleaned and cleaned not in chat_seen and len(chat_matched) < max_samples:
+                chat_seen.add(cleaned)
+                chat_matched.append(cleaned)
 
     return {
         "available": True,
         "error_count": total_matches,
         "samples": matched,
+        "chat_error_count": chat_total,
+        "chat_error_samples": chat_matched,
     }
 
 
@@ -601,6 +623,16 @@ def build_sentinel_status_markdown(report: Dict[str, Any]) -> str:
         )
         for sample in journal.get("samples") or []:
             lines.append(f"  - `{sample}`")
+        if int(journal.get("chat_error_count") or 0) > 0:
+            lines.extend(
+                [
+                    "",
+                    "## Chat Mode Errors (12h)",
+                    f"- Matched chat error lines: `{journal.get('chat_error_count', 0)}`",
+                ]
+            )
+            for sample in journal.get("chat_error_samples") or []:
+                lines.append(f"  - `{sample}`")
 
     return "\n".join(lines) + "\n"
 
@@ -659,7 +691,7 @@ def run_ops_sentinel(
                 kind="fact",
                 tags=["ops", OPS_SENTINEL_SLUG, "health", "providers"],
                 scope="global",
-                project="swarm",
+                project=OPS_SENTINEL_NAMESPACE,
                 workspace_dir=str(workspace_dir),
                 memory_id=OPS_SENTINEL_MEMORY_ID,
             )
@@ -674,7 +706,8 @@ def run_ops_sentinel(
             f"HEAD={drift.get('head') or '?'} (in_sync={drift.get('in_sync')}); "
             f"providers_ok={len(providers.get('configured_providers') or [])}; "
             f"recent_12h_errors={sum((providers.get('recent_errors_by_provider') or {}).values())}; "
-            f"journal_errors={journal.get('error_count', 0)}. "
+            f"journal_errors={journal.get('error_count', 0)}; "
+            f"chat_errors={journal.get('chat_error_count', 0)}. "
             f"Consult bot_consult('ops-sentinel', ...) or read vault note '{OPS_SENTINEL_MEMORY_ID}'."
         )
         try:

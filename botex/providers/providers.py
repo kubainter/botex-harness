@@ -2177,12 +2177,14 @@ class CloudflareWorkersAIProvider(BaseProvider):
         account_base = self.base_url.rstrip("/")
         if account_base.endswith("/ai/v1"):
             account_base = account_base[: -len("/ai/v1")]
-        url = f"{account_base}/ai/models/search"
+        base_search_url = f"{account_base}/ai/models/search?task=Text%20Generation&per_page=100"
         from botex.providers.http_pool import get_sync_client
 
         started = time.monotonic()
         resp: Any = None
         data: Any = None
+        all_items: List[Dict[str, Any]] = []
+        url = base_search_url
         try:
             resp = get_sync_client().get(url, headers=headers, timeout=timeout)
             resp.raise_for_status()
@@ -2226,11 +2228,48 @@ class CloudflareWorkersAIProvider(BaseProvider):
         items = data.get("result") if isinstance(data, dict) else None
         if not isinstance(items, list):
             return []
-        return [
-            {"id": item["name"]}
-            for item in items
-            if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"]
-        ]
+        all_items.extend(i for i in items if isinstance(i, dict))
+
+        result_info = data.get("result_info") if isinstance(data, dict) else None
+        total_pages = 1
+        if isinstance(result_info, dict):
+            try:
+                total_pages = min(int(result_info.get("total_pages") or 1), 5)
+            except (TypeError, ValueError):
+                total_pages = 1
+        for page in range(2, total_pages + 1):
+            page_url = f"{base_search_url}&page={page}"
+            try:
+                page_resp = get_sync_client().get(page_url, headers=headers, timeout=timeout)
+                page_resp.raise_for_status()
+                page_data = page_resp.json() or {}
+                page_items = page_data.get("result") if isinstance(page_data, dict) else None
+                if isinstance(page_items, list):
+                    all_items.extend(i for i in page_items if isinstance(i, dict))
+            except Exception:
+                break
+
+        def _is_eligible_cf_chat_model(item: Dict[str, Any]) -> bool:
+            name = item.get("name")
+            if not isinstance(name, str) or not name:
+                return False
+            task_obj = item.get("task")
+            if isinstance(task_obj, dict):
+                task_name = str(task_obj.get("name") or "").strip()
+                if task_name and task_name.lower() != "text generation":
+                    return False
+            props = item.get("properties")
+            if isinstance(props, list):
+                for prop in props:
+                    if not isinstance(prop, dict):
+                        continue
+                    pid = str(prop.get("property_id") or "").strip().lower()
+                    val = str(prop.get("value") or "").strip().lower()
+                    if pid in ("partner", "lora") and val in ("true", "1", "yes"):
+                        return False
+            return True
+
+        return [{"id": item["name"]} for item in all_items if _is_eligible_cf_chat_model(item)]
 
     def get_credits(self, api_key: Optional[str] = None) -> CreditsInfo:
         return CreditsInfo(

@@ -158,10 +158,17 @@ _PROVIDER_ERROR_CODE_ALLOWLIST = frozenset(
         "insufficient_quota",
         "rate_limit_exceeded",
         "context_length_exceeded",
+        "request_too_large",
         "model_not_found",
         "no_allowed_providers",
     }
 )
+
+_PROVIDER_CHAT_INPUT_TOKEN_CAP: dict[str, int] = {
+    # Groq free-tier enforces an 8k TPM per-request ceiling; keep chat history
+    # under 5.5k tokens so turns do not fail with HTTP 413 on turn 1.
+    "groq": 5500,
+}
 
 # OpenRouter's 404 body carries no structured "code" — only a message like
 # "No endpoints found for <slug>". Substring patterns map those to the same
@@ -175,6 +182,8 @@ _PROVIDER_MESSAGE_PATTERNS: tuple = (
     ("content_policy", "moderation_blocked"),
     ("content_filter", "moderation_blocked"),
     ("input was flagged", "moderation_blocked"),
+    ("request too large", "request_too_large"),
+    ("tokens per minute", "request_too_large"),
     ("maximum context length", "context_length_exceeded"),
     ("context length", "context_length_exceeded"),
     ("context_length_exceeded", "context_length_exceeded"),
@@ -186,6 +195,54 @@ _PROVIDER_MESSAGE_PATTERNS: tuple = (
 )
 
 _PROVIDER_ERROR_CODE_MAP: dict[str, str] = {k: k for k in _PROVIDER_ERROR_CODE_ALLOWLIST}
+
+
+def _classify_price_block_code(price_reason: str) -> str:
+    lower = (price_reason or "").lower()
+    if "paid_consent_required" in lower:
+        return "paid_consent_required"
+    if "not a verified-free" in lower or "on_unknown" in lower:
+        return "price_unknown"
+    return "price_cap_exceeded"
+
+
+_PREFLIGHT_ERROR_CLASS_MAP: dict[str, str] = {
+    "zdr_violation": "zdr_violation",
+    "price_block": "price_block",
+}
+_PREFLIGHT_ERROR_CODE_MAP: dict[str, str] = {
+    "zdr_violation": "zdr_violation",
+    "paid_consent_required": "paid_consent_required",
+    "price_unknown": "price_unknown",
+    "price_cap_exceeded": "price_cap_exceeded",
+}
+
+
+def _log_chat_preflight_error(
+    session: Any,
+    provider: str,
+    model: str,
+    error_class: str,
+    code: str,
+) -> None:
+    safe_class = _PREFLIGHT_ERROR_CLASS_MAP.get(error_class, "preflight_error")
+    safe_code = _PREFLIGHT_ERROR_CODE_MAP.get(code, "unclassified_preflight_error")
+    _log.warning(
+        "chat preflight error: session=%s provider=%s model=%s phase=preflight "
+        "error_class=%s code=%s",
+        session.session_id,
+        provider,
+        model,
+        safe_class,
+        safe_code,
+    )
+
+
+def _apply_provider_input_cap(budget: int, provider: str, sys_tokens: int) -> int:
+    cap = _PROVIDER_CHAT_INPUT_TOKEN_CAP.get((provider or "").strip().lower())
+    if cap is None:
+        return budget
+    return min(budget, max(1024, cap - sys_tokens))
 
 
 def _classify_provider_error_code(exc: BaseException) -> str:
@@ -1702,6 +1759,9 @@ async def stream_chat_turn(
             effective_model, active_provider_cfg, allow_non_zdr=effective_allow_non_zdr
         )
         if not zdr_ok:
+            _log_chat_preflight_error(
+                session, active_provider_name, effective_model, "zdr_violation", "zdr_violation"
+            )
             yield {
                 "type": "error",
                 "session_id": session.session_id,
@@ -1719,6 +1779,13 @@ async def stream_chat_turn(
             provider_name=active_provider_name,
         )
         if not price_ok:
+            _log_chat_preflight_error(
+                session,
+                active_provider_name,
+                effective_model,
+                "price_block",
+                _classify_price_block_code(price_reason),
+            )
             yield {
                 "type": "error",
                 "session_id": session.session_id,
@@ -1801,7 +1868,11 @@ async def stream_chat_turn(
         effective_model, active_provider_name, active_provider_cfg
     )
     _sys_tokens = _estimate_tokens(session.system_prompt) + 16
-    _chat_token_budget = max(2048, _model_ctx_len - max_tokens - _sys_tokens - 2000)
+    _chat_token_budget = _apply_provider_input_cap(
+        max(2048, _model_ctx_len - max_tokens - _sys_tokens - 2000),
+        active_provider_name,
+        _sys_tokens,
+    )
 
     # Rebuild the default system prompt with the resolved runtime identity so a
     # mid-session model switch is reflected immediately (per-message provenance
@@ -1811,7 +1882,11 @@ async def stream_chat_turn(
             provider=active_provider_name, model=effective_model
         )
         _sys_tokens = _estimate_tokens(session.system_prompt) + 16
-        _chat_token_budget = max(2048, _model_ctx_len - max_tokens - _sys_tokens - 2000)
+        _chat_token_budget = _apply_provider_input_cap(
+            max(2048, _model_ctx_len - max_tokens - _sys_tokens - 2000),
+            active_provider_name,
+            _sys_tokens,
+        )
     total_usage_metrics = {
         "prompt_tokens": 0.0,
         "completion_tokens": 0.0,
@@ -1911,8 +1986,12 @@ async def stream_chat_turn(
             err_code = _classify_provider_error_code(exc)
             if err_code == "rate_limited" or "429" in err_lower:
                 _chat_limiter.report_limited(active_provider_name)
-            if err_code == "context_length_exceeded" or "maximum context length" in err_lower:
-                _chat_token_budget = max(2048, min(_chat_token_budget // 2, 12000))
+            if (
+                err_code in ("context_length_exceeded", "request_too_large")
+                or status_code_of(exc) == 413
+                or "maximum context length" in err_lower
+            ):
+                _chat_token_budget = max(1024, min(_chat_token_budget // 2, 12000))
                 recovery_messages: list[dict[str, Any]] = [
                     {"role": "system", "content": session.system_prompt}
                 ]

@@ -26,7 +26,7 @@ CANARY_API_KEY = "CANARY_API_KEY_9988"
 
 CF_BASE = f"https://api.cloudflare.com/client/v4/accounts/{CANARY_CF_ACCOUNT}"
 OPENAI_MODELS_URL = f"{CF_BASE}/ai/v1/models"
-NATIVE_SEARCH_URL = f"{CF_BASE}/ai/models/search"
+NATIVE_SEARCH_URL = f"{CF_BASE}/ai/models/search?task=Text%20Generation&per_page=100"
 
 
 @pytest.fixture(autouse=True)
@@ -374,3 +374,58 @@ def test_sync_sink_error_does_not_break_results(monkeypatch, tmp_path):
     )
     assert results["cloudflare"]["status"] == "ok"
     assert results["cloudflare"]["model_count"] == 1
+
+
+def test_native_search_paginates_and_filters_non_chat_and_partner(monkeypatch):
+    page2_url = f"{NATIVE_SEARCH_URL}&page=2"
+    page1_payload = {
+        "success": True,
+        "result": [
+            {
+                "name": "@cf/meta/llama-3.1-8b-instruct",
+                "task": {"name": "Text Generation"},
+                "properties": [],
+            },
+            {
+                "name": "@cf/baai/bge-base-en-v1.5",
+                "task": {"name": "Text Embeddings"},
+                "properties": [],
+            },
+            {
+                "name": "@cf/partner/paid-llm",
+                "task": {"name": "Text Generation"},
+                "properties": [{"property_id": "partner", "value": "true"}],
+            },
+        ],
+        "result_info": {"page": 1, "total_pages": 2},
+    }
+    page2_payload = {
+        "success": True,
+        "result": [
+            {
+                "name": "@cf/qwen/qwen2.5-coder-32b-instruct",
+                "task": {"name": "Text Generation"},
+                "properties": [],
+            },
+            {
+                "name": "@cf/meta/llama-lora",
+                "task": {"name": "Text Generation"},
+                "properties": [{"property_id": "lora", "value": "true"}],
+            },
+        ],
+        "result_info": {"page": 2, "total_pages": 2},
+    }
+    client = FakeClient(
+        {
+            NATIVE_SEARCH_URL: _resp(200, page1_payload, NATIVE_SEARCH_URL),
+            page2_url: _resp(200, page2_payload, page2_url),
+        }
+    )
+    monkeypatch.setattr(http_pool, "get_sync_client", lambda: client)
+
+    models = _provider().fetch_catalog()
+    assert models == [
+        {"id": "@cf/meta/llama-3.1-8b-instruct"},
+        {"id": "@cf/qwen/qwen2.5-coder-32b-instruct"},
+    ]
+    assert [c["url"] for c in client.calls] == [NATIVE_SEARCH_URL, page2_url]
