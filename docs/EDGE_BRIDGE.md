@@ -21,7 +21,7 @@ Use this flow on any new machine that connects a local IDE/agent to an existing 
 3. **Configure Cloud MCP in your IDE / agent:**
    - **MCP SSE URL:** `https://<cloud-host>/mcp/sse` (or Streamable HTTP: `https://<cloud-host>/mcp/http`)
    - **HTTP Headers:**
-     - `Authorization: Bearer <BOTEX_ACCESS_TOKEN>`
+     - `Authorization: Bearer <BOTEX_ACCESS_TOKEN>` *(for headless agent clients use the **agent-scoped** token value — the server's `BOTEX_AGENT_TOKEN`; the operator token stays for the human PWA login. See `deploy/oracle-vps/README.md` §2.6)*
      - `X-Agent-Id: <agent-name>` *(optional session-level fallback, e.g. `antigravity`, `claude`, `cursor`, `devin`, `zcode`)*
      - `X-Host: <device-name>` *(optional, used for Cloud Memory Vault & BlackBox provenance)*
    - **Per-Call Provenance (Shared Bridges / Toolport):** When multiple local agents share one SSE bridge session, pass `origin="<agent>@<host>"` per tool call (`start_task`, `run_subagent`, `save_memory`, `patch_memory_section`, `botex_report_violation`). Reserved identity claims (`human`, `human-curated`, `operator`, `curator`) are rejected and fall back to the session headers.
