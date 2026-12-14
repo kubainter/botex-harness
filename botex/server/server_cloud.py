@@ -93,7 +93,7 @@ from botex.config import (
     workspace_unmappable_reason,
     workspace_unmappable_result,
 )
-from botex.core import work_orders
+from botex.core import blackbox, work_orders
 from botex.core.bot_router import (
     AUTO_DISPATCH_ALLOWED_MODES,
     auto_dispatch_decision,
@@ -442,6 +442,18 @@ class SentinelUnfreezeVerifyRequest(BaseModel):
     freeze_id: str = Field(..., min_length=1, max_length=128)
     justification: str = Field(..., min_length=8, max_length=500)
     requester_task_id: str = Field(default="", max_length=128)
+
+
+class BlackboxIncidentRequest(BaseModel):
+    session_id: Optional[str] = Field(default=None, max_length=128)
+    workspace_dir: Optional[str] = Field(default=None, max_length=1024)
+    message_timestamp: Optional[int] = None
+    offender: Optional[str] = Field(default=None, max_length=128)
+    violation_code: str = Field(..., min_length=1, max_length=16)
+    severity: str = Field(default="REJECT", max_length=16)
+    enforcement_action: str = Field(default="PENALTY_LOGGED", max_length=32)
+    evidence_snippet: str = Field(default="", max_length=2000)
+    skill_recipe: str = Field(default="botex-chat-mode", max_length=64)
 
 
 _ALLOWED_CALLER_MEMORY_STATUS: Dict[str, str] = {
@@ -6732,6 +6744,118 @@ async def save_chat_session_to_memory(
             detail="Failed to save chat transcript to memory vault.",
         )
     return botex_server.mask_secrets_recursive(res)
+
+
+# ---------------------------------------------------------------------------
+# REST Endpoints: BlackBox Incident Reporting (operator)
+# ---------------------------------------------------------------------------
+
+
+def _assistant_message_at(messages: List[Any], message_timestamp: int) -> Optional[Any]:
+    """Closest assistant message within 1 s of the UI-reported timestamp, if any."""
+    best: Optional[Any] = None
+    best_delta = 1001
+    for msg in messages:
+        if msg.role != "assistant":
+            continue
+        delta = abs(int(msg.timestamp * 1000) - message_timestamp)
+        if delta < best_delta:
+            best, best_delta = msg, delta
+    return best
+
+
+@app.post("/api/blackbox/incidents", status_code=status.HTTP_201_CREATED)
+async def report_blackbox_incident(
+    body: BlackboxIncidentRequest, request: Request
+) -> Dict[str, Any]:
+    """Flag a chat answer in the BlackBox ledger; the offender is resolved server-side."""
+    if request.headers.get("x-agent-id"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: agent provenance cannot report incidents.",
+        )
+    _require_operator_browser_session(request)
+
+    provider = ""
+    model = ""
+    if body.session_id is not None and body.session_id.strip():
+        clean_sid = sanitize_identifier(body.session_id)
+        if not clean_sid:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid session_id format.",
+            )
+        sess = default_chat_manager.get_session(
+            clean_sid, workspace_dir=resolve_workspace(body.workspace_dir or "")
+        )
+        if sess is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Chat session '{clean_sid}' not found.",
+            )
+        provider, model = sess.provider, sess.model
+        if body.message_timestamp is not None:
+            match = _assistant_message_at(sess.messages, body.message_timestamp)
+            if match is not None:
+                provider = match.provider or provider
+                model = match.model or model
+    elif body.offender is not None and body.offender.strip():
+        model = body.offender.strip()
+    resolved_actor = f"{provider}/{model}".strip("/")
+    if not resolved_actor:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Could not resolve the model behind this message.",
+        )
+    try:
+        rec = await asyncio.to_thread(
+            blackbox.record_incident,
+            actor_agent=resolved_actor,
+            reported_by="operator_pwa",
+            violation_code=body.violation_code,
+            severity=body.severity,
+            evidence_snippet=body.evidence_snippet[:500],
+            enforcement_action=body.enforcement_action,
+            skill_recipe=body.skill_recipe,
+            source="operator",
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    logger.warning(
+        "operator_pwa flagged chat incident %s for %s (%s)",
+        rec.get("incident_id"),
+        rec.get("actor_agent"),
+        rec.get("violation_code"),
+    )
+    return botex_server.mask_secrets_recursive({"ok": True, **rec})
+
+
+@app.get("/api/blackbox/rap-sheet")
+async def get_blackbox_rap_sheet(
+    request: Request,
+    actor_agent: str = Query(default=""),
+    workspace_dir: str = Query(default=""),
+    limit: int = Query(default=20, ge=1, le=200),
+    window_days: int = Query(default=30, ge=1, le=365),
+) -> Dict[str, Any]:
+    """Read the BlackBox ledger; an empty workspace_dir or '*' spans all workspaces."""
+    _require_operator_browser_session(request)
+    try:
+        ws_key = botex_server._resolve_blackbox_workspace(workspace_dir, allow_all=True)
+        sheet = await asyncio.to_thread(
+            blackbox.get_rap_sheet,
+            actor_agent=actor_agent,
+            workspace_id=ws_key,
+            limit=limit,
+            window_days=window_days,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    return botex_server.mask_secrets_recursive(sheet)
 
 
 # ---------------------------------------------------------------------------

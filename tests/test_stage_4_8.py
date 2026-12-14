@@ -8,7 +8,7 @@ Tests for:
 2. Server-Side Skills Manager (`botex/skills.py`: install, list, get, delete, GitHub URL resolver,
    prompt-injection guard, path traversal guard).
 3. Autonomous L0 Skill Triage (`triage_skills_for_task`, `format_skills_prompt_block`, engine wiring).
-4. Chat Mode safe domain tools (`save_memory`, `list_skills`, `install_skill`).
+4. Chat Mode strictly read-only tool domain (`save_memory`/`install_skill` rejected, `list_skills` allowed).
 5. Cloud Gateway Skills REST endpoints (`GET/POST/DELETE /api/skills`).
 """
 
@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 import pytest
@@ -242,85 +241,34 @@ async def test_chat_tools_and_cloud_skills_endpoints(
     ws = tmp_path / "chat_ws"
     ws.mkdir()
 
-    # 1. Chat tool: save_memory
-    mem_out = await execute_chat_tool(
-        "save_memory",
-        {
-            "title": "Bielik Chat Note",
-            "content": "Saved directly from Chat Mode linking [[arch_overview]].",
-            "kind": "decision",
-            "tags": ["bielik", "chat"],
-            "scope": "local",
-        },
-        str(ws),
-    )
-    mem_data = json.loads(mem_out)
-    assert mem_data["ok"] is True
+    # 1. Chat Mode is strictly read-only: mutating memory/skill tools are rejected.
+    for tool_name in ("save_memory", "patch_memory_section", "delete_memory", "install_skill"):
+        blocked_out = await execute_chat_tool(tool_name, {}, str(ws))
+        assert "not allowed in Chat Mode" in blocked_out
 
-    # 2. Chat tool: install_skill (from URL via mocked fetch_url with real <untrusted_web_content> envelope)
-    with (
-        patch("botex.server.chat.load_config", return_value={"chat": {"allow_skill_admin": True}}),
-        patch(
-            "botex.skills.fetch_url",
-            new=AsyncMock(
-                return_value={
-                    "ok": True,
-                    "truncated": False,
-                    "content": (
-                        '<untrusted_web_content url="https://raw.githubusercontent.com/org/repo/main/SKILL.md">\n'
-                        "---\nname: repo-skill\ndescription: Skill from repo\nversion: 2.0.0\ntaxonomy:\n  - security\n---\n"
-                        "# Repo Skill Rules\nFollow strict typing.\n"
-                        "</untrusted_web_content>"
-                    ),
-                }
-            ),
-        ),
-    ):
-        inst_out = await execute_chat_tool(
-            "install_skill",
-            {
-                "source_url": "https://github.com/org/repo/blob/main/SKILL.md",
-            },
-            str(ws),
-        )
-    inst_data = json.loads(inst_out)
-    assert inst_data["ok"] is True
-    assert inst_data["name"] == "repo-skill"
-    assert inst_data["version"] == "2.0.0"
-    assert "security" in inst_data["taxonomy"]
-
-    # 2b. Truncated fetch must be rejected
-    with (
-        patch("botex.server.chat.load_config", return_value={"chat": {"allow_skill_admin": True}}),
-        patch(
-            "botex.skills.fetch_url",
-            new=AsyncMock(
-                return_value={
-                    "ok": True,
-                    "truncated": True,
-                    "content": '<untrusted_web_content url="https://example.com/SKILL.md"># Partial</untrusted_web_content>',
-                }
-            ),
-        ),
-    ):
-        trunc_out = await execute_chat_tool(
-            "install_skill",
-            {"source_url": "https://github.com/org/trunc/blob/main/SKILL.md"},
-            str(ws),
-        )
-    assert json.loads(trunc_out)["ok"] is False
-
-    # 3. Chat tool: list_skills
+    # 2. Chat tool: list_skills (read-only inspection still works)
     list_out = await execute_chat_tool("list_skills", {}, str(ws))
     list_data = json.loads(list_out)
     assert list_data["ok"] is True
-    assert list_data["count"] == 1
+    assert list_data["count"] == 0
 
-    # 4. Cloud REST endpoints: GET/POST/DELETE /api/skills
+    # 3. Cloud REST endpoints: GET/POST/DELETE /api/skills (dedicated admin surface)
     client = TestClient(app)
     r_list = client.get("/api/skills")
     assert r_list.status_code == 200
-    assert r_list.json()["count"] == 1
+    assert r_list.json()["count"] == 0
+
+    r_post_repo = client.post(
+        "/api/skills",
+        json={
+            "name": "repo-skill",
+            "version": "2.0.0",
+            "origin_repo": "https://github.com/org/repo",
+            "taxonomy": ["security"],
+            "content": "# Repo Skill Rules\nFollow strict typing.",
+        },
+    )
+    assert r_post_repo.status_code == 200
 
     r_get = client.get("/api/skills/repo-skill")
     assert r_get.status_code == 200

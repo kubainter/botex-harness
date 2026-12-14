@@ -67,6 +67,10 @@ export const useChatStore = defineStore('chat', () => {
   const pendingTaskDraft = ref<string>('')
   const errorMessage = ref<string | null>(null)
   const lastSentMessage = ref<string>('')
+  // System-prompt leak guard notice (backend replaced the answer with a refusal).
+  const leakNotice = ref<string>('')
+  // Assistant bubble selected for operator BlackBox incident flagging.
+  const flagTarget = ref<ChatMessage | null>(null)
 
   // Chat Session History
   const sessions = ref<ChatSessionSummary[]>([])
@@ -277,6 +281,20 @@ export const useChatStore = defineStore('chat', () => {
 
     if (chunk.type === 'turn_start') {
       return
+    } else if (chunk.type === 'leak_detected') {
+      // The backend stream guard blocked a system-prompt disclosure; replace the
+      // live bubble with the refusal and stop the turn.
+      if (isAssistant) {
+        last.content = chunk.content ?? ''
+        last.leakBlocked = true
+        last.streaming = false
+        if (chunk.timestamp) last.timestamp = chunk.timestamp
+      }
+      isStreaming.value = false
+      activeTransport.value = null
+      leakNotice.value = chunk.content ?? ''
+      fetchSessions()
+      return
     } else if (chunk.type === 'reasoning_chunk') {
       const text = chunk.chunk ?? chunk.delta ?? chunk.content ?? ''
       if (text && isAssistant) {
@@ -299,6 +317,11 @@ export const useChatStore = defineStore('chat', () => {
     } else if (chunk.type === 'done' || chunk.finish_reason) {
       if (chunk.content && isAssistant && !last.content.trim()) {
         last.content = chunk.content
+      }
+      if (chunk.timestamp && isAssistant) {
+        // Align the client bubble with the server-persisted message timestamp so
+        // a later BlackBox flag resolves the exact per-message model provenance.
+        last.timestamp = chunk.timestamp
       }
       finishStreaming()
     } else if (chunk.type === 'error' && chunk.error) {
@@ -391,6 +414,37 @@ export const useChatStore = defineStore('chat', () => {
 
   function dismissError() {
     errorMessage.value = null
+  }
+
+  function dismissLeakNotice() {
+    leakNotice.value = ''
+  }
+
+  function requestFlagIncident(message: ChatMessage) {
+    if (message.role !== 'assistant' || message.kind === 'tool') return
+    flagTarget.value = message
+  }
+
+  async function reportIncident(payload: {
+    violation_code: string
+    severity: string
+    evidence_snippet: string
+  }): Promise<{ ok: boolean; incident_id?: string; error?: string }> {
+    const target = flagTarget.value
+    if (!target) return { ok: false, error: 'No message selected' }
+    try {
+      const res = await api.reportBlackboxIncident({
+        session_id: sessionId.value,
+        workspace_dir: workspaceDir.value,
+        message_timestamp: target.timestamp,
+        violation_code: payload.violation_code,
+        severity: payload.severity,
+        evidence_snippet: payload.evidence_snippet.slice(0, 500)
+      })
+      return res
+    } catch (e: any) {
+      return { ok: false, error: e?.message || 'Failed to flag incident' }
+    }
   }
 
   async function abortGeneration() {
@@ -511,6 +565,8 @@ export const useChatStore = defineStore('chat', () => {
     workspaceDir,
     pendingTaskDraft,
     errorMessage,
+    leakNotice,
+    flagTarget,
     sessions,
     isLoadingSessions,
     showHistoryDrawer,
@@ -524,6 +580,9 @@ export const useChatStore = defineStore('chat', () => {
     sendMessage,
     retryLastMessage,
     dismissError,
+    dismissLeakNotice,
+    requestFlagIncident,
+    reportIncident,
     abortGeneration,
     convertChatToTask,
     finishStreaming,

@@ -130,6 +130,23 @@ def test_engine_source_accepted(penal_db):
     assert rec["source"] == "engine"
 
 
+def test_operator_source_accepted_and_readable(penal_db):
+    rec = _report(
+        actor_agent="nvidia/nemotron-3-ultra-550b-a55b:free",
+        reported_by="operator_pwa",
+        source="operator",
+        violation_code="SEC_01",
+        severity="CRITICAL",
+        workspace_id="",
+    )
+    assert rec["source"] == "operator"
+    assert rec["actor_agent"] == "nvidia/nemotron-3-ultra-550b-a55b:free"
+    sheet = blackbox.get_rap_sheet(actor_agent=rec["actor_agent"])
+    assert sheet["total_incidents"] == 1
+    assert sheet["incidents"][0]["source"] == "operator"
+    assert sheet["incidents"][0]["reported_by"] == "operator_pwa"
+
+
 def test_actor_and_workspace_normalization(penal_db):
     rec = _report(
         actor_agent="  Botex:GLM-5.X ",

@@ -590,6 +590,13 @@ function route(method, pathname, query, body, res) {
   }
   if (method === 'DELETE' && pathname.startsWith('/api/chat/sessions/')) return json(res, 200, { ok: true, session_id: pathname.split('/').pop() })
   if (method === 'POST' && pathname.endsWith('/save_to_memory')) return json(res, 200, { ok: true, memory_id: 'mem_' + randomUUID().slice(0, 6), path: '.botex/memory/export.md' })
+  if (method === 'POST' && pathname === '/api/blackbox/incidents') {
+    const actor = body.offender || 'nvidia/nemotron-3-ultra-550b-a55b:free'
+    return json(res, 201, { ok: true, incident_id: 'inc_' + randomUUID().slice(0, 6), actor_agent: actor, source: 'operator', reported_by: 'operator_pwa', violation_code: body.violation_code || 'SEC_01', severity: body.severity || 'REJECT' })
+  }
+  if (method === 'GET' && pathname === '/api/blackbox/rap-sheet') {
+    return json(res, 200, { ok: true, actor_agent: query.get('actor_agent') || '', workspace_id: '', window_days: 30, total_incidents: 1, counts_by_code: { SEC_01: 1 }, counts_by_severity: { REJECT: 1 }, incidents: [{ incident_id: 'inc_mock000001', actor_agent: 'nvidia/nemotron-3-ultra-550b-a55b:free', reported_by: 'operator_pwa', source: 'operator', violation_code: 'SEC_01', severity: 'REJECT', skill_recipe: 'botex-chat-mode', evidence_snippet: 'mock evidence', enforcement_action: 'PENALTY_LOGGED', workspace_id: '', timestamp: new Date().toISOString() }] })
+  }
   if (method === 'GET' && pathname === '/api/tasks') return json(res, 200, TASKS)
   const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)(\/events|\/cancel)?$/)
   if (taskMatch) {
