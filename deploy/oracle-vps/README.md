@@ -65,7 +65,8 @@ Create `/opt/botex/.env` (mode 600, owner botex) with at least:
 OPENROUTER_API_KEY=sk-or-...
 NVIDIA_API_KEY=nvapi-...
 GEMINI_API_KEY=AIza-...                  # provider "google" (GOOGLE_API_KEY works as fallback)
-BOTEX_ACCESS_TOKEN=<long-random-token>   # enables Strict Cloud bearer auth
+BOTEX_ACCESS_TOKEN=<long-random-token>   # operator: Strict Cloud bearer auth (human PWA login)
+BOTEX_AGENT_TOKEN_HASH=sha256:<hex>      # optional: agent-scoped credentials for headless MCP clients (see 2.6)
 ```
 
 Never commit `.env`; it is loaded automatically by BoteX and by
@@ -116,6 +117,50 @@ BoteX authenticates to Google Cloud Vertex AI via **Application Default Credenti
    ```bash
    sudo systemctl restart botex-cloud.service
    ```
+
+## 2.6. Agent vs Operator tokens (principal separation)
+
+Cloud authentication resolves a Bearer token to one of two principals:
+
+- **`operator`** — `BOTEX_ACCESS_TOKEN` / `BOTEX_ACCESS_TOKEN_HASH`. Human PWA login (exchanged for the signed `botex_gate` cookie through `/gate`) and operator-only mutations.
+- **`agent`** — `BOTEX_AGENT_TOKEN` / `BOTEX_AGENT_TOKEN_HASH`. Headless MCP bridge clients (Devin, ZCode, Antigravity, ...).
+
+Both accept a plain token or a `sha256:<hex>` hash (preferred — never store the plaintext on disk):
+
+```bash
+# generate a token, then store only its hash:
+python3 -c "import secrets,hashlib; t=secrets.token_urlsafe(48); print(t); print('sha256:'+hashlib.sha256(t.encode()).hexdigest())"
+```
+
+Add to `/opt/botex/.env` (mode 600, owner botex) and restart:
+
+```ini
+BOTEX_AGENT_TOKEN_HASH=sha256:<hex>
+```
+
+```bash
+sudo systemctl restart botex-cloud
+```
+
+**Why the split:** an agent credential can call `/mcp/*` and the governed sentinel endpoint (`POST /api/bots/ops-sentinel/unfreeze-verify`), but is hard-blocked (`403`) from:
+
+- `POST /api/auth/gate` — cannot mint `botex_gate` cookies;
+- `POST /api/approvals/{id}/decide` — cannot self-approve HITL;
+- `POST /api/bots/{slug}/pause|resume` — cannot tamper with bot lifecycle;
+- `GET /api/health` — must use the `ops-sentinel` brief / `bot_consult` instead.
+
+All agent clients share the **same** agent token (one `agent` principal); per-agent identity travels in the `X-Agent-Id` / `X-Host` provenance headers, so each local bridge sets its own `BOTEX_AGENT_ID` (`devin`, `zcode`, `agy`, ...). Client-side, the bridge sends the agent token value through its own `BOTEX_ACCESS_TOKEN` env (see `docs/MCP_BRIDGE.md`) — the server decides the principal by which credential matches.
+
+**Verification matrix** (from a client holding the agent token `$AGT`):
+
+| Endpoint | Agent token | Operator token |
+|---|---|---|
+| `/mcp/*`, `GET /api/bots` | 200 | 200 |
+| `POST /api/bots/ops-sentinel/unfreeze-verify` | 200 (governed) | 200 |
+| `POST /api/auth/gate` | 403 | 200 (mints cookie) |
+| `POST /api/approvals/{id}/decide` | 403 | 200 (cookie + Origin) |
+| `POST /api/bots/{slug}/pause\|resume` | 403 | 200 (cookie + Origin) |
+| `GET /api/health` (remote/proxied) | 403 | 200 (operator session) |
 
 ## 3. Install llama.cpp + Bielik model
 
