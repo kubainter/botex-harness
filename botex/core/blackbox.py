@@ -2,8 +2,8 @@
 # Copyright 2026 Jakub Grzesiak (jg-webtech.pl)
 """BoteX BlackBox (``botex.penal.v1``) -- isolated cross-agent incident ledger.
 
-Dedicated SQLite registry for peer-reported and engine-logged violations
-(SEC_01, SKILL_01, SCOPE_01, HAL_01, LOOP_01). Deliberately separated from
+Dedicated SQLite registry for peer-reported, engine-logged and operator-flagged
+violations (SEC_01, SKILL_01, SCOPE_01, HAL_01, LOOP_01). Deliberately separated from
 the ``ecc.memory.v1`` vault: unverified allegations must never flow through
 lesson recall, confidence scoring, or curator promotion into injected
 context.
@@ -57,7 +57,7 @@ ENFORCEMENT_ACTIONS: dict[str, str] = {
     "HANDOFF_REJECTED": "HANDOFF_REJECTED",
     "ESCALATED": "ESCALATED",
 }
-SOURCES: dict[str, str] = {"engine": "engine", "peer": "peer"}
+SOURCES: dict[str, str] = {"engine": "engine", "peer": "peer", "operator": "operator"}
 
 _SCHEMA_TABLE = """
 CREATE TABLE IF NOT EXISTS agent_incidents (
