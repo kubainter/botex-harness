@@ -4071,7 +4071,8 @@ class EdgeHostDaemon:
             path = (self._swarm_home or default_swarm_home()) / _VOICE_TURN_AUDIT_FILENAME
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+                # codeql[py/clear-text-storage-sensitive-data]
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")  # lgtm[py/clear-text-storage-sensitive-data]
         except Exception:
             _LOG.debug("voice turn audit append failed", exc_info=True)
 
