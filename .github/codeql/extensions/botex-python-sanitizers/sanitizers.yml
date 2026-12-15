@@ -2,21 +2,22 @@
 # These functions redact secrets or rebuild values from static character maps
 # before data reaches storage/logging sinks, so their return values are
 # treated as barriers for the listed queries.
+# Path format: type is the top-level package; Member[] navigates submodules.
 extensions:
   - addsTo:
       pack: codeql/python-all
       extensible: barrierModel
     data:
       # ["type", "path", "kind"]
-      - ["botex.tools.security", "Member[mask_secrets].ReturnValue", "clear-text-storage"]
-      - ["botex.tools.security", "Member[sanitize_for_storage].ReturnValue", "clear-text-storage"]
-      - ["botex.tools.security", "Member[sanitize_error_text].ReturnValue", "clear-text-storage"]
-      - ["botex.tools.security", "Member[sanitize_identifier].ReturnValue", "clear-text-storage"]
-      - ["botex.tools.security", "Member[exception_evidence].ReturnValue", "clear-text-storage"]
-      - ["botex.tools.security", "Member[wrap_untrusted_content].ReturnValue", "clear-text-storage"]
-      - ["botex.tools.security", "Member[mask_secrets].ReturnValue", "clear-text-logging"]
-      - ["botex.tools.security", "Member[sanitize_for_storage].ReturnValue", "clear-text-logging"]
-      - ["botex.tools.security", "Member[sanitize_error_text].ReturnValue", "clear-text-logging"]
-      - ["botex.tools.security", "Member[sanitize_identifier].ReturnValue", "clear-text-logging"]
-      - ["botex.tools.security", "Member[exception_evidence].ReturnValue", "clear-text-logging"]
-      - ["botex.tools.security", "Member[wrap_untrusted_content].ReturnValue", "clear-text-logging"]
+      - ["botex", "Member[tools].Member[security].Member[mask_secrets].ReturnValue", "clear-text-storage"]
+      - ["botex", "Member[tools].Member[security].Member[sanitize_for_storage].ReturnValue", "clear-text-storage"]
+      - ["botex", "Member[tools].Member[security].Member[sanitize_error_text].ReturnValue", "clear-text-storage"]
+      - ["botex", "Member[tools].Member[security].Member[sanitize_identifier].ReturnValue", "clear-text-storage"]
+      - ["botex", "Member[tools].Member[security].Member[exception_evidence].ReturnValue", "clear-text-storage"]
+      - ["botex", "Member[tools].Member[security].Member[wrap_untrusted_content].ReturnValue", "clear-text-storage"]
+      - ["botex", "Member[tools].Member[security].Member[mask_secrets].ReturnValue", "clear-text-logging"]
+      - ["botex", "Member[tools].Member[security].Member[sanitize_for_storage].ReturnValue", "clear-text-logging"]
+      - ["botex", "Member[tools].Member[security].Member[sanitize_error_text].ReturnValue", "clear-text-logging"]
+      - ["botex", "Member[tools].Member[security].Member[sanitize_identifier].ReturnValue", "clear-text-logging"]
+      - ["botex", "Member[tools].Member[security].Member[exception_evidence].ReturnValue", "clear-text-logging"]
+      - ["botex", "Member[tools].Member[security].Member[wrap_untrusted_content].ReturnValue", "clear-text-logging"]
