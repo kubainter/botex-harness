@@ -2577,8 +2577,10 @@ def _append_voice_turn_audit(entry: Dict[str, Any]) -> None:
         path = analytics_file().parent / _VOICE_AUDIT_FILENAME
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as fh:
+            # fmt: off
             # codeql[py/clear-text-storage-sensitive-data]
-            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")  # lgtm[py/clear-text-storage-sensitive-data]
+            # fmt: on
     except Exception:
         _log.debug("voice turn audit append failed", exc_info=True)
 
@@ -2815,7 +2817,7 @@ async def stream_voice_chat_turn(
             "completion_tokens": int(usage_metrics["completion_tokens"]),
             "total_tokens": int(usage_metrics["total_tokens"]),
             "degraded": bool(degraded),
-            "error": error_text or "",
+            "error": mask_secrets(str(error_text or ""))[:200],
             "duration_ms": int((time.monotonic() - turn_t0) * 1000),
             "text": _voice_audit_preview(transcript),
             "reply": _voice_audit_preview(capped_reply),
