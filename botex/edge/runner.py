@@ -4057,16 +4057,14 @@ class EdgeHostDaemon:
                 "request_id": str(request_id or "")[:64],
                 "session_id": sanitize_identifier(str(payload.get("session_id") or ""))[:64],
                 "status": status,
-                "provider": mask_secrets(str(payload.get("provider") or ""))[:80],
-                "model": mask_secrets(str(payload.get("model") or ""))[:160],
+                "provider": str(payload.get("provider") or "")[:80],
+                "model": str(payload.get("model") or "")[:160],
                 "cost_usd": cost_usd,
                 "degraded": payload.get("degraded") is True,
                 "error": sanitize_identifier(str(payload.get("error") or ""))[:64],
-                "detail": mask_secrets(str(payload.get("detail") or ""))[:200],
                 "duration_ms": (
                     int((time.monotonic() - t0) * 1000) if isinstance(t0, (int, float)) else 0
                 ),
-                "text": str(entry.get("audit_text") or "")[:200],
             }
             path = (self._swarm_home or default_swarm_home()) / _VOICE_TURN_AUDIT_FILENAME
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -4278,7 +4276,6 @@ class EdgeHostDaemon:
                 {
                     "agent": agent,
                     "workspace_id": ws_id,
-                    "audit_text": mask_secrets(raw_text.strip())[:200],
                 },
             )
             await _write_loopback_http_response(writer, 503, dict(_ASSISTANT_OFFLINE_REPLY))
@@ -4304,7 +4301,6 @@ class EdgeHostDaemon:
             "agent": agent,
             "stream_queue": stream_q,
             "workspace_id": ws_id,
-            "audit_text": mask_secrets(raw_text.strip())[:200],
         }
         self._pending_assistant_chats[request_id] = entry
         frame = {

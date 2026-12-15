@@ -61,7 +61,6 @@ try:
 
     from .config import (
         analytics_file,
-        analytics_setting,
         get_chat_sessions_dir,
         load_config,
         resolve_model,
@@ -72,7 +71,6 @@ except (ImportError, ValueError):
     from analytics import calculate_cost_usd
     from config import (
         analytics_file,
-        analytics_setting,
         get_chat_sessions_dir,
         load_config,
         resolve_model,
@@ -2559,17 +2557,6 @@ def _voice_error_retryable(event: Dict[str, Any]) -> bool:
     return "price exceeded" in err or "zdr violation" in err
 
 
-def _voice_audit_preview(text: Any) -> str:
-    masked = mask_secrets(str(text or ""))
-    if analytics_setting("store_full_text"):
-        return masked
-    try:
-        cap = int(analytics_setting("preview_chars") or 160)
-    except (TypeError, ValueError):
-        cap = 160
-    return masked[: max(1, cap)]
-
-
 def _append_voice_turn_audit(entry: Dict[str, Any]) -> None:
     """Append one voice-turn record to ``voice_chat_turns.jsonl`` next to the
     analytics ledger. Audit must never break the chat path."""
@@ -2649,6 +2636,7 @@ async def stream_voice_chat_turn(
     provider_name = str(provider or voice_session.provider or "")
     degraded = False
     error_text = ""
+    error_class = ""
     turn_t0 = time.monotonic()
     attempt_log: List[Dict[str, Any]] = []
     turn_start_sent = False
@@ -2737,6 +2725,7 @@ async def stream_voice_chat_turn(
                         saw_terminal = True
                         attempt["outcome"] = "error"
                         degraded = True
+                        error_class = str(event.get("error_class") or event.get("code") or "")[:64]
                         error_text = mask_secrets(str(event.get("error") or "voice chat error"))[
                             :240
                         ]
@@ -2756,6 +2745,7 @@ async def stream_voice_chat_turn(
                 break
     except Exception as exc:
         degraded = True
+        error_class = "voice_chat_error"
         error_text = mask_secrets(str(exc))[:240] or "voice chat error"
         yield {
             "type": "error",
@@ -2814,10 +2804,8 @@ async def stream_voice_chat_turn(
             "completion_tokens": int(usage_metrics["completion_tokens"]),
             "total_tokens": int(usage_metrics["total_tokens"]),
             "degraded": bool(degraded),
-            "error": mask_secrets(str(error_text or ""))[:200],
+            "error": sanitize_identifier(error_class)[:64],
             "duration_ms": int((time.monotonic() - turn_t0) * 1000),
-            "text": _voice_audit_preview(transcript),
-            "reply": _voice_audit_preview(capped_reply),
             "candidates": attempt_log,
         }
     )

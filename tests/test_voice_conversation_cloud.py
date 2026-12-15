@@ -595,7 +595,9 @@ def test_voice_turn_failover_on_preflight_block_rolls_back_and_audits(tmp_path: 
 
     assert isinstance(rec["duration_ms"], int)
 
-    assert rec["text"]
+    assert "text" not in rec and "reply" not in rec
+
+    assert rec["error"] == ""
 
     assert len(rec["candidates"]) == 2
 

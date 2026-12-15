@@ -690,14 +690,14 @@ def test_assistant_chat_writes_local_turn_audit(tmp_path: Path) -> None:
             assert done_rec["model"] == "bielik-v3.2"
             assert done_rec["workspace_id"] == _WS_PRIMARY
             assert done_rec["request_id"] == first_request_id
-            assert "Audit me please" in done_rec["text"]
+            assert "text" not in done_rec and "detail" not in done_rec
             assert done_rec["cost_usd"] == 0.0
             assert isinstance(done_rec["duration_ms"], int)
 
             err_rec = records[1]
             assert err_rec["status"] == "error"
             assert err_rec["error"] == "voice_chat_failed"
-            assert "upstream exploded" in err_rec["detail"]
+            assert "detail" not in err_rec
 
     asyncio.run(_run())
 
@@ -713,6 +713,6 @@ def test_assistant_chat_offline_writes_audit(tmp_path: Path) -> None:
             assert records[0]["status"] == "offline"
             assert records[0]["error"] == "offline"
             assert records[0]["lane"] == "voice_readonly_edge"
-            assert "offline?" in records[0]["text"]
+            assert "text" not in records[0]
 
     asyncio.run(_run())
