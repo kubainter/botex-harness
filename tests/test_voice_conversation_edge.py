@@ -637,3 +637,82 @@ def test_runner_without_sink_ignores_assistant_frames(tmp_path: Path) -> None:
         assert [frame["type"] for frame in fake.sent] == ["hello"]
 
     asyncio.run(_run())
+
+
+def _audit_records(swarm_home: Path) -> List[Dict[str, Any]]:
+    path = swarm_home / "voice_chat_turns.jsonl"
+    if not path.exists():
+        return []
+    return [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+
+
+def test_assistant_chat_writes_local_turn_audit(tmp_path: Path) -> None:
+    async def _run() -> None:
+        async with _harness(tmp_path) as h:
+            cloud = h.clouds[_WS_PRIMARY]
+            turn = asyncio.create_task(
+                _request(h.port, {"text": "Audit me please", "session_id": "sa1"}, headers=_AUTH)
+            )
+            request = await cloud.next_request()
+            first_request_id = request["request_id"]
+            cloud.push(
+                "assistant_chat_done",
+                request["request_id"],
+                reply="ok",
+                session_id="sa1",
+                model="bielik-v3.2",
+                provider="ollama",
+                cost_usd=0.0,
+            )
+            status, _, _body = await turn
+            assert status == 200
+
+            turn = asyncio.create_task(_request(h.port, {"text": "Again"}, headers=_AUTH))
+            request = await cloud.next_request()
+            cloud.push(
+                "assistant_chat_error",
+                request["request_id"],
+                error="voice_chat_failed",
+                detail="upstream exploded",
+            )
+            status, _, _body = await turn
+            assert status == 502
+
+            records = _audit_records(h.swarm_home)
+            assert len(records) == 2
+
+            done_rec = records[0]
+            assert done_rec["lane"] == "voice_readonly_edge"
+            assert done_rec["status"] == "done"
+            assert done_rec["provider"] == "ollama"
+            assert done_rec["model"] == "bielik-v3.2"
+            assert done_rec["workspace_id"] == _WS_PRIMARY
+            assert done_rec["request_id"] == first_request_id
+            assert "text" not in done_rec and "detail" not in done_rec
+            assert done_rec["cost_usd"] == 0.0
+            assert isinstance(done_rec["duration_ms"], int)
+
+            err_rec = records[1]
+            assert err_rec["status"] == "error"
+            assert err_rec["error"] == "voice_chat_failed"
+            assert "detail" not in err_rec
+
+    asyncio.run(_run())
+
+
+def test_assistant_chat_offline_writes_audit(tmp_path: Path) -> None:
+    async def _run() -> None:
+        async with _harness(tmp_path, online=False) as h:
+            status, _, _body = await _request(h.port, {"text": "offline?"}, headers=_AUTH)
+            assert status == 503
+
+            records = _audit_records(h.swarm_home)
+            assert len(records) == 1
+            assert records[0]["status"] == "offline"
+            assert records[0]["error"] == "offline"
+            assert records[0]["lane"] == "voice_readonly_edge"
+            assert "text" not in records[0]
+
+    asyncio.run(_run())

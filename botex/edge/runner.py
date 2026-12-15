@@ -358,6 +358,7 @@ _ASSISTANT_OFFLINE_REPLY: Dict[str, Any] = {
     "offline": True,
     "detail": "Edge WSS tunnel is disconnected; voice conversation turns are not queued offline.",
 }
+_VOICE_TURN_AUDIT_FILENAME = "voice_chat_turns.jsonl"
 
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
@@ -4016,6 +4017,62 @@ class EdgeHostDaemon:
         except Exception:
             pass
 
+    def _record_voice_turn_audit(
+        self,
+        request_id: str,
+        payload: Dict[str, Any],
+        entry: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Append one voice-turn audit record to ``voice_chat_turns.jsonl``.
+
+        Local mirror of the Cloud-side ledger: survives VPS outages so an
+        offline retro-audit still shows what the assistant lane attempted.
+        Never raises — audit must not break the voice path.
+        """
+        try:
+            entry = entry or {}
+            agent = entry.get("agent")
+            ws_id = sanitize_identifier(
+                str(entry.get("workspace_id") or getattr(agent, "workspace_id", "") or "")
+            )
+            payload = payload or {}
+            if payload.get("offline") is True:
+                status = "offline"
+            elif payload.get("ok") is False:
+                status = "error"
+            else:
+                status = "done"
+            try:
+                cost_usd = max(0.0, float(payload.get("cost_usd") or 0.0))
+            except (TypeError, ValueError):
+                cost_usd = 0.0
+            t0 = entry.get("t0")
+            record = {
+                "ts": datetime.now(timezone.utc).isoformat(),
+                "lane": "voice_readonly_edge",
+                "device_id": sanitize_identifier(
+                    str(getattr(agent, "device_id", "") or self.device_id or "")
+                ),
+                "workspace_id": ws_id,
+                "request_id": str(request_id or "")[:64],
+                "session_id": sanitize_identifier(str(payload.get("session_id") or ""))[:64],
+                "status": status,
+                "provider": str(payload.get("provider") or "")[:80],
+                "model": str(payload.get("model") or "")[:160],
+                "cost_usd": cost_usd,
+                "degraded": payload.get("degraded") is True,
+                "error": sanitize_identifier(str(payload.get("error") or ""))[:64],
+                "duration_ms": (
+                    int((time.monotonic() - t0) * 1000) if isinstance(t0, (int, float)) else 0
+                ),
+            }
+            path = (self._swarm_home or default_swarm_home()) / _VOICE_TURN_AUDIT_FILENAME
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except Exception:
+            _LOG.debug("voice turn audit append failed", exc_info=True)
+
     def _settle_assistant_chat(self, request_id: str, payload: Dict[str, Any]) -> None:
         entry = self._pending_assistant_chats.get(request_id) or {}
         fut = entry.get("future")
@@ -4024,6 +4081,7 @@ class EdgeHostDaemon:
         if entry.get("stream_queue") is not None:
             self._push_stream_event(entry, {"_settled": True, "payload": dict(payload)})
             self._push_stream_event(entry, None)
+        self._record_voice_turn_audit(request_id, payload, entry)
 
     def _fail_pending_assistant_chats(self, agent: Any = None) -> None:
         """Fail every pending voice turn (optionally one agent's) as offline."""
@@ -4212,6 +4270,14 @@ class EdgeHostDaemon:
         # Voice turns are never spooled: without a hand-shaked live session the
         # caller gets an immediate offline answer instead of a queued replay.
         if self._draining or agent is None or agent._ws is None or not agent._session_established:
+            self._record_voice_turn_audit(
+                "",
+                dict(_ASSISTANT_OFFLINE_REPLY),
+                {
+                    "agent": agent,
+                    "workspace_id": ws_id,
+                },
+            )
             await _write_loopback_http_response(writer, 503, dict(_ASSISTANT_OFFLINE_REPLY))
             return
         ws = agent._ws
@@ -4234,6 +4300,7 @@ class EdgeHostDaemon:
             "deltas": [],
             "agent": agent,
             "stream_queue": stream_q,
+            "workspace_id": ws_id,
         }
         self._pending_assistant_chats[request_id] = entry
         frame = {
@@ -4247,6 +4314,7 @@ class EdgeHostDaemon:
             "profile": _ASSISTANT_PROFILE,
         }
         t0 = time.monotonic()
+        entry["t0"] = t0
         if stream_requested and stream_q is not None:
             try:
                 await self._stream_loopback_assistant_chat(
@@ -4261,6 +4329,11 @@ class EdgeHostDaemon:
                 timeout=self._assistant_chat_timeout_s,
             )
         except asyncio.TimeoutError:
+            self._record_voice_turn_audit(
+                request_id,
+                {"ok": False, "error": "assistant_timeout", "session_id": session_id},
+                entry,
+            )
             await _write_loopback_http_response(
                 writer, 504, {"ok": False, "error": "assistant_timeout"}
             )
@@ -4284,6 +4357,11 @@ class EdgeHostDaemon:
         try:
             await agent._send_json(ws, frame, priority=QOS_PRIORITY_CONTROL)
         except Exception:
+            self._record_voice_turn_audit(
+                str(frame.get("request_id") or ""),
+                dict(_ASSISTANT_OFFLINE_REPLY),
+                entry,
+            )
             await _write_loopback_http_response(writer, 503, dict(_ASSISTANT_OFFLINE_REPLY))
             return
 
@@ -4298,9 +4376,13 @@ class EdgeHostDaemon:
         await writer.drain()
 
         deadline = t0 + self._assistant_chat_timeout_s
+        audit_timeout = {"ok": False, "error": "assistant_timeout"}
         while True:
             rem = deadline - time.monotonic()
             if rem <= 0.0:
+                self._record_voice_turn_audit(
+                    str(frame.get("request_id") or ""), audit_timeout, entry
+                )
                 err_data = json.dumps({"ok": False, "error": "assistant_timeout"})
                 writer.write(f"event: error\ndata: {err_data}\n\n".encode("utf-8"))
                 await writer.drain()
@@ -4308,6 +4390,9 @@ class EdgeHostDaemon:
             try:
                 item = await asyncio.wait_for(stream_q.get(), timeout=rem)
             except asyncio.TimeoutError:
+                self._record_voice_turn_audit(
+                    str(frame.get("request_id") or ""), audit_timeout, entry
+                )
                 err_data = json.dumps({"ok": False, "error": "assistant_timeout"})
                 writer.write(f"event: error\ndata: {err_data}\n\n".encode("utf-8"))
                 await writer.drain()

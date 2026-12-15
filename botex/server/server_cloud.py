@@ -7806,6 +7806,7 @@ async def _handle_edge_assistant_chat_frame(
                         "degraded": bool(event.get("degraded", False)),
                         "cost_usd": cost_usd,
                         "model": str(event.get("model") or "")[:160],
+                        "provider": str(event.get("provider") or "")[:80],
                         "ephemeral": bool(event.get("ephemeral", True)),
                     }
                     raw_card = event.get("action_card")
