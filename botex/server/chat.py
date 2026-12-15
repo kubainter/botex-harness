@@ -60,6 +60,8 @@ try:
     )
 
     from .config import (
+        analytics_file,
+        analytics_setting,
         get_chat_sessions_dir,
         load_config,
         resolve_model,
@@ -69,6 +71,8 @@ try:
 except (ImportError, ValueError):
     from analytics import calculate_cost_usd
     from config import (
+        analytics_file,
+        analytics_setting,
         get_chat_sessions_dir,
         load_config,
         resolve_model,
@@ -728,6 +732,45 @@ _VOICE_LOCALE_LANGUAGE_MAP: dict[str, str] = {
     "uk-ua": "Ukrainian",
 }
 _VOICE_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+# Voice lane provider preference: free tiers first; Vertex AI only as the
+# last resort and only for its cheap flash model (never pro-preview — the
+# assistant delegates to external workers, it does not need frontier models).
+# Overridable via ``chat.voice_provider_chain`` (list of provider names).
+_VOICE_PROVIDER_PREFERENCE: tuple[str, ...] = (
+    "openrouter-free",
+    "nvidia",
+    "google",
+    "cloudflare",
+    "groq",
+    "ollama",
+    "vertex",
+)
+# The single paid model the voice lane may fall back to, matched against
+# ``pricing.paid_allowlist`` patterns. Scoped per-call — the global
+# ``paid_consent_required`` gate stays untouched for every other lane.
+_VOICE_PAID_FALLBACK_MODELS: tuple[str, ...] = ("google/gemini-3-flash-preview",)
+_VOICE_AUDIT_FILENAME = "voice_chat_turns.jsonl"
+# Errors that retrying another provider cannot fix (content/policy issues).
+_VOICE_NO_RETRY_CODES = frozenset(
+    {
+        "moderation_blocked",
+        "content_policy",
+        "content_filter",
+        "guardrail_triggered",
+        "data_policy_violation",
+    }
+)
+_VOICE_RETRYABLE_ERROR_CLASSES = frozenset(
+    {
+        "price_block",
+        "zdr_violation",
+        "preflight_error",
+        "provider_error",
+        "auth_failure",
+        "policy_rejection",
+    }
+)
 
 try:
     default_voice_cost_ledger: Optional[CostLedger] = CostLedger()
@@ -1697,6 +1740,7 @@ async def stream_chat_turn(
     voice_readonly: bool = False,
     allowed_tool_names: Optional[frozenset[str]] = None,
     edge_executor: Optional[Any] = None,
+    price_allowlist_extra: tuple = (),
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """
     Execute a conversational chat turn with token streaming and recursive tool resolution.
@@ -1766,11 +1810,21 @@ async def stream_chat_turn(
                 "type": "error",
                 "session_id": session.session_id,
                 "error": f"ZDR Violation: {zdr_reason}",
+                "error_class": "zdr_violation",
+                "code": "zdr_violation",
             }
             return
 
         # Price guardrail
         _pricing_cfg = load_config().get("pricing", {})
+        if price_allowlist_extra:
+            _pricing_cfg = dict(_pricing_cfg)
+            _existing_allow = _pricing_cfg.get("paid_allowlist") or []
+            if isinstance(_existing_allow, str):
+                _existing_allow = [_existing_allow]
+            _pricing_cfg["paid_allowlist"] = list(_existing_allow) + [
+                m for m in price_allowlist_extra if m
+            ]
         price_ok, price_reason = check_model_price(
             effective_model,
             active_provider_cfg,
@@ -1779,17 +1833,20 @@ async def stream_chat_turn(
             provider_name=active_provider_name,
         )
         if not price_ok:
+            _price_code = _classify_price_block_code(price_reason)
             _log_chat_preflight_error(
                 session,
                 active_provider_name,
                 effective_model,
                 "price_block",
-                _classify_price_block_code(price_reason),
+                _price_code,
             )
             yield {
                 "type": "error",
                 "session_id": session.session_id,
                 "error": f"Price Exceeded: {price_reason}",
+                "error_class": "price_block",
+                "code": _price_code,
             }
             return
 
@@ -2433,6 +2490,98 @@ def _sanitize_voice_transcript(user_input: Any) -> str:
     return clean[:VOICE_READONLY_MAX_INPUT_CHARS]
 
 
+def _voice_pricing_cfg() -> Dict[str, Any]:
+    """Pricing config plus the voice lane's scoped paid fallback allowlist."""
+    cfg = dict(load_config().get("pricing", {}))
+    existing = cfg.get("paid_allowlist") or []
+    if isinstance(existing, str):
+        existing = [existing]
+    cfg["paid_allowlist"] = list(existing) + [m for m in _VOICE_PAID_FALLBACK_MODELS if m]
+    return cfg
+
+
+def _voice_candidate_allowed(provider_name: str, model: str, pricing_cfg: Dict[str, Any]) -> bool:
+    """Apply the same ZDR/price preflight gates stream_chat_turn will re-run."""
+    _, provider_cfg = resolve_provider(provider_name)
+    model_lower = model.lower()
+    allow_non_zdr = (
+        provider_name == "openrouter-free"
+        or ":free" in model_lower
+        or "openrouter/free" in model_lower
+    )
+    zdr_ok, _ = check_model_zdr(model, provider_cfg, allow_non_zdr=allow_non_zdr)
+    if not zdr_ok:
+        return False
+    price_ok, _ = check_model_price(model, provider_cfg, pricing_cfg, provider_name=provider_name)
+    return price_ok
+
+
+def _voice_provider_candidates(profile: str = "fast") -> List[tuple[str, str]]:
+    """Ordered (provider, model) candidates for the voice lane.
+
+    Free providers first, Vertex last — and only when its resolved fast model
+    passes the gates under the voice-scoped paid allowlist. Providers whose
+    fast model is gated out are skipped entirely; runtime errors still fail
+    over to the next candidate inside ``stream_voice_chat_turn``.
+    """
+    cfg = load_config()
+    raw_chain = cfg.get("chat", {}).get("voice_provider_chain")
+    if isinstance(raw_chain, list) and raw_chain:
+        chain = [str(p).strip() for p in raw_chain if str(p).strip()]
+    else:
+        chain = list(_VOICE_PROVIDER_PREFERENCE)
+    pricing_cfg = _voice_pricing_cfg()
+    seen: set[str] = set()
+    candidates: List[tuple[str, str]] = []
+    for pname in chain:
+        canon, provider_cfg = resolve_provider(pname)
+        if not canon or canon in seen or not provider_cfg:
+            continue
+        seen.add(canon)
+        model = resolve_model("", profile=profile, provider=canon)
+        if not model or (model == "openrouter/auto" and canon != "openrouter"):
+            continue
+        if not _voice_candidate_allowed(canon, model, pricing_cfg):
+            continue
+        candidates.append((canon, model))
+    return candidates
+
+
+def _voice_error_retryable(event: Dict[str, Any]) -> bool:
+    """Whether a pre-content error justifies trying the next provider."""
+    code = str(event.get("code") or "").strip().lower()
+    eclass = str(event.get("error_class") or "").strip().lower()
+    if code in _VOICE_NO_RETRY_CODES or eclass in _VOICE_NO_RETRY_CODES:
+        return False
+    if eclass in _VOICE_RETRYABLE_ERROR_CLASSES:
+        return True
+    err = str(event.get("error") or "").lower()
+    return "price exceeded" in err or "zdr violation" in err
+
+
+def _voice_audit_preview(text: Any) -> str:
+    masked = mask_secrets(str(text or ""))
+    if analytics_setting("store_full_text"):
+        return masked
+    try:
+        cap = int(analytics_setting("preview_chars") or 160)
+    except (TypeError, ValueError):
+        cap = 160
+    return masked[: max(1, cap)]
+
+
+def _append_voice_turn_audit(entry: Dict[str, Any]) -> None:
+    """Append one voice-turn record to ``voice_chat_turns.jsonl`` next to the
+    analytics ledger. Audit must never break the chat path."""
+    try:
+        path = analytics_file().parent / _VOICE_AUDIT_FILENAME
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        _log.debug("voice turn audit append failed", exc_info=True)
+
+
 async def stream_voice_chat_turn(
     user_input: str,
     *,
@@ -2500,49 +2649,111 @@ async def stream_voice_chat_turn(
     provider_name = str(provider or voice_session.provider or "")
     degraded = False
     error_text = ""
+    turn_t0 = time.monotonic()
+    attempt_log: List[Dict[str, Any]] = []
+    turn_start_sent = False
+
+    # Failover only when the caller pinned nothing: an injected client or an
+    # explicit provider/model means the lane was chosen deliberately.
+    candidates: List[tuple[str, str]] = []
+    if client is None and not str(provider or "").strip() and not str(model or "").strip():
+        try:
+            candidates = _voice_provider_candidates(profile)
+        except Exception:
+            _log.debug("voice provider candidate resolution failed", exc_info=True)
+    if not candidates:
+        candidates = [(str(voice_session.provider or ""), str(voice_session.model or ""))]
 
     try:
         async with voice_session.lock:
-            async for event in stream_chat_turn(
-                voice_session,
-                framed_input,
-                client=client,
-                api_key=api_key,
-                allow_non_zdr=allow_non_zdr,
-                temperature=temperature,
-                max_tokens=capped_max_tokens,
-                max_tool_iterations=capped_tool_iterations,
-                custom_tools=VOICE_READONLY_CHAT_TOOLS,
-                voice_readonly=True,
-                allowed_tool_names=_VOICE_READONLY_TOOL_NAMES,
-                edge_executor=edge_executor,
-            ):
-                if not isinstance(event, dict):
+            for cand_idx, (cand_provider, cand_model) in enumerate(candidates):
+                voice_session.provider = cand_provider
+                voice_session.model = cand_model
+                provider_name = cand_provider
+                model_name = cand_model
+                history_mark = len(voice_session.messages)
+                is_last = cand_idx == len(candidates) - 1
+                attempt: Dict[str, Any] = {
+                    "provider": cand_provider,
+                    "model": cand_model,
+                    "outcome": "empty",
+                }
+                saw_content = False
+                saw_terminal = False
+                retry_next = False
+                async for event in stream_chat_turn(
+                    voice_session,
+                    framed_input,
+                    client=client,
+                    api_key=api_key,
+                    allow_non_zdr=allow_non_zdr,
+                    temperature=temperature,
+                    max_tokens=capped_max_tokens,
+                    max_tool_iterations=capped_tool_iterations,
+                    custom_tools=VOICE_READONLY_CHAT_TOOLS,
+                    voice_readonly=True,
+                    allowed_tool_names=_VOICE_READONLY_TOOL_NAMES,
+                    edge_executor=edge_executor,
+                    price_allowlist_extra=_VOICE_PAID_FALLBACK_MODELS,
+                ):
+                    if not isinstance(event, dict):
+                        continue
+                    event_type = event.get("type")
+                    if event_type == "turn_start":
+                        if turn_start_sent:
+                            continue
+                        turn_start_sent = True
+                        yield event
+                    elif event_type == "content_chunk":
+                        saw_content = True
+                        capped_reply = str(event.get("accumulated") or capped_reply)
+                        masked_event = dict(event)
+                        if masked_event.get("delta") is not None:
+                            masked_event["delta"] = mask_secrets(
+                                str(masked_event.get("delta") or "")
+                            )
+                        if masked_event.get("accumulated") is not None:
+                            masked_event["accumulated"] = mask_secrets(
+                                str(masked_event.get("accumulated") or "")
+                            )
+                        yield masked_event
+                    elif event_type == "done":
+                        saw_terminal = True
+                        attempt["outcome"] = "ok"
+                        capped_reply = str(event.get("content") or capped_reply)
+                        raw_usage = event.get("usage")
+                        if isinstance(raw_usage, dict):
+                            usage_event = dict(raw_usage)
+                        model_name = str(event.get("model") or model_name)
+                        provider_name = str(event.get("provider") or provider_name)
+                    elif event_type == "error":
+                        if not saw_content and not is_last and _voice_error_retryable(event):
+                            retry_next = True
+                            attempt["outcome"] = (
+                                "failover:"
+                                + str(event.get("error_class") or event.get("code") or "error")[:40]
+                            )
+                            break
+                        saw_terminal = True
+                        attempt["outcome"] = "error"
+                        degraded = True
+                        error_text = mask_secrets(str(event.get("error") or "voice chat error"))[
+                            :240
+                        ]
+                        yield event
+                    else:
+                        yield event
+                if retry_next:
+                    del voice_session.messages[history_mark:]
+                    attempt_log.append(attempt)
                     continue
-                event_type = event.get("type")
-                if event_type == "content_chunk":
-                    capped_reply = str(event.get("accumulated") or capped_reply)
-                    masked_event = dict(event)
-                    if masked_event.get("delta") is not None:
-                        masked_event["delta"] = mask_secrets(str(masked_event.get("delta") or ""))
-                    if masked_event.get("accumulated") is not None:
-                        masked_event["accumulated"] = mask_secrets(
-                            str(masked_event.get("accumulated") or "")
-                        )
-                    yield masked_event
-                elif event_type == "done":
-                    capped_reply = str(event.get("content") or capped_reply)
-                    raw_usage = event.get("usage")
-                    if isinstance(raw_usage, dict):
-                        usage_event = dict(raw_usage)
-                    model_name = str(event.get("model") or model_name)
-                    provider_name = str(event.get("provider") or provider_name)
-                elif event_type == "error":
-                    degraded = True
-                    error_text = mask_secrets(str(event.get("error") or "voice chat error"))[:240]
-                    yield event
-                else:
-                    yield event
+                if not saw_content and not saw_terminal and not is_last:
+                    del voice_session.messages[history_mark:]
+                    attempt["outcome"] = "empty_stream"
+                    attempt_log.append(attempt)
+                    continue
+                attempt_log.append(attempt)
+                break
     except Exception as exc:
         degraded = True
         error_text = mask_secrets(str(exc))[:240] or "voice chat error"
@@ -2590,6 +2801,26 @@ async def stream_voice_chat_turn(
         capped_reply = clean_reply or f"Przygotowałem propozycję zlecenia: {action_card['goal']}"
     if not capped_reply.strip():
         degraded = True
+    _append_voice_turn_audit(
+        {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "lane": "voice_readonly",
+            "session_id": voice_session.session_id,
+            "workspace_id": sanitize_identifier(workspace_id or ""),
+            "provider": provider_name,
+            "model": model_name,
+            "cost_usd": cost_usd,
+            "prompt_tokens": int(usage_metrics["prompt_tokens"]),
+            "completion_tokens": int(usage_metrics["completion_tokens"]),
+            "total_tokens": int(usage_metrics["total_tokens"]),
+            "degraded": bool(degraded),
+            "error": error_text or "",
+            "duration_ms": int((time.monotonic() - turn_t0) * 1000),
+            "text": _voice_audit_preview(transcript),
+            "reply": _voice_audit_preview(capped_reply),
+            "candidates": attempt_log,
+        }
+    )
     summary: Dict[str, Any] = {
         "type": "voice_done",
         "reply": capped_reply,

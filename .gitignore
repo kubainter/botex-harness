@@ -64,6 +64,7 @@ botex.config.local.json
 # Runtime state (ledger & task history)
 .agent_analytics.json
 .agent_analytics.jsonl
+voice_chat_turns.jsonl
 .botex/
 .model_pricing.json
 
