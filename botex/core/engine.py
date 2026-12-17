@@ -16,6 +16,7 @@ import inspect
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 import time
@@ -2178,7 +2179,11 @@ async def run_botex_task(
                 files_dirty = bool(last_result.get("files_touched")) or bool(
                     snapshot_manager.mutated_paths(attempt_task_id)
                 )
-                exec_dirty = bool(last_result.get("exec_ran"))
+                exec_dirty = (
+                    bool(rollback_security_state.get("exec_dirty"))
+                    if rollback_security_state.get("exec_dirty_tracked")
+                    else bool(last_result.get("exec_ran"))
+                )
                 if files_dirty and not exec_dirty and should_fallback(last_result, False):
                     try:
                         snapshot_manager.rollback_task(attempt_task_id)
@@ -2559,6 +2564,20 @@ def _save_task_receipt(
         return None
 
 
+def _is_git_read_clean_command(command: str) -> bool:
+    """True when a git_read-scoped command cannot mutate repo state.
+
+    Mutating git verbs are already denied by ``_git_read_policy``; ``fetch``
+    is the sole read-allowlisted verb that writes to ``.git/``, so ``fetch``
+    and unparseable commands conservatively stay dirty.
+    """
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return False
+    return bool(tokens) and not any(t.lower() == "fetch" for t in tokens[1:])
+
+
 async def _run_botex_task_once_impl(
     task: str,
     files: Optional[List[str]] = None,
@@ -2616,6 +2635,7 @@ async def _run_botex_task_once_impl(
     )
     security_state.setdefault("pre_mutation_manifest", {})
     security_state.setdefault("exec_dirty", False)
+    security_state["exec_dirty_tracked"] = True
 
     # Recipe / persona resolution
     recipe_content = ""
@@ -5221,7 +5241,12 @@ async def _run_botex_task_once_impl(
                             last_read_sha256.pop(norm_dst, None)
                 elif fn_name == "run_command":
                     exec_ran = True
-                    security_state["exec_dirty"] = True
+                    cmd_str = str(args.get("command") or "")
+                    # Pure read-only git inspection (status/log/diff/show) leaves
+                    # the workspace untouched, so fallback on MAX_TURNS_REACHED
+                    # stays safe. Conservatively mark git fetch as dirty.
+                    if not (git_read_only and _is_git_read_clean_command(cmd_str)):
+                        security_state["exec_dirty"] = True
                     # _exec_policy is engine-authoritative: strip whatever the model
                     # sent, then stamp the task's exec narrowing (the edge bridge
                     # enforces it host-side; the local executor ignores the key).
@@ -5231,9 +5256,10 @@ async def _run_botex_task_once_impl(
                     tool_result = await active_executor.execute(
                         "run_command", exec_args, root_path, task_id=task_id, call_id=tc.id
                     )
-                    _track_command_outcome(str(args.get("command") or ""), tool_result)
+                    _track_command_outcome(cmd_str, tool_result)
                 elif fn_name == "synthesize_plugin":
                     exec_ran = True
+                    security_state["exec_dirty"] = True
                     tool_result, _new_pdef = await _synthesize_plugin_tool(
                         args,
                         plugin_registry=plugin_registry,
