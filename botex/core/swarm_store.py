@@ -21,7 +21,7 @@ import threading
 import time
 import uuid
 import weakref
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
@@ -86,6 +86,8 @@ __all__ = [
     "get_channel",
     "post_channel_message",
     "list_channel_messages",
+    "list_channels_for_synthesis",
+    "mark_channel_synthesized",
     "freeze_workspace",
     "get_workspace_freeze",
     "list_workspace_freezes",
@@ -94,7 +96,7 @@ __all__ = [
     "check_and_record_sentinel_unfreeze",
 ]
 
-SWARM_SCHEMA_VERSION = 9
+SWARM_SCHEMA_VERSION = 10
 
 
 # server/skills stay lazy-imported: core must not hard-depend on upper layers
@@ -394,6 +396,22 @@ def migrate_swarm_store(conn: sqlite3.Connection) -> None:
                 conn.execute(f"ALTER TABLE workspace_freezes ADD COLUMN {col_name} {ddl};")
         conn.executescript(_SCHEMA_V9_SQL)
         conn.execute("PRAGMA user_version = 9;")
+        conn.commit()
+    if current < 10:
+        chan_cols = {
+            str(r["name"] if isinstance(r, sqlite3.Row) else r[1])
+            for r in conn.execute("PRAGMA table_info(channels);").fetchall()
+        }
+        for col_name, ddl in (
+            ("status", "TEXT NOT NULL DEFAULT 'open'"),
+            ("summary", "TEXT NOT NULL DEFAULT ''"),
+            ("conclusion", "TEXT NOT NULL DEFAULT ''"),
+            ("memory_id", "TEXT NOT NULL DEFAULT ''"),
+            ("closed_at", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if col_name not in chan_cols:
+                conn.execute(f"ALTER TABLE channels ADD COLUMN {col_name} {ddl};")
+        conn.execute("PRAGMA user_version = 10;")
         conn.commit()
 
 
@@ -2187,6 +2205,10 @@ _VALID_CHANNEL_ACL_MODES: Dict[str, str] = {
     "participants": "participants",
     "open": "open",
 }
+_VALID_CHANNEL_STATUSES: Dict[str, str] = {
+    "open": "open",
+    "closed": "closed",
+}
 _MAX_CHANNEL_NAME_CHARS = 128
 _MAX_CHANNEL_TOPIC_CHARS = 512
 _MAX_CHANNEL_MESSAGE_CHARS = 8000
@@ -2266,8 +2288,8 @@ def create_channel(
         conn.execute(
             "INSERT INTO channels"
             " (channel_id, name, topic, participants_json, acl_mode,"
-            "  created_by, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?);",
+            "  created_by, created_at, updated_at, status)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
             (
                 clean_id,
                 clean_name,
@@ -2277,6 +2299,7 @@ def create_channel(
                 clean_creator,
                 now_iso,
                 now_iso,
+                "open",
             ),
         )
     return {
@@ -2289,6 +2312,7 @@ def create_channel(
         "created_by": clean_creator,
         "created_at": now_iso,
         "updated_at": now_iso,
+        "status": "open",
     }
 
 
@@ -2300,7 +2324,8 @@ def get_channel(channel_id: str, db_path: Optional[Path] = None) -> Optional[dic
     conn = get_swarm_store_conn(db_path)
     row = conn.execute(
         "SELECT channel_id, name, topic, participants_json, acl_mode,"
-        " created_by, created_at, updated_at FROM channels WHERE channel_id = ?;",
+        " created_by, created_at, updated_at, status, summary, conclusion,"
+        " memory_id, closed_at FROM channels WHERE channel_id = ?;",
         (clean_id,),
     ).fetchone()
     return _channel_row_dict(row) if row is not None else None
@@ -2309,15 +2334,23 @@ def get_channel(channel_id: str, db_path: Optional[Path] = None) -> Optional[dic
 def list_channels(
     *,
     participant: Optional[str] = None,
+    status: Optional[str] = None,
     limit: int = 100,
     db_path: Optional[Path] = None,
 ) -> list[dict]:
-    """List channels, optionally filtered to those containing ``participant``."""
+    """List channels, optionally filtered to those containing ``participant``
+    or carrying a lifecycle ``status`` (open/closed; unknown -> empty)."""
     lim = max(1, min(_coerce_int(limit, 100), 500))
+    clean_status: Optional[str] = None
+    if status is not None and str(status).strip():
+        clean_status = _VALID_CHANNEL_STATUSES.get(str(status).strip().lower())
+        if clean_status is None:
+            return []
     conn = get_swarm_store_conn(db_path)
     rows = conn.execute(
         "SELECT channel_id, name, topic, participants_json, acl_mode,"
-        " created_by, created_at, updated_at FROM channels"
+        " created_by, created_at, updated_at, status, summary, conclusion,"
+        " memory_id, closed_at FROM channels"
         " ORDER BY created_at ASC, channel_id ASC LIMIT ?;",
         (_CHANNEL_LIST_SCAN_CAP,),
     ).fetchall()
@@ -2325,6 +2358,8 @@ def list_channels(
     if participant is not None and str(participant).strip():
         clean_p = sanitize_identifier(str(participant).strip())
         out = [c for c in out if clean_p and clean_p in c["participants"]]
+    if clean_status is not None:
+        out = [c for c in out if c.get("status") == clean_status]
     return out[:lim]
 
 
@@ -2481,6 +2516,97 @@ def list_channel_messages(
     if fetch_newest_first:
         rows.reverse()
     return rows
+
+
+def list_channels_for_synthesis(
+    *,
+    min_messages: int = 5,
+    idle_hours: float = 24.0,
+    limit: int = 20,
+    db_path: Optional[Path] = None,
+) -> list[dict]:
+    """Open channels with no vault conclusion yet, enough messages, and no
+    recent activity — the nightly synthesis candidate set.
+
+    Each returned dict carries an extra ``message_count`` aggregate.
+    """
+    lim = max(1, min(_coerce_int(limit, 20), 100))
+    min_msgs = max(1, _coerce_int(min_messages, 5))
+    try:
+        idle_s = max(0.0, float(idle_hours)) * 3600.0
+    except (TypeError, ValueError):
+        idle_s = 24.0 * 3600.0
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=idle_s)).isoformat()
+    conn = get_swarm_store_conn(db_path)
+    rows = conn.execute(
+        "SELECT c.channel_id, c.name, c.topic, c.participants_json, c.acl_mode,"
+        " c.created_by, c.created_at, c.updated_at, c.status, c.summary,"
+        " c.conclusion, c.memory_id, c.closed_at,"
+        " COUNT(m.message_id) AS message_count"
+        " FROM channels c"
+        " LEFT JOIN channel_messages m ON m.channel_id = c.channel_id"
+        " WHERE c.status = 'open'"
+        "   AND (c.memory_id IS NULL OR c.memory_id = '')"
+        "   AND c.updated_at < ?"
+        " GROUP BY c.channel_id"
+        " HAVING COUNT(m.message_id) >= ?"
+        " ORDER BY c.updated_at ASC, c.channel_id ASC"
+        " LIMIT ?;",
+        (cutoff, min_msgs, lim),
+    ).fetchall()
+    out = [_channel_row_dict(r) for r in rows]
+    for item in out:
+        try:
+            item["message_count"] = int(item.get("message_count") or 0)
+        except (TypeError, ValueError):
+            item["message_count"] = 0
+    return out
+
+
+def mark_channel_synthesized(
+    channel_id: str,
+    *,
+    memory_id: str,
+    summary: str = "",
+    conclusion: str = "",
+    db_path: Optional[Path] = None,
+) -> dict:
+    """Close a channel after its vault conclusion was persisted.
+
+    Only call this after ``save_memory`` succeeded — ``memory_id`` must point
+    at a real vault entry. ``summary``/``conclusion`` are stored masked and
+    capped at the channel-message size limit.
+    """
+    clean_chan = sanitize_identifier(str(channel_id or ""))
+    if not clean_chan:
+        return {"ok": False, "error": "INVALID_CHANNEL_ID"}
+    clean_mem = coerce_text(str(memory_id or "")).strip()
+    if not clean_mem:
+        return {"ok": False, "error": "INVALID_MEMORY_ID"}
+    clean_summary = coerce_text(mask_secrets(str(summary or ""))).strip()[
+        :_MAX_CHANNEL_MESSAGE_CHARS
+    ]
+    clean_conclusion = coerce_text(mask_secrets(str(conclusion or ""))).strip()[
+        :_MAX_CHANNEL_MESSAGE_CHARS
+    ]
+    now_iso = _utc_now_iso()
+    conn = get_swarm_store_conn(db_path)
+    with _SWARM_LOCK, conn:
+        cur = conn.execute(
+            "UPDATE channels SET status = 'closed', memory_id = ?, summary = ?,"
+            " conclusion = ?, closed_at = ?, updated_at = ?"
+            " WHERE channel_id = ?;",
+            (clean_mem, clean_summary, clean_conclusion, now_iso, now_iso, clean_chan),
+        )
+        if cur.rowcount == 0:
+            return {"ok": False, "error": "CHANNEL_NOT_FOUND", "channel_id": clean_chan}
+    return {
+        "ok": True,
+        "channel_id": clean_chan,
+        "memory_id": clean_mem,
+        "status": "closed",
+        "closed_at": now_iso,
+    }
 
 
 # ============================================================================

@@ -5523,10 +5523,14 @@ def _sanitize_channel_path_id(channel_id: str) -> str:
 @app.get("/api/swarm/channels")
 async def list_swarm_channels_endpoint(
     participant: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
 ) -> Dict[str, Any]:
-    """List data-only coordination channels, optionally scoped to a participant."""
-    channels = await asyncio.to_thread(list_channels, participant=participant, limit=limit)
+    """List data-only coordination channels, optionally scoped to a participant
+    or filtered by lifecycle ``status`` (open/closed)."""
+    channels = await asyncio.to_thread(
+        list_channels, participant=participant, status=status, limit=limit
+    )
     return botex_server.mask_secrets_recursive(
         {"ok": True, "channels": channels, "count": len(channels)}
     )
@@ -5607,6 +5611,48 @@ async def post_swarm_channel_message_endpoint(
             code = status.HTTP_400_BAD_REQUEST
         raise HTTPException(status_code=code, detail=botex_server.mask_secrets_recursive(res))
     _broadcast_channel_message(clean_chan, res)
+    return botex_server.mask_secrets_recursive(res)
+
+
+@app.post("/api/swarm/channels/{channel_id}/finalize")
+async def finalize_swarm_channel_endpoint(channel_id: str) -> Dict[str, Any]:
+    """Synthesize a channel's transcript into the Memory Vault and close it.
+
+    Idempotent: an already-closed channel returns ``already: True``. The
+    synthesis itself is sync (private event loop for provider calls), so it
+    runs in a worker thread.
+    """
+    from botex.ops.curator.channel_synthesis import synthesize_channel
+
+    clean_chan = _sanitize_channel_path_id(channel_id)
+    channel = await asyncio.to_thread(get_channel, clean_chan)
+    if channel is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Channel '{clean_chan}' not found.",
+        )
+    if channel.get("status") == "closed" and channel.get("memory_id"):
+        return botex_server.mask_secrets_recursive(
+            {
+                "ok": True,
+                "already": True,
+                "channel_id": clean_chan,
+                "memory_id": str(channel.get("memory_id") or ""),
+                "status": "closed",
+            }
+        )
+    res = await asyncio.to_thread(synthesize_channel, clean_chan)
+    if not res.get("ok"):
+        err = res.get("error")
+        if err == "CHANNEL_NOT_FOUND":
+            code = status.HTTP_404_NOT_FOUND
+        elif err == "SAVE_FAILED":
+            code = status.HTTP_503_SERVICE_UNAVAILABLE
+        else:
+            code = status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=botex_server.mask_secrets_recursive(res))
+    updated = await asyncio.to_thread(get_channel, clean_chan)
+    _broadcast_swarm_event("channel_update", {"channel_id": clean_chan, "channel": updated or {}})
     return botex_server.mask_secrets_recursive(res)
 
 

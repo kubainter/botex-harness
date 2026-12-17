@@ -275,6 +275,15 @@ def _task_ops_sentinel(workspace_dir: str) -> Dict[str, Any]:
     }
 
 
+def _task_channel_synthesis(workspace_dir: str) -> Dict[str, Any]:
+    """Nightly swarm-channel conclusion synthesis (plan 110): distills idle
+    open channels into global/swarm vault decision notes and closes them.
+    Gated by ``curator.channel_synthesis.enabled`` inside the sweep."""
+    from botex.ops.curator.channel_synthesis import run_channel_synthesis_once
+
+    return dict(run_channel_synthesis_once())
+
+
 DEFAULT_TASKS: Sequence[CuratorTask] = (
     CuratorTask("index_sync", TICK_INTERVAL_S, _task_index_sync),
     CuratorTask("frontmatter_repair", TICK_INTERVAL_S, _task_frontmatter_repair),
@@ -296,6 +305,7 @@ DEFAULT_TASKS: Sequence[CuratorTask] = (
     CuratorTask("tag_taxonomy_sync", 86400.0, _task_tag_taxonomy_sync),
     CuratorTask("staleness_hygiene", 86400.0, _task_staleness_hygiene),
     CuratorTask("ops_sentinel", 43200.0, _task_ops_sentinel),
+    CuratorTask("channel_synthesis", 86400.0, _task_channel_synthesis),
 )
 
 

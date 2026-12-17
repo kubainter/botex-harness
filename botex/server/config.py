@@ -772,6 +772,16 @@ DEFAULTS: Dict[str, Any] = {
         "brief_review_cooldown_s": 300,
         "brief_review_max_per_tick": 3,
     },
+    # Nightly swarm-channel conclusion synthesis (plan 110): distills idle
+    # open channels into global/swarm vault decision notes, then closes them.
+    "curator": {
+        "channel_synthesis": {
+            "enabled": True,
+            "min_messages": 5,
+            "idle_hours": 24.0,
+            "max_channels_per_run": 10,
+        }
+    },
     "security": {
         # Browser Origin guard on mutating /api/* & /api/chat/ws (active when Origin header present; [] = same host, ["*"] = opt-out).
         "allowed_origins": [],
