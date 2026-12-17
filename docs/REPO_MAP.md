@@ -25,8 +25,8 @@ targeted + integration tests.
 
 | Module | File | Imported By (modules) | Direct Tests |
 |---|---|---:|---:|
-| `botex.tools.security` | `botex/tools/security.py` | 48 | 10 |
-| `botex.server.config` | `botex/server/config.py` | 32 | 31 |
+| `botex.tools.security` | `botex/tools/security.py` | 48 | 11 |
+| `botex.server.config` | `botex/server/config.py` | 32 | 32 |
 | `botex.memory` | `botex/memory/__init__.py` | 12 | 29 |
 | `botex.memory.memory` | `botex/memory/memory.py` | 11 | 7 |
 | `botex.providers` | `botex/providers/__init__.py` | 10 | 19 |
@@ -149,7 +149,7 @@ targeted + integration tests.
 | `botex/providers/prompt_cache.py` | `CachePolicy`, `resolve_policy`, `apply_prompt_cache`, `map_usage`, `should_disable_cache` | `test_prompt_cache.py`, `test_vertex_wiring.py` |
 | `botex/providers/providers.py` | `NormalizedToolCall`, `NormalizedUsage`, `NormalizedResponse`, `GenerationStats`, `CreditsInfo`, `BaseProvider`, `+20 more` | `test_catalog_sync.py`, `test_challenger_m8_empiric.py`, `test_challenger_m8_empirical.py`, `test_cloudflare_catalog_probe.py`, +9 more |
 | `botex/providers/rate_limiter.py` | `TokenBucket`, `ProviderLimit`, `ProviderRateLimiter`, `parse_rate_limits`, `mark_admission_acquired`, `consume_admission_acquired`, `+3 more` | `test_idle_layers_l1.py`, `test_rate_limiter.py`, `test_rate_limiter_guards.py` |
-| `botex/providers/retry.py` | `CircuitBreakerOpenError`, `ProviderCircuitBreaker`, `resolve_retry_config`, `resolve_circuit_breaker_config`, `status_code_of`, `parse_retry_delay`, `+5 more` | `test_circuit_breaker.py`, `test_google_provider_wire.py`, `test_idle_layers_l1.py`, `test_integration.py`, +2 more |
+| `botex/providers/retry.py` | `CircuitBreakerOpenError`, `ProviderCircuitBreaker`, `resolve_retry_config`, `resolve_circuit_breaker_config`, `status_code_of`, `parse_retry_delay`, `+5 more` | `test_circuit_breaker.py`, `test_google_provider_wire.py`, `test_idle_layers_l1.py`, `test_integration.py`, +3 more |
 | `botex/providers/wallet.py` | `OpenRouterKeyData`, `OpenRouterCreditsData`, `WalletService`, `parse_openrouter_key_data`, `parse_openrouter_credits_data`, `parse_openrouter_payloads`, `+2 more` | `test_challenger_m5_empiric.py`, `test_challenger_m8_empiric.py`, `test_challenger_m8_empirical.py`, `test_credits_stress.py`, +4 more |
 
 ### `botex.server`
@@ -158,7 +158,7 @@ targeted + integration tests.
 |---|---|---|
 | `botex/server/__init__.py` | — | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_containment_recall_gate.py`, +17 more |
 | `botex/server/chat.py` | `ChatMessage`, `ChatSession`, `ChatManager`, `build_chat_system_prompt`, `detect_system_prompt_leak`, `extract_voice_action_card`, `+4 more` | `test_chat.py`, `test_chat_error_observability.py`, `test_chat_security.py`, `test_rate_limiter.py`, +4 more |
-| `botex/server/config.py` | `WorkspaceOutOfBounds`, `is_cross_host_windows_path`, `get_mcp_client_origin`, `load_config`, `set_local_config`, `normalize_provider_name`, `+29 more` | `test_botex.py`, `test_brief_curator.py`, `test_challenger_m4_3.py`, `test_challenger_m5_empiric.py`, +27 more |
+| `botex/server/config.py` | `WorkspaceOutOfBounds`, `is_cross_host_windows_path`, `get_mcp_client_origin`, `load_config`, `set_local_config`, `normalize_provider_name`, `+29 more` | `test_botex.py`, `test_brief_curator.py`, `test_challenger_m4_3.py`, `test_challenger_m5_empiric.py`, +28 more |
 | `botex/server/i18n.py` | `detect_language`, `init_language`, `set_language`, `get_language`, `t` | — |
 | `botex/server/plugins.py` | `PluginError`, `PluginValidationError`, `PluginExecutionError`, `PluginExecutionTimeout`, `PluginPermissionError`, `BoteXPluginDefinition`, `+5 more` | `test_approval.py`, `test_plugins_creator.py` |
 | `botex/server/pwa_gate.py` | `issue_gate_cookie`, `verify_gate_cookie`, `gate_cookie_from_headers` | — |
@@ -180,11 +180,11 @@ targeted + integration tests.
 | File | Key Public Symbols | Tests |
 |---|---|---|
 | `botex/tools/__init__.py` | — | — |
-| `botex/tools/exec_tools.py` | `command_policy_error`, `run_command` | `test_botex.py`, `test_context_guard.py`, `test_patch_concurrency.py`, `test_security_hardening.py` |
+| `botex/tools/exec_tools.py` | `git_only_allowlist`, `command_policy_error`, `run_command` | `test_botex.py`, `test_context_guard.py`, `test_patch_concurrency.py`, `test_security_hardening.py` |
 | `botex/tools/file_tools.py` | `get_file_outline`, `read_file_lines`, `read_file`, `create_file`, `delete_file`, `move_file`, `+1 more` | `test_botex.py`, `test_patch_concurrency.py` |
 | `botex/tools/net_tools.py` | `resolve_net_scope`, `read_url`, `fetch_url` | `test_botex.py` |
 | `botex/tools/patch_engine.py` | `SnapshotManager`, `validate_syntax`, `apply_fuzzy_patch`, `apply_patch` | `test_botex.py`, `test_edge_runner.py`, `test_patch_concurrency.py`, `test_state_checkpoint.py` |
-| `botex/tools/security.py` | `SecurityError`, `mask_secrets`, `sanitize_error_text`, `exception_evidence`, `coerce_text`, `sanitize_identifier`, `+10 more` | `test_botex.py`, `test_credits_stress.py`, `test_edge_delegation.py`, `test_recall_briefing_serving.py`, +6 more |
+| `botex/tools/security.py` | `SecurityError`, `mask_secrets`, `sanitize_error_text`, `exception_evidence`, `coerce_text`, `sanitize_identifier`, `+10 more` | `test_botex.py`, `test_credits_stress.py`, `test_edge_delegation.py`, `test_providers.py`, +7 more |
 | `botex/tools/vision.py` | `validate_image_safety`, `compute_dhash`, `hamming_distance`, `triage_visual_defect` | `test_vision_pipeline.py` |
 
 ### `botex.voice`
