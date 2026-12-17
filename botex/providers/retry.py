@@ -234,6 +234,22 @@ def parse_retry_delay(exc: BaseException) -> Optional[float]:
     return None
 
 
+def _has_daily_quota_id(obj: Any, _depth: int = 0) -> bool:
+    """Inspect structured ``quotaId`` fields without serializing raw error
+    bodies; long camelCase quota IDs otherwise get redacted by
+    ``sanitize_error_text``."""
+    if _depth > 6:
+        return False
+    if isinstance(obj, dict):
+        qid = obj.get("quotaId") or obj.get("quota_id")
+        if isinstance(qid, str) and _DAILY_TOKEN_RE.search(qid):
+            return True
+        return any(_has_daily_quota_id(v, _depth + 1) for v in obj.values())
+    if isinstance(obj, (list, tuple)):
+        return any(_has_daily_quota_id(v, _depth + 1) for v in obj)
+    return False
+
+
 def is_daily_quota(exc: BaseException) -> bool:
     """True when the failure is a daily-quota exhaustion.
 
@@ -241,7 +257,9 @@ def is_daily_quota(exc: BaseException) -> bool:
     so the caller must fall back immediately instead of sleeping.
     """
     text = _exc_text(exc)
-    return bool(_DAILY_TOKEN_RE.search(text) and _QUOTA_CTX_RE.search(text))
+    if _DAILY_TOKEN_RE.search(text) and _QUOTA_CTX_RE.search(text):
+        return True
+    return _has_daily_quota_id(getattr(exc, "body", None))
 
 
 async def _traced_attempt(
