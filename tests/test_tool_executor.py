@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ import pytest
 
 from botex.core.tool_executor import READ_ONLY_TOOLS, LocalToolExecutor, ToolExecutor
 import botex.engine as engine
+from botex.server.config import load_config as _REAL_LOAD_CONFIG
 
 
 def _make_tool_call(call_id: str, name: str, args: Dict[str, Any]) -> SimpleNamespace:
@@ -440,3 +442,74 @@ async def test_engine_stops_conflict_retries_after_three_attempts(tmp_path: Path
     assert '"status": "conflict"' in tool_msgs[0]["content"]
     assert res["ok"] is False
     assert res["status"] in ("BLOCKED", "INCOMPLETE", "FAILED", "UNSUPPORTED", "EMPTY_RESPONSE")
+
+
+class _ExecRecorder(ToolExecutor):
+    """Records run_command args as the engine dispatches them."""
+
+    def __init__(self) -> None:
+        self.exec_args: List[Dict[str, Any]] = []
+
+    async def execute(
+        self,
+        tool_name: str,
+        args: Dict[str, Any],
+        workspace_root: Path,
+        task_id: str = "default",
+        call_id: str = "",
+    ) -> Dict[str, Any]:
+        del workspace_root, task_id, call_id
+        if tool_name == "run_command":
+            self.exec_args.append(dict(args))
+        return {"ok": True, "exit_code": 0, "stdout": "", "timed_out": False}
+
+
+def _exec_enabled_config() -> Dict[str, Any]:
+    cfg = copy.deepcopy(_REAL_LOAD_CONFIG())
+    cfg["exec"]["enabled"] = True
+    return cfg
+
+
+async def _run_exec_task(tmp_path: Path, ex: ToolExecutor, call_args: Dict[str, Any], **kwargs):
+    client = _ScriptedClient(
+        [
+            _make_response(tool_calls=[_make_tool_call("c1", "run_command", call_args)]),
+            _make_response("STATUS: DONE\nchecked"),
+        ]
+    )
+    with (
+        patch.object(engine, "resolve_model_candidates", return_value=["test-model"]),
+        patch.object(engine, "build_async_client", return_value=client),
+        patch.object(engine, "check_model_price", return_value=(True, "")),
+        patch.object(engine, "check_model_tools", return_value=(True, "")),
+        patch.object(engine, "check_budget_limit", return_value=(False, 0.0)),
+        patch.object(engine, "log_run", return_value={"cost_usd": 0.0}),
+        patch.object(engine, "print_run_summary", return_value=None),
+        patch.object(engine, "load_config", side_effect=_exec_enabled_config),
+    ):
+        return await engine.run_botex_task(
+            task="Review the diff",
+            workspace_dir=str(tmp_path),
+            provider="openrouter",
+            api_key="test-or-key",
+            tool_executor=ex,
+            **kwargs,
+        )
+
+
+@pytest.mark.anyio
+async def test_engine_stamps_git_read_exec_policy_and_strips_forgery(tmp_path: Path):
+    ex = _ExecRecorder()
+    forged = {"command": "git status", "_exec_policy": {"git_read": False, "x": 1}}
+    await _run_exec_task(tmp_path, ex, forged, mode="readonly", allow_git_read=True)
+    assert ex.exec_args, "run_command never reached the executor"
+    assert ex.exec_args[0]["_exec_policy"] == {"git_read": True}
+
+
+@pytest.mark.anyio
+async def test_engine_omits_exec_policy_for_full_exec(tmp_path: Path):
+    ex = _ExecRecorder()
+    forged = {"command": "git status", "_exec_policy": {"git_read": True}}
+    await _run_exec_task(tmp_path, ex, forged, mode="full", allow_exec=True)
+    assert ex.exec_args, "run_command never reached the executor"
+    assert "_exec_policy" not in ex.exec_args[0]

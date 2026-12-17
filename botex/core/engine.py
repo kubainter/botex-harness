@@ -95,7 +95,7 @@ try:
     )
     from botex.skills.recipes import list_recipes, load_recipe
     from botex.skills.skills import format_skills_prompt_block, triage_skills_for_task
-    from botex.tools.exec_tools import command_policy_error, run_command
+    from botex.tools.exec_tools import GIT_READ_LIFTED_DENY_ARGS, command_policy_error, run_command
     from botex.tools.file_tools import (
         create_file,
         delete_file,
@@ -197,7 +197,7 @@ except (ImportError, ValueError):
         should_fallback,
     )
     from events import EventKind
-    from exec_tools import command_policy_error, run_command
+    from exec_tools import GIT_READ_LIFTED_DENY_ARGS, command_policy_error, run_command
     from file_tools import (
         create_file,
         delete_file,
@@ -3194,17 +3194,19 @@ async def _run_botex_task_once_impl(
     verify_attempts = 0
     verify_passed = not verify_command
 
+    git_read_only = CAP_GIT_READ in caps and CAP_EXEC not in caps
+
     def _exec_cfg_for_run() -> Dict[str, Any]:
         cfg_exec = dict(load_config().get("exec", {}))
-        if CAP_GIT_READ in caps and CAP_EXEC not in caps:
+        if git_read_only:
             cfg_exec["allowlist"] = ["git"]
             # _deny_hit runs before _git_read_policy, so the broad verb-level
-            # denies would pre-empt the positive gate; only the four entries
-            # the gate re-admits are lifted — every other deny still applies.
+            # denies would pre-empt the positive gate; only the entries the
+            # gate re-admits are lifted — every other deny still applies.
             cfg_exec["deny_args"] = [
                 d
                 for d in cfg_exec.get("deny_args", [])
-                if str(d).strip().lower() not in ("git fetch", "git show", "git remote", "git tag")
+                if str(d).strip().lower() not in GIT_READ_LIFTED_DENY_ARGS
             ]
             cfg_exec["git_read"] = True
         return cfg_exec
@@ -5228,8 +5230,14 @@ async def _run_botex_task_once_impl(
                 elif fn_name == "run_command":
                     exec_ran = True
                     security_state["exec_dirty"] = True
+                    # _exec_policy is engine-authoritative: strip whatever the model
+                    # sent, then stamp the task's exec narrowing (the edge bridge
+                    # enforces it host-side; the local executor ignores the key).
+                    exec_args = {k: v for k, v in args.items() if k != "_exec_policy"}
+                    if git_read_only:
+                        exec_args["_exec_policy"] = {"git_read": True}
                     tool_result = await active_executor.execute(
-                        "run_command", args, root_path, task_id=task_id, call_id=tc.id
+                        "run_command", exec_args, root_path, task_id=task_id, call_id=tc.id
                     )
                     _track_command_outcome(str(args.get("command") or ""), tool_result)
                 elif fn_name == "synthesize_plugin":
