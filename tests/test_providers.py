@@ -1207,3 +1207,113 @@ def test_resolve_local_model_id_prefers_newest_bielik_release():
     assert resolve_local_model_id("Bielik-11B-v3.2-Instruct.Q4_K_M", both) == (
         "Bielik-11B-v3.2-Instruct.Q4_K_M"
     )
+
+
+# ---------------------------------------------------------------------------
+# Plan 123: provider error-body scrubbing and base_url guard
+# ---------------------------------------------------------------------------
+_RAW_SECRET = "sk-or-v1-" + "ab" * 32
+
+
+def _body_exc(body: Any, message: str = "provider failure") -> Exception:
+    import provider_error_fixtures as fx
+
+    exc = fx.FakeProviderError(400, message)
+    exc.body = body  # type: ignore[attr-defined]
+    return exc
+
+
+def test_sanitize_provider_error_scrubs_body_only_secret():
+    exc = _body_exc(
+        {"error": {"message": f"auth failed for {_RAW_SECRET}", "api_key": _RAW_SECRET}}
+    )
+    out = providers.sanitize_provider_error(exc)
+    assert _RAW_SECRET not in out
+    assert "[REDACTED]" in out
+    assert len(out) <= 1025
+
+
+def test_sanitize_provider_error_without_body_unchanged():
+    out = providers.sanitize_provider_error(_body_exc(None, "plain failure"))
+    assert out == "plain failure"
+    assert "|" not in out
+
+
+def test_normalize_api_error_shape_scrubs_reattached_body():
+    exc = _body_exc([{"error": {"message": f"bad key {_RAW_SECRET}", "code": 429}}])
+    providers.normalize_api_error_shape(exc)
+    assert isinstance(exc.body, dict)  # type: ignore[attr-defined]
+    assert _RAW_SECRET not in json.dumps(exc.body)  # type: ignore[attr-defined]
+
+
+def test_body_text_helpers_scrub_but_keep_scan_words():
+    from botex.providers import retry
+
+    exc = _body_exc({"error": {"message": f"model overloaded, daily quota {_RAW_SECRET}"}})
+    for text in (providers._exception_text_with_body(exc), retry._exc_text(exc)):
+        assert _RAW_SECRET not in text
+        assert "overload" in text.lower()
+        assert "quota" in text.lower()
+
+
+def test_scrubbed_body_value_depth_cap():
+    deep: Any = "leaf"
+    for _ in range(12):
+        deep = {"n": deep}
+    assert "[TRUNCATED]" in json.dumps(providers._scrubbed_body_value(deep))
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://api.example.com/v1",
+        "http://127.0.0.1:11434/v1",
+        "http://localhost:8080/v1",
+        "http://[::1]:8080/v1",
+    ],
+)
+def test_base_url_guard_allows_safe_urls(url):
+    assert ProviderRegistry.get("generic", {"base_url": url}).base_url == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://192.168.1.10/v1",
+        "https://user:pass@example.com/v1",
+        "ftp://example.com",
+        "notaurl",
+    ],
+)
+def test_base_url_guard_rejects_unsafe_urls(url):
+    from botex.tools.security import SecurityError
+
+    with pytest.raises(SecurityError):
+        _ = ProviderRegistry.get("generic", {"base_url": url}).base_url
+
+
+def test_base_url_guard_insecure_opt_in():
+    cfg = {"base_url": "http://192.168.1.10/v1", "allow_insecure_base_url": True}
+    assert ProviderRegistry.get("generic", cfg).base_url == "http://192.168.1.10/v1"
+
+
+def test_get_client_rejects_provider_cfg_base_url_injection():
+    from botex.tools.security import SecurityError
+
+    calls: list[Any] = []
+
+    def factory(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return FakeClient(**kwargs)
+
+    provider = ProviderRegistry.get("openrouter")
+    with pytest.raises(SecurityError):
+        provider.get_client(
+            api_key="k", client_factory=factory, provider_cfg={"base_url": "http://10.0.0.5/v1"}
+        )
+    assert calls == []
+
+
+def test_cloudflare_default_base_url_still_valid():
+    provider = ProviderRegistry.get("cloudflare", {"account_id": "abc"})
+    assert provider.base_url.startswith("https://api.cloudflare.com/")

@@ -4844,3 +4844,182 @@ def test_check_health_live_probes_resolve_first_and_parallel(monkeypatch):
     assert "[FAIL] groq:" in out
     assert "reachable (2 models)" in out
     assert max_active >= 2, f"probes did not overlap (max_active={max_active})"
+
+
+def _preflight_fake_client():
+    from types import SimpleNamespace
+
+    def response():
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="STATUS: DONE\nok", tool_calls=None),
+                    finish_reason="stop",
+                )
+            ],
+            usage=SimpleNamespace(
+                prompt_tokens=1,
+                completion_tokens=1,
+                prompt_tokens_details=None,
+                completion_tokens_details=None,
+            ),
+        )
+
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+        async def _create(self, **kwargs):
+            self.calls.append(kwargs)
+            return response()
+
+    return FakeClient()
+
+
+def _patch_preflight_engine_harness(monkeypatch, client):
+    import botex.engine as engine
+
+    built = []
+
+    def build_client(*args, **kwargs):
+        built.append((args, kwargs))
+        return client
+
+    monkeypatch.setattr(engine, "resolve_model_candidates", lambda *a, **k: ["test/model"])
+    monkeypatch.setattr(engine, "build_async_client", build_client)
+    monkeypatch.setattr(engine, "check_model_price", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(engine, "check_model_tools", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(engine, "check_budget_limit", lambda *a, **k: (False, 0.0))
+    monkeypatch.setattr(engine, "log_run", lambda **kw: {"cost_usd": 0.0})
+    monkeypatch.setattr(engine, "print_run_summary", lambda *a, **k: None)
+    return built
+
+
+def _patch_preflight_exec_enabled(monkeypatch):
+    import botex.engine as engine
+
+    real_load_config = engine.load_config
+    base = real_load_config()
+
+    def cfg_loader(reload=False):
+        return {
+            **base,
+            "exec": {**base.get("exec", {}), "enabled": True},
+        }
+
+    monkeypatch.setattr(engine, "load_config", cfg_loader)
+
+
+def _run_preflight_engine_task(tmp_path, **kwargs):
+    import asyncio
+    import botex.engine as engine
+
+    return asyncio.run(
+        engine.run_botex_task(
+            task="preflight regression",
+            workspace_dir=str(tmp_path),
+            model="test/model",
+            provider="openrouter",
+            api_key="x",
+            **kwargs,
+        )
+    )
+
+
+def test_engine_preflight_requires_exec_and_tdd_zero_provider_calls(monkeypatch, tmp_path):
+    client = _preflight_fake_client()
+    built = _patch_preflight_engine_harness(monkeypatch, client)
+
+    for kwargs in (
+        {"mode": "readonly", "requires_exec": True},
+        {"mode": "readonly", "recipe": "tdd"},
+    ):
+        res = _run_preflight_engine_task(tmp_path, **kwargs)
+        assert res["status"] == "CONFIG_ERROR"
+        assert res["failure_kind"] == "capability_missing"
+        assert res["error_code"] == "capability_missing"
+        assert res["cost_usd"] == 0.0
+        assert res["prompt_tokens"] == 0
+        assert res["completion_tokens"] == 0
+
+    assert not built
+    assert not client.calls
+
+
+def test_engine_preflight_build_resolver_is_not_hard_exec(monkeypatch, tmp_path):
+    client = _preflight_fake_client()
+    built = _patch_preflight_engine_harness(monkeypatch, client)
+
+    res = _run_preflight_engine_task(tmp_path, mode="readonly", recipe="build-resolver")
+
+    assert res["status"] == "DONE"
+    assert built
+    assert client.calls
+
+
+def test_engine_preflight_edge_requires_exec_and_verify_fail_closed(monkeypatch, tmp_path):
+    client = _preflight_fake_client()
+    built = _patch_preflight_engine_harness(monkeypatch, client)
+    _patch_preflight_exec_enabled(monkeypatch)
+
+    from types import SimpleNamespace
+
+    edge_without_caps = SimpleNamespace(
+        _session=SimpleNamespace(device_id="dev1", workspace_id="ws1", capabilities={})
+    )
+    res = _run_preflight_engine_task(
+        tmp_path,
+        mode="full",
+        requires_exec=True,
+        tool_executor=edge_without_caps,
+    )
+    assert res["status"] == "CONFIG_ERROR"
+    assert res["error_code"] == "capability_missing"
+    assert res["missing_capabilities"] == ["exec"]
+
+    edge_with_exec = SimpleNamespace(
+        _session=SimpleNamespace(
+            device_id="dev1",
+            workspace_id="ws1",
+            capabilities={"allow_exec": True, "allowed_tools": ["run_command"]},
+        )
+    )
+    res = _run_preflight_engine_task(
+        tmp_path,
+        mode="full",
+        verify_command="pytest -q",
+        tool_executor=edge_with_exec,
+    )
+    assert res["status"] == "CONFIG_ERROR"
+    assert res["error_code"] == "edge_verify_unsupported"
+
+    assert not built
+    assert not client.calls
+
+
+def test_engine_preflight_valid_local_verify_reaches_execution_path(monkeypatch, tmp_path):
+    client = _preflight_fake_client()
+    built = _patch_preflight_engine_harness(monkeypatch, client)
+    _patch_preflight_exec_enabled(monkeypatch)
+
+    import botex.engine as engine
+
+    verify_calls = []
+
+    async def fake_verify(*args, **kwargs):
+        verify_calls.append((args, kwargs))
+        return {"ok": True, "exit_code": 0, "stdout": "ok", "stderr": ""}
+
+    monkeypatch.setattr(engine, "run_command", fake_verify)
+    res = _run_preflight_engine_task(
+        tmp_path,
+        mode="edit",
+        allow_exec=True,
+        verify_command="pytest -q",
+    )
+
+    assert res["status"] == "DONE"
+    assert built
+    assert client.calls
+    assert verify_calls

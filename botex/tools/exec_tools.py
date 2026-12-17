@@ -184,6 +184,22 @@ _GIT_FETCH_DENY_FLAGS = frozenset(
 )
 
 
+# Broad git-verb denies that _git_read_policy re-admits under its own finer
+# gate — _deny_hit runs before _git_read_policy, so every git_read narrowing
+# site (engine._exec_cfg_for_run, edge _execute_frame) must lift exactly
+# these entries and no others.
+GIT_READ_LIFTED_DENY_ARGS = frozenset({"git fetch", "git show", "git remote", "git tag"})
+
+
+def git_only_allowlist(allowlist: List[str]) -> List[str]:
+    """Entries of ``allowlist`` whose binary is ``git`` — the git_read surface.
+
+    An empty result means the base policy never allowed git; under git_read
+    that grants nothing (fail-closed), it does NOT widen the base policy.
+    """
+    return [b for b in allowlist if _binary_name(str(b)) == "git"]
+
+
 def _git_read_policy(tokens: List[str]) -> str:
     """Per-command gate for the ``git_read`` capability. ``command_policy_error``
     runs this only after the allowlist/denylist pass, with the broad

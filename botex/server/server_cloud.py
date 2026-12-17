@@ -99,6 +99,7 @@ from botex.core.bot_router import (
     auto_dispatch_decision,
     triage_order,
 )
+from botex.core.capability_preflight import preflight_result_payload, preflight_task_capabilities
 from botex.core.context_guard import read_scratchpad
 from botex.core.device_tokens import (
     DeviceTokenRecord,
@@ -149,6 +150,7 @@ from botex.core.swarm_store import (
 )
 from botex.core.tool_executor import (
     ToolExecutor,
+    edge_executor_capability_ceiling,
     execution_host_metadata,
     is_edge_workspace_reference,
     register_edge_executor_resolver,
@@ -424,6 +426,7 @@ class TaskCreateRequest(BaseModel):
     net_allowed_urls: List[str] = Field(default_factory=list)
     output_path: str = ""
     verify_command: str = ""
+    requires_exec: bool = False
     recipe: str = ""
     allow_non_zdr: bool = False
     allow_expensive_model: bool = False
@@ -2924,6 +2927,7 @@ async def _run_task_worker(task_id: str, req: TaskCreateRequest) -> None:
                 net_allowed_urls=req.net_allowed_urls or None,
                 output_path=req.output_path,
                 verify_command=req.verify_command,
+                requires_exec=req.requires_exec,
                 recipe=req.recipe,
                 allow_non_zdr=True if req.allow_non_zdr else None,
                 allow_expensive_model=True if req.allow_expensive_model else None,
@@ -3061,6 +3065,23 @@ async def create_task(
         raise HTTPException(
             status_code=status.HTTP_423_LOCKED,
             detail=_workspace_frozen_result(freeze_rec),
+        )
+
+    preflight = preflight_task_capabilities(
+        mode=req.mode,
+        allow_destructive=True if req.allow_destructive else None,
+        allow_exec=True if req.allow_exec else None,
+        allow_net=True if req.allow_net else None,
+        verify_command=req.verify_command,
+        output_path=req.output_path,
+        recipe=req.recipe,
+        requires_exec=req.requires_exec,
+        edge_capabilities=edge_executor_capability_ceiling(edge_exec),
+    )
+    if not preflight.ok:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=preflight_result_payload(preflight, task_id=""),
         )
 
     task_id = uuid.uuid4().hex[:12]

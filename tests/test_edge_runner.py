@@ -1243,3 +1243,90 @@ def test_drain_stream_stops_at_eof():
     _drain_stream(stream, ring)
     assert stream.closed is True
     assert ring.tail_bytes(len(payload)) == payload
+
+
+# ---------------------------------------------------------------------------
+# Plan 124: git_read exec policy crosses the edge bridge (narrow-only)
+# ---------------------------------------------------------------------------
+def _git_caps(**over):
+    base = dict(
+        allow_exec=True,
+        allowed_tools=DEFAULT_ALLOWED_TOOLS | {"run_command"},
+        exec_allowlist=["git", "python"],
+        exec_deny_args=["git fetch", "git push"],
+    )
+    base.update(over)
+    return _caps(**base)
+
+
+def _capture_run_command(monkeypatch) -> dict:
+    seen: dict = {}
+
+    async def fake(command, root, **kwargs):
+        seen.update(kwargs)
+        return {"ok": True, "exit_code": 0, "stdout": "", "timed_out": False}
+
+    monkeypatch.setattr("botex.edge.runner.run_command", fake)
+    return seen
+
+
+def test_git_read_policy_narrows_allowlist_and_sets_flag(tmp_path, monkeypatch):
+    seen = _capture_run_command(monkeypatch)
+    res = _call(
+        _runner(tmp_path, _git_caps()),
+        "run_command",
+        {"command": "git status", "_exec_policy": {"git_read": True}},
+        task_id="edge_t_exec",
+    )
+    assert res["ok"] is True
+    assert seen["git_read"] is True
+    assert seen["allowlist"] == ["git"]
+    assert "git fetch" not in seen["deny_args"]
+    assert "git push" in seen["deny_args"]
+
+
+def test_git_read_policy_denies_mutating_git(tmp_path):
+    res = _call(
+        _runner(tmp_path, _git_caps()),
+        "run_command",
+        {"command": "git push origin main", "_exec_policy": {"git_read": True}},
+        task_id="edge_t_exec",
+    )
+    assert res["ok"] is False
+    assert "denied" in res["error"]
+
+
+def test_git_read_policy_requires_host_git_allowlist(tmp_path):
+    res = _call(
+        _runner(tmp_path, _git_caps(exec_allowlist=["python"])),
+        "run_command",
+        {"command": "git status", "_exec_policy": {"git_read": True}},
+        task_id="edge_t_exec",
+    )
+    assert res["ok"] is False
+    assert "not in the exec allowlist" in res["error"]
+
+
+def test_no_exec_policy_keeps_host_behavior(tmp_path, monkeypatch):
+    seen = _capture_run_command(monkeypatch)
+    _call(
+        _runner(tmp_path, _git_caps()),
+        "run_command",
+        {"command": "git status"},
+        task_id="edge_t_exec",
+    )
+    assert seen["git_read"] is False
+    assert seen["allowlist"] == ["git", "python"]
+    assert seen["deny_args"] == ["git fetch", "git push"]
+
+
+def test_non_dict_exec_policy_is_ignored(tmp_path, monkeypatch):
+    seen = _capture_run_command(monkeypatch)
+    _call(
+        _runner(tmp_path, _git_caps()),
+        "run_command",
+        {"command": "git status", "_exec_policy": "git_read"},
+        task_id="edge_t_exec",
+    )
+    assert seen["git_read"] is False
+    assert seen["allowlist"] == ["git", "python"]

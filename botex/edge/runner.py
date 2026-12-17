@@ -60,7 +60,7 @@ from botex.edge.host_os_driver import (
     fence_local_epoch,
     pdeathsig_preexec,
 )
-from botex.tools.exec_tools import run_command
+from botex.tools.exec_tools import GIT_READ_LIFTED_DENY_ARGS, git_only_allowlist, run_command
 from botex.tools.file_tools import (
     create_file,
     delete_file,
@@ -2316,11 +2316,24 @@ class EdgeRunner:
             max_out = int(out_arg) if out_arg else self.caps.max_output_bytes
         except (TypeError, ValueError):
             max_out = self.caps.max_output_bytes
+        # Cloud task exec narrowing (git_read review scope) rides in args under
+        # the engine-authoritative _exec_policy key. It may only NARROW the host
+        # ceiling — never widen it.
+        exec_policy = args.get("_exec_policy")
+        git_read = isinstance(exec_policy, dict) and bool(exec_policy.get("git_read"))
+        exec_allowlist = list(self.caps.exec_allowlist)
+        exec_deny_args = list(self.caps.exec_deny_args)
+        if git_read:
+            exec_allowlist = git_only_allowlist(exec_allowlist)
+            exec_deny_args = [
+                d for d in exec_deny_args if str(d).strip().lower() not in GIT_READ_LIFTED_DENY_ARGS
+            ]
         return await run_command(
             str(args.get("command", "")),
             root,
-            allowlist=self.caps.exec_allowlist,
-            deny_args=self.caps.exec_deny_args,
+            allowlist=exec_allowlist,
+            deny_args=exec_deny_args,
+            git_read=git_read,
             timeout_s=max(1, min(timeout_s, self.caps.exec_timeout_s)),
             max_output_bytes=max(1, min(max_out, self.caps.max_output_bytes)),
         )

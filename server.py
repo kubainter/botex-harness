@@ -95,6 +95,7 @@ from botex.core.blackbox import (
 from botex.core.blackbox import (
     record_incident as _record_incident,
 )
+from botex.core.capability_preflight import preflight_result_payload, preflight_task_capabilities
 from botex.core.events import EventKind, drop_emitter, get_emitter
 from botex.core.swarm_store import (
     get_active_leases as _get_active_leases,
@@ -159,11 +160,13 @@ from botex.server.task_store import (
 
 try:
     from botex.core.tool_executor import (
+        edge_executor_capability_ceiling,
         execution_host_metadata,
         is_edge_workspace_reference,
         resolve_edge_executor,
     )
 except ImportError:
+    edge_executor_capability_ceiling = None
     execution_host_metadata = None
     is_edge_workspace_reference = None
     resolve_edge_executor = None
@@ -823,6 +826,9 @@ async def start_task(
     verify_command: Annotated[
         str, Field(description="Allowlisted command that must pass before DONE.")
     ] = "",
+    requires_exec: Annotated[
+        bool, Field(description="Declare that the task requires command execution.")
+    ] = False,
     recipe: Annotated[
         str,
         Field(
@@ -885,6 +891,30 @@ async def start_task(
     unmappable = _workspace_unmappable_or_none(workspace_dir, edge_exec)
     if unmappable:
         return {**unmappable, "task_id": task_id, "origin": effective_origin}
+    edge_caps = (
+        edge_executor_capability_ceiling(edge_exec)
+        if edge_exec is not None and edge_executor_capability_ceiling is not None
+        else None
+    )
+    preflight = preflight_task_capabilities(
+        mode=mode,
+        allow_destructive=True if allow_destructive else None,
+        allow_exec=True if allow_exec else None,
+        allow_net=True if allow_net else None,
+        allow_git_read=True if allow_git_read else None,
+        verify_command=verify_command,
+        output_path=output_path,
+        recipe=recipe,
+        requires_exec=requires_exec,
+        edge_capabilities=edge_caps,
+    )
+    if not preflight.ok:
+        return {
+            **preflight_result_payload(preflight, task_id=""),
+            "queued": False,
+            "preflight": "ingress",
+            "origin": effective_origin,
+        }
     kwargs = {
         "task": task,
         "files": files,
@@ -910,6 +940,7 @@ async def start_task(
         "api_key": api_key,
         "output_path": output_path,
         "verify_command": verify_command,
+        "requires_exec": requires_exec,
         "recipe": recipe,
         "allow_non_zdr": allow_non_zdr,
         "allow_expensive_model": allow_expensive_model,
@@ -1119,6 +1150,9 @@ async def run_subagent(
     verify_command: Annotated[
         str, Field(description="Allowlisted command that must pass before DONE.")
     ] = "",
+    requires_exec: Annotated[
+        bool, Field(description="Declare that the task requires command execution.")
+    ] = False,
     recipe: Annotated[
         str,
         Field(
@@ -1197,6 +1231,34 @@ async def run_subagent(
             content=[TextContent(type="text", text=_format_result_text(unmappable))],
             structured_content=unmappable,
         )
+    edge_caps = (
+        edge_executor_capability_ceiling(edge_exec)
+        if edge_exec is not None and edge_executor_capability_ceiling is not None
+        else None
+    )
+    preflight = preflight_task_capabilities(
+        mode=mode,
+        allow_destructive=True if allow_destructive else None,
+        allow_exec=True if allow_exec else None,
+        allow_net=True if allow_net else None,
+        allow_git_read=True if allow_git_read else None,
+        verify_command=verify_command,
+        output_path=output_path,
+        recipe=recipe,
+        requires_exec=requires_exec,
+        edge_capabilities=edge_caps,
+    )
+    if not preflight.ok:
+        err_res = {
+            **_err_base,
+            **preflight_result_payload(preflight, task_id=edge_reject_id),
+        }
+        if execution_host_metadata is not None:
+            err_res["execution_host"] = execution_host_metadata(edge_exec, host_kind="cloud")
+        return CallToolResult(
+            content=[TextContent(type="text", text=_format_result_text(err_res))],
+            structured_content=err_res,
+        )
     # Edge workspaces are logical IDs — local checkpoints/offloads still need
     # a real dir, so fall back to the default workspace as local scratch.
     local_scratch = resolve_workspace("") if edge_exec is not None else None
@@ -1221,6 +1283,7 @@ async def run_subagent(
         net_allowed_hosts=net_allowed_hosts or None,
         net_allowed_urls=net_allowed_urls or None,
         verify_command=verify_command,
+        requires_exec=requires_exec,
         recipe=recipe,
         allow_non_zdr=True if allow_non_zdr else None,
         allow_expensive_model=True if allow_expensive_model else None,

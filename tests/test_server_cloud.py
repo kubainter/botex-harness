@@ -3936,3 +3936,207 @@ def test_reconnect_redispatch_flapping_and_manual_race_idempotent(tmp_path, monk
     r1, r2 = asyncio.run(_run_concurrent())
     total_dispatched = r1["dispatched"] + r2["dispatched"]
     assert total_dispatched == ["ord-067-flap-1"]
+
+
+# ---------------------------------------------------------------------------
+# Capability preflight ingress
+# ---------------------------------------------------------------------------
+
+
+def _cloud_preflight_payload(**overrides):
+    payload = {
+        "task": "capability preflight test",
+        "mode": "readonly",
+        "provider": "openrouter",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _cloud_worker_spawn_spy(spawns):
+    def spawn(task_id, req):
+        spawns.append((task_id, req))
+
+        async def noop():
+            return None
+
+        return noop()
+
+    return spawn
+
+
+def _cloud_engine_spy(calls):
+    async def fake_run_botex_task(**kwargs):
+        calls.append(kwargs)
+        return {"ok": True, "status": "DONE", "files_touched": [], "steps": 0}
+
+    return fake_run_botex_task
+
+
+def _enable_cloud_exec_preflight(monkeypatch):
+    import botex.core.capability_preflight as capability_preflight
+
+    base = capability_preflight.load_config()
+
+    def cfg_loader(reload=False):
+        return {
+            **base,
+            "exec": {**base.get("exec", {}), "enabled": True},
+        }
+
+    monkeypatch.setattr(capability_preflight, "load_config", cfg_loader)
+
+
+def _install_cloud_edge_session(device_id, workspace_id, capabilities):
+    rec = server_cloud.DeviceTokenRecord(
+        jti=f"jti-{device_id}",
+        device_id=device_id,
+        workspace_id=workspace_id,
+        digest_sha256="a" * 64,
+    )
+    sess = server_cloud._EdgeSession(
+        websocket=SimpleNamespace(),
+        token_record=rec,
+        device_id=device_id,
+        workspace_id=workspace_id,
+        capabilities=capabilities,
+    )
+    server_cloud._EDGE_SESSIONS[sess.session_key] = sess
+    return sess
+
+
+def _assert_cloud_preflight_detail_clean(detail):
+    serialized = json.dumps(detail).lower()
+    for fragment in ("c:\\", "users\\", ".env", "botex.config.json"):
+        assert fragment not in serialized
+
+
+@pytest.mark.parametrize(
+    ("overrides",),
+    [
+        ({"verify_command": "pytest -q"},),
+        ({"requires_exec": True},),
+        ({"recipe": "tdd"},),
+    ],
+)
+def test_cloud_preflight_rejects_impossible_local_tasks(client, monkeypatch, overrides):
+    before_tasks = set(server_cloud._TASKS)
+    before_idempotency = set(server_cloud._IDEMPOTENCY_CACHE)
+    worker_spawns = []
+    engine_calls = []
+    monkeypatch.setattr(server_cloud, "_run_task_worker", _cloud_worker_spawn_spy(worker_spawns))
+    monkeypatch.setattr(server_cloud, "run_botex_task", _cloud_engine_spy(engine_calls))
+
+    resp = client.post(
+        "/api/tasks",
+        json=_cloud_preflight_payload(**overrides),
+        headers={"Idempotency-Key": "preflightnegative"},
+    )
+
+    assert resp.status_code == 422
+    detail = resp.json()["detail"]
+    assert detail["status"] == "CONFIG_ERROR"
+    assert detail["failure_kind"] == "capability_missing"
+    assert detail["error_code"] == "capability_missing"
+    assert detail["task_id"] == ""
+    assert detail["cost_usd"] == 0.0
+    assert detail["prompt_tokens"] == 0
+    assert detail["completion_tokens"] == 0
+    _assert_cloud_preflight_detail_clean(detail)
+    assert set(server_cloud._TASKS) == before_tasks
+    assert set(server_cloud._IDEMPOTENCY_CACHE) == before_idempotency
+    assert not worker_spawns
+    assert not engine_calls
+
+
+def test_cloud_preflight_edge_requires_exec_rejected_before_queue(client, monkeypatch):
+    _enable_cloud_exec_preflight(monkeypatch)
+    before_tasks = set(server_cloud._TASKS)
+    worker_spawns = []
+    engine_calls = []
+    monkeypatch.setattr(server_cloud, "_run_task_worker", _cloud_worker_spawn_spy(worker_spawns))
+    monkeypatch.setattr(server_cloud, "run_botex_task", _cloud_engine_spy(engine_calls))
+    sess = _install_cloud_edge_session(
+        "hostprefexec",
+        "ws_abcd1234abcd",
+        {"allow_exec": False, "allowed_tools": []},
+    )
+    try:
+        resp = client.post(
+            "/api/tasks",
+            json=_cloud_preflight_payload(
+                mode="full",
+                requires_exec=True,
+                workspace_dir="edge://hostprefexec/ws_abcd1234abcd",
+            ),
+        )
+    finally:
+        server_cloud._EDGE_SESSIONS.pop(sess.session_key, None)
+
+    assert resp.status_code == 422
+    detail = resp.json()["detail"]
+    assert detail["error_code"] == "capability_missing"
+    assert detail["missing_capabilities"] == ["exec"]
+    assert detail["cost_usd"] == 0.0
+    assert detail["prompt_tokens"] == 0
+    assert detail["completion_tokens"] == 0
+    assert set(server_cloud._TASKS) == before_tasks
+    assert not worker_spawns
+    assert not engine_calls
+
+
+def test_cloud_preflight_edge_verify_command_fails_closed(client, monkeypatch):
+    _enable_cloud_exec_preflight(monkeypatch)
+    before_tasks = set(server_cloud._TASKS)
+    worker_spawns = []
+    engine_calls = []
+    monkeypatch.setattr(server_cloud, "_run_task_worker", _cloud_worker_spawn_spy(worker_spawns))
+    monkeypatch.setattr(server_cloud, "run_botex_task", _cloud_engine_spy(engine_calls))
+    sess = _install_cloud_edge_session(
+        "hostprefverify",
+        "ws_bcdef1234abc",
+        {"allow_exec": True, "allowed_tools": ["run_command"]},
+    )
+    try:
+        resp = client.post(
+            "/api/tasks",
+            json=_cloud_preflight_payload(
+                mode="full",
+                verify_command="pytest -q",
+                workspace_dir="edge://hostprefverify/ws_bcdef1234abc",
+            ),
+        )
+    finally:
+        server_cloud._EDGE_SESSIONS.pop(sess.session_key, None)
+
+    assert resp.status_code == 422
+    detail = resp.json()["detail"]
+    assert detail["error_code"] == "edge_verify_unsupported"
+    assert detail["cost_usd"] == 0.0
+    assert detail["prompt_tokens"] == 0
+    assert detail["completion_tokens"] == 0
+    assert set(server_cloud._TASKS) == before_tasks
+    assert not worker_spawns
+    assert not engine_calls
+
+
+def test_cloud_preflight_readonly_without_hard_requirement_preserves_queue(client, monkeypatch):
+    worker_spawns = []
+    monkeypatch.setattr(server_cloud, "_run_task_worker", _cloud_worker_spawn_spy(worker_spawns))
+    monkeypatch.setattr(server_cloud, "_save_task_persistent", lambda *args, **kwargs: None)
+
+    resp = client.post("/api/tasks", json=_cloud_preflight_payload())
+
+    assert resp.status_code == 202
+    data = resp.json()
+    task_id = data["task_id"]
+    try:
+        assert data["status"] == "QUEUED"
+        assert task_id in server_cloud._TASKS
+        assert server_cloud._TASKS[task_id]["request"]["requires_exec"] is False
+        assert len(worker_spawns) == 1
+    finally:
+        entry = server_cloud._TASKS.pop(task_id, None)
+        task = (entry or {}).get("async_task")
+        if task is not None and not task.done():
+            task.cancel()

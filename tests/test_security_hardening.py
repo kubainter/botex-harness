@@ -507,3 +507,19 @@ def test_readonly_still_rejects_full_exec():
 
     with _pt.raises(ValueError):
         resolve_capabilities("readonly", allow_exec=True)
+
+
+def test_git_only_allowlist_keeps_only_git_entries():
+    from botex.tools.exec_tools import _binary_name, git_only_allowlist
+
+    entries = ["git", "python", "git.exe", "npm"]
+    expected = [e for e in entries if _binary_name(e) == "git"]
+    assert git_only_allowlist(entries) == expected
+    assert "git" in expected and "python" not in expected
+    assert git_only_allowlist(["python", "npm"]) == []
+
+
+def test_git_read_lifted_deny_args_shape():
+    from botex.tools.exec_tools import GIT_READ_LIFTED_DENY_ARGS
+
+    assert GIT_READ_LIFTED_DENY_ARGS == {"git fetch", "git show", "git remote", "git tag"}
