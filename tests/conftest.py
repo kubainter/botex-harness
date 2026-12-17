@@ -123,12 +123,26 @@ def isolate_botex_test_env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch):
     except Exception:
         pass
 
+    try:
+        from botex.server.server_cloud import _GATEWAY_RATE_LIMITER
+
+        _GATEWAY_RATE_LIMITER.reset()
+    except Exception:
+        pass
+
     yield
 
     try:
         from botex.providers.rate_limiter import reset_rate_limiter
 
         reset_rate_limiter()
+    except Exception:
+        pass
+
+    try:
+        from botex.server.server_cloud import _GATEWAY_RATE_LIMITER
+
+        _GATEWAY_RATE_LIMITER.reset()
     except Exception:
         pass
 
