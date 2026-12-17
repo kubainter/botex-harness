@@ -513,3 +513,67 @@ async def test_engine_omits_exec_policy_for_full_exec(tmp_path: Path):
     await _run_exec_task(tmp_path, ex, forged, mode="full", allow_exec=True)
     assert ex.exec_args, "run_command never reached the executor"
     assert "_exec_policy" not in ex.exec_args[0]
+
+
+async def _run_max_turns_fallback_case(tmp_path: Path, command: str, **kwargs):
+    ex = _ExecRecorder()
+    clients = [
+        _ScriptedClient(
+            [
+                _make_response(
+                    tool_calls=[_make_tool_call("c1", "run_command", {"command": command})]
+                )
+            ]
+        ),
+        _ScriptedClient([_make_response("STATUS: DONE\nfallback review ok")]),
+    ]
+
+    def next_client(*_a, **_kw):
+        return clients.pop(0)
+
+    with (
+        patch.object(engine, "resolve_model_candidates", return_value=["model-a", "model-b"]),
+        patch.object(engine, "build_async_client", side_effect=next_client),
+        patch.object(engine, "check_model_price", return_value=(True, "")),
+        patch.object(engine, "check_model_tools", return_value=(True, "")),
+        patch.object(engine, "check_budget_limit", return_value=(False, 0.0)),
+        patch.object(engine, "log_run", return_value={"cost_usd": 0.0}),
+        patch.object(engine, "print_run_summary", return_value=None),
+        patch.object(engine, "load_config", side_effect=_exec_enabled_config),
+    ):
+        return await engine.run_botex_task(
+            task="Review the diff",
+            workspace_dir=str(tmp_path),
+            provider="openrouter",
+            api_key="test-or-key",
+            tool_executor=ex,
+            max_turns=1,
+            **kwargs,
+        )
+
+
+@pytest.mark.anyio
+async def test_git_read_status_allows_fallback_on_max_turns(tmp_path: Path):
+    res = await _run_max_turns_fallback_case(
+        tmp_path, "git status", mode="readonly", allow_git_read=True
+    )
+    assert res["status"] == "DONE"
+    assert len(res["attempts"]) == 2
+    assert res["attempts"][0]["status"] == "MAX_TURNS_REACHED"
+    assert res["attempts"][1]["status"] == "DONE"
+
+
+@pytest.mark.anyio
+async def test_git_read_fetch_blocks_fallback_on_max_turns(tmp_path: Path):
+    res = await _run_max_turns_fallback_case(
+        tmp_path, "git fetch origin", mode="readonly", allow_git_read=True
+    )
+    assert res["status"] == "MAX_TURNS_REACHED"
+    assert len(res["attempts"]) == 1
+
+
+@pytest.mark.anyio
+async def test_full_exec_blocks_fallback_on_max_turns(tmp_path: Path):
+    res = await _run_max_turns_fallback_case(tmp_path, "git status", mode="full", allow_exec=True)
+    assert res["status"] == "MAX_TURNS_REACHED"
+    assert len(res["attempts"]) == 1
