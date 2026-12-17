@@ -20,7 +20,7 @@ dependencies = [
     "fastapi>=0.100",
     # fastapi>=0.164 telemetry middleware breaks with otel 1.46.0
     # (get_logger signature) - cap until a compatible fastapi ships.
-    "opentelemetry-api>=1.44,<1.46",
+    "opentelemetry-api>=1.44,<1.47",
     "uvicorn>=0.20",
     "websockets>=12.0",
     "sse-starlette>=2.0",
