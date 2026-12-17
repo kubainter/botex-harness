@@ -11,6 +11,7 @@ share one explicit async execution & read-batching contract.
 from __future__ import annotations
 
 import asyncio
+import copy
 import importlib
 import inspect
 import re
@@ -157,6 +158,27 @@ def edge_executor_identity(executor: Optional["ToolExecutor"]) -> tuple[str, str
         getattr(executor, "workspace_id", "") or getattr(sess, "workspace_id", "") or ""
     ).strip()
     return (dev, ws)
+
+
+def edge_executor_capability_ceiling(
+    executor: Optional["ToolExecutor"],
+) -> Optional[Dict[str, Any]]:
+    """Return the advertised capability ceiling for an edge-identified executor."""
+    if executor is None:
+        return None
+    sess = getattr(executor, "_session", None)
+    dev, ws = edge_executor_identity(executor)
+    if sess is None and not (dev or ws):
+        return None
+    caps = getattr(sess, "capabilities", None)
+    if caps is None:
+        caps = getattr(executor, "capabilities", None)
+    if not isinstance(caps, dict):
+        return {}
+    try:
+        return copy.deepcopy(caps)
+    except Exception:
+        return dict(caps)
 
 
 def execution_host_metadata(

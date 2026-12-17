@@ -95,7 +95,7 @@ try:
     )
     from botex.skills.recipes import list_recipes, load_recipe
     from botex.skills.skills import format_skills_prompt_block, triage_skills_for_task
-    from botex.tools.exec_tools import GIT_READ_LIFTED_DENY_ARGS, command_policy_error, run_command
+    from botex.tools.exec_tools import GIT_READ_LIFTED_DENY_ARGS, run_command
     from botex.tools.file_tools import (
         create_file,
         delete_file,
@@ -126,6 +126,7 @@ try:
         resolve_mode_name,
         tool_allowed,
     )
+    from .capability_preflight import preflight_result_payload, preflight_task_capabilities
     from .context_guard import compact_verification_summary
     from .context_inclusion import DeterministicSignalGate as ContextCompressor
     from .contracts import (
@@ -147,7 +148,11 @@ try:
         persist_envfacts_lessons,
     )
     from .state import InFlightTaskState, clear_inflight_checkpoint, save_inflight_checkpoint
-    from .tool_executor import LocalToolExecutor, ToolExecutor
+    from .tool_executor import (
+        LocalToolExecutor,
+        ToolExecutor,
+        edge_executor_capability_ceiling,
+    )
 except (ImportError, ValueError):
     from analytics import (
         calculate_cost_usd,
@@ -170,6 +175,7 @@ except (ImportError, ValueError):
         resolve_mode_name,
         tool_allowed,
     )
+    from capability_preflight import preflight_result_payload, preflight_task_capabilities
     from config import (
         PROJECT_ROOT,
         engine_setting,
@@ -197,7 +203,7 @@ except (ImportError, ValueError):
         should_fallback,
     )
     from events import EventKind
-    from exec_tools import GIT_READ_LIFTED_DENY_ARGS, command_policy_error, run_command
+    from exec_tools import GIT_READ_LIFTED_DENY_ARGS, run_command
     from file_tools import (
         create_file,
         delete_file,
@@ -261,7 +267,11 @@ except (ImportError, ValueError):
         zdr_enforced,
     )
     from state import InFlightTaskState, clear_inflight_checkpoint, save_inflight_checkpoint
-    from tool_executor import LocalToolExecutor, ToolExecutor
+    from tool_executor import (
+        LocalToolExecutor,
+        ToolExecutor,
+        edge_executor_capability_ceiling,
+    )
 
     from skills import format_skills_prompt_block, triage_skills_for_task
 
@@ -1676,6 +1686,7 @@ async def run_botex_task(
     net_allowed_hosts: Optional[List[str]] = None,
     net_allowed_urls: Optional[List[str]] = None,
     verify_command: str = "",
+    requires_exec: bool = False,
     recipe: str = "",
     require_read_before_write: Optional[bool] = None,
     allow_non_zdr: Optional[bool] = None,
@@ -2056,6 +2067,7 @@ async def run_botex_task(
                         net_allowed_hosts=net_allowed_hosts,
                         net_allowed_urls=net_allowed_urls,
                         verify_command=verify_command,
+                        requires_exec=requires_exec,
                         recipe=recipe,
                         require_read_before_write=require_read_before_write,
                         allow_non_zdr=allow_non_zdr,
@@ -2570,6 +2582,7 @@ async def _run_botex_task_once_impl(
     net_allowed_hosts: Optional[List[str]] = None,
     net_allowed_urls: Optional[List[str]] = None,
     verify_command: str = "",
+    requires_exec: bool = False,
     recipe: str = "",
     require_read_before_write: Optional[bool] = None,
     allow_non_zdr: Optional[bool] = None,
@@ -2714,6 +2727,23 @@ async def _run_botex_task_once_impl(
             "files_touched": [],
             "steps": 0,
         }
+    cfg = load_config()
+    preflight = preflight_task_capabilities(
+        mode=mode,
+        allow_destructive=allow_destructive,
+        allow_exec=allow_exec,
+        allow_net=allow_net,
+        allow_git_read=allow_git_read,
+        verify_command=verify_command,
+        output_path=output_path,
+        recipe=recipe,
+        requires_exec=requires_exec,
+        edge_capabilities=edge_executor_capability_ceiling(tool_executor),
+        config=cfg,
+    )
+    if not preflight.ok:
+        return preflight_result_payload(preflight, task_id=task_id)
+
     # Capability modes: preset (mode/engine.default_mode/'edit') widened only
     # by explicit allow_* flags. Unknown modes fail closed.
     try:
@@ -2735,7 +2765,6 @@ async def _run_botex_task_once_impl(
         }
     # exec.enabled is a master switch in the config — without it the exec
     # capability cannot be granted by any mode, flag, or confirmation.
-    cfg = load_config()
     exec_enabled = bool(cfg.get("exec", {}).get("enabled"))
     if not exec_enabled:
         caps.discard(CAP_EXEC)
@@ -2773,43 +2802,6 @@ async def _run_botex_task_once_impl(
                 "files_touched": [],
                 "steps": 0,
             }
-    exec_cfg = cfg.get("exec", {})
-    if verify_command:
-        if not exec_enabled or CAP_EXEC not in caps:
-            return {
-                "ok": False,
-                "task_id": task_id,
-                "status": "CONFIG_ERROR",
-                "message": "verify_command requires exec.enabled=true and exec capability.",
-                "files_touched": [],
-                "steps": 0,
-            }
-        policy_error = command_policy_error(
-            verify_command,
-            allowlist=exec_cfg.get("allowlist", []),
-            deny_args=exec_cfg.get("deny_args", []),
-        )
-        if policy_error:
-            return {
-                "ok": False,
-                "task_id": task_id,
-                "status": "CONFIG_ERROR",
-                "message": f"Invalid verify_command: {policy_error}",
-                "files_touched": [],
-                "steps": 0,
-            }
-    if output_path and CAP_WRITE not in caps:
-        return {
-            "ok": False,
-            "task_id": task_id,
-            "status": "CONFIG_ERROR",
-            "message": (
-                f"output_path '{output_path}' requires a mutating mode (edit/destructive/full)."
-            ),
-            "files_touched": [],
-            "steps": 0,
-        }
-
     # Resolve the task contract before the prompt is built — DONE is only
     # accepted when the contract is verifiably fulfilled.
     resolved_mode = resolve_mode_name(mode)
