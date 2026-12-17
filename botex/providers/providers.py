@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import ipaddress
 import json
 import logging
 import os
@@ -597,13 +598,41 @@ def normalize_streaming_chunks(chunks: Sequence[Any], raw_model: str = "") -> No
     )
 
 
-def _exception_text_with_body(exc: BaseException) -> str:
+def _scrubbed_body_value(value: Any, _depth: int = 0) -> Any:
+    """Return a copy of a provider error body with every string masked.
+
+    ``exc.body`` is attached by the OpenAI SDK before any of our code runs,
+    so the only safe boundary is to sanitize at every serialization site.
+    Depth-capped to stay safe on adversarial nesting.
+    """
+    if _depth > 6:
+        return "[TRUNCATED]"
+    if isinstance(value, str):
+        return mask_secrets(value)[:4096]
+    if isinstance(value, dict):
+        return {str(k): _scrubbed_body_value(v, _depth + 1) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_scrubbed_body_value(v, _depth + 1) for v in value]
+    return value
+
+
+def _exc_body_json(exc: BaseException, max_chars: int = 1024) -> str:
+    """Persistence-safe JSON rendering of ``exc.body`` (secrets masked, URLs
+    stripped) for diagnostics; empty string when no body is present."""
+    from botex.tools.security import sanitize_error_text
+
     body = getattr(exc, "body", None)
+    if not body:
+        return ""
     try:
-        body_text = json.dumps(body, default=str) if body else ""
+        raw = json.dumps(_scrubbed_body_value(body), default=str)
     except (TypeError, ValueError):
-        body_text = str(body)
-    return f"{exc} {body_text}".lower()
+        raw = str(_scrubbed_body_value(body))
+    return sanitize_error_text(raw, max_len=max_chars)
+
+
+def _exception_text_with_body(exc: BaseException) -> str:
+    return f"{exc} {_exc_body_json(exc)}".lower()
 
 
 def normalize_api_error_shape(exc: BaseException) -> BaseException:
@@ -624,7 +653,7 @@ def normalize_api_error_shape(exc: BaseException) -> BaseException:
         status = getattr(exc, "status_code", None)
         detail = str(error.get("message") or repr({"error": error}))
         message = f"Error code: {status} - {detail}" if status is not None else detail
-        exc.body = error  # type: ignore[attr-defined]
+        exc.body = _scrubbed_body_value(error)  # type: ignore[attr-defined]
         exc.args = (message,)
         if hasattr(exc, "message"):
             exc.message = message  # type: ignore[attr-defined]
@@ -638,9 +667,60 @@ def sanitize_provider_error(exc: BaseException, max_chars: int = 1024) -> str:
     MCP responses and analytics — never contains secrets or raw payloads."""
     from botex.tools.security import coerce_text
 
-    text = coerce_text(mask_secrets(str(exc)))
+    parts = [mask_secrets(str(exc))]
+    body_text = _exc_body_json(exc, max_chars=384)
+    if body_text:
+        parts.append(body_text)
+    text = coerce_text(" | ".join(p for p in parts if p))
     if len(text) > max_chars:
         text = text[:max_chars] + "…"
+    return text
+
+
+def _is_loopback_hostname(host: str) -> bool:
+    h = (host or "").strip().lower().rstrip(".")
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def _validate_base_url(
+    raw_url: Any,
+    *,
+    provider_name: str = "",
+    cfg: Optional[Mapping] = None,
+) -> str:
+    """Fail-closed guard for provider endpoints.
+
+    Policy: ``https`` to any host, or ``http`` to loopback only. External
+    cleartext ``http`` requires ``allow_insecure_base_url: true`` in the provider
+    config — the API key is sent as a Bearer token to whatever this resolves to,
+    so an unvalidated ``base_url`` is a credential-forwarding primitive.
+    """
+    from botex.tools.security import SecurityError
+
+    text = str(raw_url or "").strip()
+    label = provider_name or "provider"
+    try:
+        parsed = urllib.parse.urlparse(text)
+        host = (parsed.hostname or "").lower()
+        has_userinfo = parsed.username is not None or parsed.password is not None
+    except ValueError as exc:
+        raise SecurityError(f"{label}: invalid base_url") from exc
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https") or not host:
+        raise SecurityError(f"{label}: base_url must be an http(s) URL with a host")
+    if has_userinfo:
+        raise SecurityError(f"{label}: base_url must not embed credentials")
+    if scheme == "http" and not _is_loopback_hostname(host):
+        if not (cfg or {}).get("allow_insecure_base_url"):
+            raise SecurityError(
+                f"{label}: http base_url to non-loopback host requires "
+                "allow_insecure_base_url in provider config"
+            )
     return text
 
 
@@ -656,7 +736,11 @@ class BaseProvider:
 
     @property
     def base_url(self) -> str:
-        return str(self.config.get("base_url") or self.default_base_url)
+        return _validate_base_url(
+            self.config.get("base_url") or self.default_base_url,
+            provider_name=self.name,
+            cfg=self.config,
+        )
 
     @property
     def api_key_env(self) -> str:
@@ -740,7 +824,11 @@ class BaseProvider:
         if client_factory is None:
             client_factory = _async_openai_factory()
         merged_cfg = {**self.config, **(provider_cfg or {})}
-        base_url = merged_cfg.get("base_url") or self.base_url
+        base_url = _validate_base_url(
+            merged_cfg.get("base_url") or self.base_url,
+            provider_name=self.name,
+            cfg=merged_cfg,
+        )
 
         send_headers = merged_cfg.get("attribution_headers")
         if send_headers is not None:
@@ -2056,8 +2144,8 @@ class CloudflareWorkersAIProvider(BaseProvider):
             # Keep the placeholder when unresolved so _require_account_id
             # can still detect the missing account id.
             if acct:
-                return raw.replace(self._ACCOUNT_ID_PLACEHOLDER, acct)
-        return raw
+                raw = raw.replace(self._ACCOUNT_ID_PLACEHOLDER, acct)
+        return _validate_base_url(raw, provider_name=self.name, cfg=self.config)
 
     def _account_id(self) -> str:
         cfg_id = str(self.config.get("account_id") or "").strip()
@@ -2296,7 +2384,11 @@ class GenericOpenAIProvider(BaseProvider):
 
     @property
     def base_url(self) -> str:
-        return str(self.config.get("base_url") or self._default_base_url)
+        return _validate_base_url(
+            self.config.get("base_url") or self._default_base_url,
+            provider_name=self.name,
+            cfg=self.config,
+        )
 
     @property
     def api_key_env(self) -> str:

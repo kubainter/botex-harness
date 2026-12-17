@@ -178,12 +178,16 @@ def status_code_of(exc: BaseException) -> Optional[int]:
 
 
 def _exc_text(exc: BaseException) -> str:
-    """Error text plus a serialized body for pattern scanning."""
+    """Error text plus a sanitized serialized body for pattern scanning."""
+    from botex.tools.security import sanitize_error_text
+
     body = getattr(exc, "body", None)
-    try:
-        body_text = json.dumps(body, default=str) if body else ""
-    except (TypeError, ValueError):
-        body_text = str(body)
+    body_text = ""
+    if body:
+        try:
+            body_text = sanitize_error_text(json.dumps(body, default=str), max_len=1024)
+        except (TypeError, ValueError):
+            body_text = sanitize_error_text(str(body), max_len=1024)
     return f"{exc} {body_text}"
 
 
