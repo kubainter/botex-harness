@@ -97,6 +97,7 @@ tmp/
 
 # Local diagnostic and personal scripts
 inspect_sessions.py
+/probe_*.py
 .coverage
 
 # Internal agent tracking & implementation status
