@@ -3050,6 +3050,7 @@ def test_mcp_tool_surface():
         "swarm_channel_create",
         "swarm_channel_messages",
         "swarm_channel_post",
+        "swarm_channel_finalize",
         "bot_consult",
         "bot_report_activity",
         "get_stats",

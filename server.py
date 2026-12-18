@@ -174,6 +174,9 @@ from botex.memory import (
 from botex.memory import (
     search_memory as _search_memory,
 )
+from botex.ops.curator.channel_synthesis import (
+    synthesize_channel as _synthesize_channel,
+)
 from botex.providers import ProviderRegistry, resolve_local_llm_base_url, sanitize_provider_error
 from botex.server.task_store import (
     load_task_persistent,
@@ -2315,6 +2318,27 @@ async def swarm_channel_post(
             }
         )
     return mask_secrets_recursive({"ok": True, "message": res})
+
+
+@mcp.tool()
+async def swarm_channel_finalize(
+    channel_id: Annotated[str, Field(description="Channel id.")],
+) -> dict[str, Any]:
+    """Synthesize a channel into the vault and close it."""
+    try:
+        res = await asyncio.to_thread(_synthesize_channel, channel_id)
+    except Exception as exc:
+        return {"ok": False, "error": coerce_text(mask_secrets(str(exc)))}
+    if not isinstance(res, dict) or res.get("ok") is not True:
+        err = res if isinstance(res, dict) else {}
+        return mask_secrets_recursive(
+            {
+                "ok": False,
+                "error": str(err.get("error") or "FINALIZE_FAILED"),
+                "channel_id": str(err.get("channel_id") or channel_id or ""),
+            }
+        )
+    return mask_secrets_recursive(res)
 
 
 @mcp.tool()

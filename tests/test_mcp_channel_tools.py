@@ -125,3 +125,49 @@ def test_post_unknown_channel_returns_not_found():
     res = asyncio.run(botex_server.swarm_channel_post("chan_missing", "devin", "hello"))
     assert res["ok"] is False
     assert res["error"] == "CHANNEL_NOT_FOUND"
+
+
+def test_finalize_channel_synthesizes_and_closes(monkeypatch, tmp_path: Path):
+    from botex import memory as mem_mod
+    from botex.ops.curator import channel_synthesis
+
+    global_dir = tmp_path / "global_mem"
+    global_dir.mkdir()
+    monkeypatch.setenv("BOTEX_GLOBAL_MEMORY_DIR", str(global_dir))
+    server_config.load_config(reload=True)
+    mem_mod.reset_memory_index_cache()
+    monkeypatch.setattr(channel_synthesis, "_generate_text", lambda prompt: None)
+    try:
+        _create()
+        asyncio.run(botex_server.swarm_channel_post("chan_alpha", "devin", "hello room"))
+        res = asyncio.run(botex_server.swarm_channel_finalize("chan_alpha"))
+        assert res["ok"] is True
+        assert res["already"] is False
+        assert res["memory_id"].startswith("mem_")
+        assert res["tier"] == "deterministic"
+        closed = asyncio.run(botex_server.swarm_channel_list(status="closed"))
+        assert closed["count"] == 1
+        assert closed["channels"][0]["channel_id"] == "chan_alpha"
+
+        again = asyncio.run(botex_server.swarm_channel_finalize("chan_alpha"))
+        assert again["ok"] is True
+        assert again["already"] is True
+        assert again["memory_id"] == res["memory_id"]
+    finally:
+        mem_mod.reset_memory_index_cache()
+        server_config.load_config(reload=True)
+
+
+def test_finalize_empty_channel_returns_channel_empty():
+    _create()
+    res = asyncio.run(botex_server.swarm_channel_finalize("chan_alpha"))
+    assert res["ok"] is False
+    assert res["error"] == "CHANNEL_EMPTY"
+    assert res["channel_id"] == "chan_alpha"
+
+
+def test_finalize_unknown_channel_returns_not_found():
+    res = asyncio.run(botex_server.swarm_channel_finalize("chan_missing"))
+    assert res["ok"] is False
+    assert res["error"] == "CHANNEL_NOT_FOUND"
+    assert res["channel_id"] == "chan_missing"
