@@ -2372,7 +2372,8 @@ def list_channels(
         out = [
             c
             for c in out
-            if query_tokens & set(_topic_tokens(str(c.get("name") or "") + " " + str(c.get("topic") or "")))
+            if query_tokens
+            & set(_topic_tokens(str(c.get("name") or "") + " " + str(c.get("topic") or "")))
         ]
     return out[:lim]
 
