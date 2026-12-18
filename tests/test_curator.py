@@ -2106,10 +2106,13 @@ async def test_mcp_save_memory_status_allowlist(tmp_path):
 @pytest.mark.anyio
 async def test_rest_post_memory_status_allowlist(tmp_path):
     """REST POST /api/memory accepts 'candidate' and falls back to 'active' for disallowed statuses."""
+    from starlette.requests import Request
+
     from botex.server.server_cloud import MemorySaveRequest, post_memory
 
     ws = tmp_path / "ws_rest_status"
     ws.mkdir(parents=True)
+    request = Request({"type": "http", "method": "POST", "path": "/api/memory", "headers": []})
 
     res_cand = await post_memory(
         MemorySaveRequest(
@@ -2119,7 +2122,8 @@ async def test_rest_post_memory_status_allowlist(tmp_path):
             memory_id="rest_cand",
             workspace_dir=str(ws),
             status="candidate",
-        )
+        ),
+        request,
     )
     assert res_cand["ok"] is True
     assert (
@@ -2137,7 +2141,8 @@ async def test_rest_post_memory_status_allowlist(tmp_path):
             memory_id="rest_bad",
             workspace_dir=str(ws),
             status="superseded",
-        )
+        ),
+        request,
     )
     assert res_bad["ok"] is True
     assert (

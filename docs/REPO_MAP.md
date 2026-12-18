@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 104 Python modules (`server.py` + `botex/`), 151 test files (`tests/`).
+- **Codebase footprint:** 104 Python modules (`server.py` + `botex/`), 153 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -25,8 +25,8 @@ targeted + integration tests.
 
 | Module | File | Imported By (modules) | Direct Tests |
 |---|---|---:|---:|
-| `botex.tools.security` | `botex/tools/security.py` | 48 | 11 |
-| `botex.server.config` | `botex/server/config.py` | 32 | 33 |
+| `botex.tools.security` | `botex/tools/security.py` | 48 | 12 |
+| `botex.server.config` | `botex/server/config.py` | 32 | 35 |
 | `botex.memory` | `botex/memory/__init__.py` | 12 | 29 |
 | `botex.memory.memory` | `botex/memory/memory.py` | 11 | 7 |
 | `botex.providers` | `botex/providers/__init__.py` | 10 | 19 |
@@ -36,7 +36,7 @@ targeted + integration tests.
 | `botex.providers.denylist` | `botex/providers/denylist.py` | 8 | 6 |
 | `botex.voice.types` | `botex/voice/types.py` | 8 | 10 |
 | `botex.providers.rate_limiter` | `botex/providers/rate_limiter.py` | 7 | 3 |
-| `botex.core.swarm_store` | `botex/core/swarm_store.py` | 6 | 18 |
+| `botex.core.swarm_store` | `botex/core/swarm_store.py` | 6 | 20 |
 
 ## Domain Dependencies
 
@@ -60,21 +60,21 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/core/__init__.py` | — | `test_blackbox_penal.py`, `test_brief_curator.py`, `test_candidate_skip.py`, `test_catalog_drift_integration.py`, +20 more |
+| `botex/core/__init__.py` | — | `test_blackbox_penal.py`, `test_brief_curator.py`, `test_candidate_skip.py`, `test_catalog_drift_integration.py`, +22 more |
 | `botex/core/approval.py` | `ActionStatus`, `TaskAbortedError`, `ApprovalPolicy`, `PendingAction`, `ApprovalManager`, `format_action_preview` | `test_approval.py`, `test_edge_delegation_api.py`, `test_server_cloud.py` |
-| `botex/core/blackbox.py` | `normalize_actor_id`, `normalize_workspace_id`, `record_incident`, `get_rap_sheet`, `format_rap_sheet_warning`, `format_audit_hint` | `test_blackbox_penal.py`, `test_chat_security.py`, `test_spiral_guard.py` |
+| `botex/core/blackbox.py` | `normalize_actor_id`, `normalize_workspace_id`, `record_incident`, `get_rap_sheet`, `get_blackbox_stats`, `format_rap_sheet_warning`, `+1 more` | `test_blackbox_penal.py`, `test_chat_security.py`, `test_spiral_guard.py`, `test_swarm_brief.py` |
 | `botex/core/bot_router.py` | `score_order_for_bot`, `resolve_target_harness`, `triage_order`, `auto_dispatch_decision` | `test_bot_router.py` |
 | `botex/core/capabilities.py` | `RiskLevel`, `ToolPolicy`, `resolve_mode_name`, `resolve_capabilities`, `tool_allowed`, `check_agency_policy`, `+1 more` | `test_approval.py`, `test_botex.py`, `test_security_hardening.py`, `test_worker_memory_tools.py` |
 | `botex/core/capability_preflight.py` | `CapabilityPreflightResult`, `preflight_task_capabilities`, `preflight_result_payload` | `test_capability_preflight.py`, `test_server.py`, `test_server_cloud.py` |
 | `botex/core/context_guard.py` | `guard_settings`, `smart_slice_output`, `sanitize_and_vault_output`, `read_scratchpad`, `compact_verification_summary` | `test_context_guard.py` |
 | `botex/core/context_inclusion.py` | `OutputNormalizer`, `DeterministicSignalGate`, `ContextKnapsack` | `test_context_inclusion.py` |
 | `botex/core/contracts.py` | `TaskContract`, `classify_api_error`, `should_fallback`, `resolve_task_contract`, `parse_structured_completion`, `format_handoff_response` | `test_approval.py`, `test_botex.py`, `test_circuit_breaker.py`, `test_google_provider_wire.py`, +3 more |
-| `botex/core/device_tokens.py` | `DeviceTokenRecord`, `DeviceTokenStore`, `default_device_token_store` | `test_device_tokens.py`, `test_edge_delegation_api.py`, `test_edge_integration.py`, `test_edge_qos_daemon.py`, +4 more |
+| `botex/core/device_tokens.py` | `DeviceTokenRecord`, `DeviceTokenStore`, `default_device_token_store` | `test_device_tokens.py`, `test_edge_delegation_api.py`, `test_edge_integration.py`, `test_edge_qos_daemon.py`, +5 more |
 | `botex/core/engine.py` | `TwoTierLifoStack`, `prune_tool_history`, `run_botex_task` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +23 more |
 | `botex/core/events.py` | `EventKind`, `TaskEventEmitter`, `get_emitter`, `emitter_or_none`, `drop_emitter` | `test_analytics.py`, `test_containment_recall_gate.py`, `test_events.py`, `test_security_hardening.py`, +2 more |
 | `botex/core/meta_harness.py` | `SpiralTracker`, `classify_task_taxonomy`, `is_infra_failure`, `get_relevant_meta_lessons`, `extract_meta_lesson`, `pack_lessons_within_budget`, `+4 more` | `test_meta_harness.py` |
 | `botex/core/state.py` | `CanonicalAgentTurn`, `InFlightTaskState`, `save_inflight_checkpoint`, `load_inflight_checkpoints`, `clear_inflight_checkpoint` | `test_context_inclusion.py`, `test_edge_ws_gateway.py`, `test_state_checkpoint.py` |
-| `botex/core/swarm_store.py` | `migrate_swarm_store`, `get_swarm_store_conn`, `close_swarm_store_dbs`, `register_bot`, `get_bot`, `list_bots`, `+44 more` | `test_brief_curator.py`, `test_candidate_skip.py`, `test_catalog_drift_integration.py`, `test_edge_qos_daemon.py`, +14 more |
+| `botex/core/swarm_store.py` | `migrate_swarm_store`, `get_swarm_store_conn`, `close_swarm_store_dbs`, `register_bot`, `get_bot`, `list_bots`, `+45 more` | `test_brief_curator.py`, `test_candidate_skip.py`, `test_catalog_drift_integration.py`, `test_edge_qos_daemon.py`, +16 more |
 | `botex/core/tool_executor.py` | `ToolExecutor`, `LocalToolExecutor`, `register_edge_executor_resolver`, `register_edge_workspace_registry`, `is_edge_workspace_reference`, `edge_executor_identity`, `+3 more` | `test_capability_preflight.py`, `test_edge_ws_gateway.py`, `test_engine_memory_handoff.py`, `test_tool_executor.py` |
 | `botex/core/tracing.py` | `NullSpan`, `get_tracer`, `get_current_trace_id`, `start_span`, `resolve_tracing_config`, `init_tracing` | `test_tracing.py`, `test_tracing_wiring.py` |
 | `botex/core/work_orders.py` | `WorkOrderStatus`, `VerifySpec`, `HandoffPolicy`, `CostLedger`, `AttemptRecord`, `WorkOrder`, `+6 more` | `test_order_redispatch.py`, `test_voice_conversation_cloud.py`, `test_work_order_supervisor.py` |
@@ -83,12 +83,12 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/edge/__init__.py` | — | `test_edge_brief_sync.py`, `test_edge_cli_daemon.py`, `test_edge_credentials.py`, `test_edge_delegation.py`, +3 more |
+| `botex/edge/__init__.py` | — | `test_edge_brief_sync.py`, `test_edge_cli_daemon.py`, `test_edge_credentials.py`, `test_edge_delegation.py`, +4 more |
 | `botex/edge/adapters.py` | `HarnessLimitsCollector`, `HarnessInventoryService`, `EpochCheckpointManager`, `normalize_limits_payload`, `discover_local_harnesses`, `check_harness_eligible`, `+6 more` | `test_edge_argv_dispatch.py`, `test_edge_harness_limits.py`, `test_edge_persona_injection.py`, `test_groq_cloudflare_providers.py`, +2 more |
 | `botex/edge/credentials.py` | `get_edge_credentials_dir`, `validate_credential_id`, `edge_token_path`, `extract_token_jti`, `save_edge_token`, `load_edge_token`, `+3 more` | `test_edge_cli_daemon.py`, `test_edge_credentials.py`, `test_edge_integration.py`, `test_edge_qos_daemon.py`, +1 more |
 | `botex/edge/delegation.py` | `DelegationError`, `EdgeSkillSpec`, `EdgeDelegationPolicy`, `EdgeDelegationHandler`, `validate_params`, `verify_skill_digest` | `test_edge_delegation.py` |
 | `botex/edge/host_os_driver.py` | `SingleInstanceLockError`, `SingleInstanceLock`, `WindowsJobGuard`, `HostOSDriver`, `default_swarm_home`, `kill_posix_process_group`, `+7 more` | `test_edge_runner.py`, `test_host_os_driver.py` |
-| `botex/edge/runner.py` | `EdgeActiveOrdersStore`, `EdgeOutboxBuffer`, `EdgeCapabilities`, `EdgeRunner`, `EdgeWorkspaceAgent`, `EdgeHostDaemon`, `+8 more` | `test_duplex_voice.py`, `test_edge_brief_sync.py`, `test_edge_cli_daemon.py`, `test_edge_integration.py`, +6 more |
+| `botex/edge/runner.py` | `EdgeActiveOrdersStore`, `EdgeOutboxBuffer`, `EdgeCapabilities`, `EdgeRunner`, `EdgeWorkspaceAgent`, `EdgeHostDaemon`, `+10 more` | `test_duplex_voice.py`, `test_edge_brief_sync.py`, `test_edge_cli_daemon.py`, `test_edge_integration.py`, +7 more |
 | `botex/edge/verify_gate.py` | `default_supervisor_ledger_path`, `build_clean_verify_env`, `scan_test_taint`, `append_supervisor_ledger`, `run_external_verify` | `test_verify_gate.py` |
 | `botex/edge/workspaces.py` | `get_host_workspaces_path`, `generate_workspace_id`, `generate_daemon_device_id`, `is_opaque_workspace_id`, `is_opaque_host_id`, `load_workspaces_registry`, `+9 more` | `test_edge_cli_daemon.py`, `test_edge_integration.py`, `test_edge_qos_daemon.py`, `test_edge_runner.py`, +2 more |
 
@@ -156,13 +156,13 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/server/__init__.py` | — | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_containment_recall_gate.py`, +18 more |
+| `botex/server/__init__.py` | — | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_containment_recall_gate.py`, +20 more |
 | `botex/server/chat.py` | `ChatMessage`, `ChatSession`, `ChatManager`, `build_chat_system_prompt`, `detect_system_prompt_leak`, `extract_voice_action_card`, `+4 more` | `test_chat.py`, `test_chat_error_observability.py`, `test_chat_security.py`, `test_rate_limiter.py`, +4 more |
-| `botex/server/config.py` | `WorkspaceOutOfBounds`, `is_cross_host_windows_path`, `get_mcp_client_origin`, `load_config`, `set_local_config`, `normalize_provider_name`, `+29 more` | `test_botex.py`, `test_brief_curator.py`, `test_challenger_m4_3.py`, `test_challenger_m5_empiric.py`, +29 more |
+| `botex/server/config.py` | `WorkspaceOutOfBounds`, `is_cross_host_windows_path`, `get_mcp_client_origin`, `load_config`, `set_local_config`, `normalize_provider_name`, `+29 more` | `test_botex.py`, `test_brief_curator.py`, `test_challenger_m4_3.py`, `test_challenger_m5_empiric.py`, +31 more |
 | `botex/server/i18n.py` | `detect_language`, `init_language`, `set_language`, `get_language`, `t` | — |
 | `botex/server/plugins.py` | `PluginError`, `PluginValidationError`, `PluginExecutionError`, `PluginExecutionTimeout`, `PluginPermissionError`, `BoteXPluginDefinition`, `+5 more` | `test_approval.py`, `test_plugins_creator.py` |
 | `botex/server/pwa_gate.py` | `issue_gate_cookie`, `verify_gate_cookie`, `gate_cookie_from_headers` | — |
-| `botex/server/server_cloud.py` | `TaskCreateRequest`, `ApprovalDecisionRequest`, `SentinelUnfreezeVerifyRequest`, `BlackboxIncidentRequest`, `MemorySaveRequest`, `ChatRequest`, `+124 more` | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_challenger_m7_empirical.py`, +29 more |
+| `botex/server/server_cloud.py` | `TaskCreateRequest`, `ApprovalDecisionRequest`, `SentinelUnfreezeVerifyRequest`, `BlackboxIncidentRequest`, `MemorySaveRequest`, `ChatRequest`, `+125 more` | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_challenger_m7_empirical.py`, +31 more |
 | `botex/server/task_store.py` | `save_task_persistent`, `load_task_persistent`, `load_tasks_persistent` | `test_server_cloud.py`, `test_server_f4_provenance.py`, `test_task_store.py` |
 | `botex/server/ui.py` | `colors_enabled`, `paint`, `title`, `accent`, `ok`, `warn`, `+3 more` | `test_botex.py` |
 
@@ -184,7 +184,7 @@ targeted + integration tests.
 | `botex/tools/file_tools.py` | `get_file_outline`, `read_file_lines`, `read_file`, `create_file`, `delete_file`, `move_file`, `+1 more` | `test_botex.py`, `test_patch_concurrency.py` |
 | `botex/tools/net_tools.py` | `resolve_net_scope`, `read_url`, `fetch_url` | `test_botex.py` |
 | `botex/tools/patch_engine.py` | `SnapshotManager`, `validate_syntax`, `apply_fuzzy_patch`, `apply_patch` | `test_botex.py`, `test_edge_runner.py`, `test_patch_concurrency.py`, `test_state_checkpoint.py` |
-| `botex/tools/security.py` | `SecurityError`, `mask_secrets`, `sanitize_error_text`, `exception_evidence`, `coerce_text`, `sanitize_identifier`, `+10 more` | `test_botex.py`, `test_credits_stress.py`, `test_edge_delegation.py`, `test_providers.py`, +7 more |
+| `botex/tools/security.py` | `SecurityError`, `mask_secrets`, `sanitize_error_text`, `exception_evidence`, `coerce_text`, `sanitize_identifier`, `+10 more` | `test_botex.py`, `test_credits_stress.py`, `test_edge_delegation.py`, `test_providers.py`, +8 more |
 | `botex/tools/vision.py` | `validate_image_safety`, `compute_dhash`, `hamming_distance`, `triage_visual_defect` | `test_vision_pipeline.py` |
 
 ### `botex.voice`
@@ -212,5 +212,5 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/__init__.py` | — | `test_botex.py`, `test_brief_curator.py`, `test_challenger_m7_concurrency.py`, `test_ct_hygiene.py`, +36 more |
-| `server.py` | `SubagentAttemptResult`, `SubagentTaskResult`, `mask_secrets_recursive`, `mask_stream_chunk`, `start_task`, `get_task_status`, `+34 more` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +35 more |
+| `botex/__init__.py` | — | `test_botex.py`, `test_brief_curator.py`, `test_challenger_m7_concurrency.py`, `test_ct_hygiene.py`, +38 more |
+| `server.py` | `SubagentAttemptResult`, `SubagentTaskResult`, `mask_secrets_recursive`, `mask_stream_chunk`, `start_task`, `get_task_status`, `+34 more` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +37 more |

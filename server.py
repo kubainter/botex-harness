@@ -11,11 +11,13 @@ optimization to any MCP-compatible client.
 
 import asyncio
 import atexit
+import copy
 import json
 import logging
 import os
 import re
 import sys
+import threading
 import time
 import uuid
 from collections import OrderedDict
@@ -90,6 +92,9 @@ from pydantic import Field
 from typing_extensions import TypedDict
 
 from botex.core.blackbox import (
+    get_blackbox_stats as _get_blackbox_stats,
+)
+from botex.core.blackbox import (
     get_rap_sheet as _get_rap_sheet,
 )
 from botex.core.blackbox import (
@@ -111,6 +116,9 @@ from botex.core.swarm_store import (
 )
 from botex.core.swarm_store import (
     get_channel as _get_channel,
+)
+from botex.core.swarm_store import (
+    get_channels_brief_summary as _get_channels_brief_summary,
 )
 from botex.core.swarm_store import (
     list_bots as _list_bots,
@@ -645,9 +653,156 @@ _SEEN_BRIEF_ETAGS_MAX = 4096
 _SEEN_BRIEF_ETAGS_TTL_S = 1800.0
 _SEEN_BRIEF_ETAGS: "OrderedDict[tuple[str, str], tuple[str, float]]" = OrderedDict()
 
+_SWARM_BRIEF_DIGEST_TTL_S = 120.0
+_SWARM_BRIEF_DIGEST_LOCK = threading.Lock()
+_SWARM_BRIEF_DIGEST_CACHE: Optional[tuple[float, dict[str, Any]]] = None
+_SWARM_BRIEF_DIGEST_REFRESHING = False
+
+
+def _reset_swarm_brief_digest_cache() -> None:
+    global _SWARM_BRIEF_DIGEST_CACHE, _SWARM_BRIEF_DIGEST_REFRESHING
+    with _SWARM_BRIEF_DIGEST_LOCK:
+        _SWARM_BRIEF_DIGEST_CACHE = None
+        _SWARM_BRIEF_DIGEST_REFRESHING = False
+
+
+def _prime_swarm_brief_digest_cache(digest: dict[str, Any]) -> None:
+    global _SWARM_BRIEF_DIGEST_CACHE
+    if not isinstance(digest, dict):
+        return
+    clean = {
+        "constitution": coerce_text(mask_secrets(str(digest.get("constitution") or "")))[:300],
+        "blackbox": {
+            str(k): int(v) for k, v in (digest.get("blackbox") or {}).items() if isinstance(v, int)
+        },
+        "channels_open": int(digest.get("channels_open") or 0),
+    }
+    with _SWARM_BRIEF_DIGEST_LOCK:
+        _SWARM_BRIEF_DIGEST_CACHE = (time.monotonic(), clean)
+
+
+_TRUSTED_CONSTITUTION_ORIGINS = frozenset({"human", "human-curated", "operator"})
+
+
+def _is_protected_constitution_note(ws: str, memory_id: str) -> bool:
+    mid = str(memory_id or "").strip()
+    if not mid:
+        return False
+    pinned = os.environ.get("BOTEX_SWARM_CONSTITUTION_ID", "").strip()
+    if pinned and mid == pinned:
+        return True
+    for sc in ("global", "local"):
+        try:
+            note = _read_memory(workspace_dir=ws, memory_id=mid, scope=sc)
+        except Exception:
+            continue
+        if not isinstance(note, dict) or not note.get("ok"):
+            continue
+        meta = note.get("metadata") if isinstance(note.get("metadata"), dict) else {}
+        tags = meta.get("tags") if isinstance(meta.get("tags"), list) else []
+        if any(str(t).strip().lower().lstrip("#") == "swarm-constitution" for t in tags):
+            return True
+    return False
+
+
+def _build_swarm_brief_digest() -> dict[str, Any]:
+    """Build compact (<500 B) Swarm Brief digest from vault, BlackBox, and channels."""
+    constitution = ""
+    ws_dir = resolve_workspace("")
+    pinned_const_id = os.environ.get("BOTEX_SWARM_CONSTITUTION_ID", "").strip()
+    try:
+        res = _search_memory(
+            workspace_dir=ws_dir,
+            tag="swarm-constitution",
+            scope="global",
+            project="swarm",
+        )
+        memories = res.get("memories") if isinstance(res, dict) else None
+        for cand in memories or []:
+            if not isinstance(cand, dict):
+                continue
+            cand_id = str(cand.get("id") or "")
+            if not cand_id or (pinned_const_id and cand_id != pinned_const_id):
+                continue
+            src = str(cand.get("source") or cand.get("origin") or "").strip().lower()
+            if not src:
+                note = _read_memory(
+                    workspace_dir=ws_dir,
+                    memory_id=cand_id,
+                    scope=str(cand.get("scope") or "global"),
+                )
+                meta = note.get("metadata") if isinstance(note, dict) and note.get("ok") else {}
+                src = str((meta or {}).get("source") or "").strip().lower()
+            if src not in _TRUSTED_CONSTITUTION_ORIGINS:
+                continue
+            raw = str(
+                cand.get("compiled_truth") or cand.get("content") or cand.get("preview") or ""
+            ).strip()
+            constitution = coerce_text(mask_secrets(" ".join(raw.split())))[:300]
+            break
+    except Exception:
+        constitution = ""
+
+    try:
+        stats = _get_blackbox_stats(workspace_id="", window_days=30)
+        bb_counts = {
+            str(k): int(v)
+            for k, v in (stats.get("counts_by_code") or {}).items()
+            if isinstance(v, int)
+        }
+    except Exception:
+        bb_counts = {}
+
+    try:
+        ch_summary = _get_channels_brief_summary(recent_limit=0)
+        open_channels = int(ch_summary.get("open") or 0)
+    except Exception:
+        open_channels = 0
+    return {
+        "constitution": constitution,
+        "blackbox": bb_counts,
+        "channels_open": open_channels,
+    }
+
+
+def _warm_swarm_brief_digest_cache() -> Optional[dict[str, Any]]:
+    """Populate the 120s piggyback digest cache synchronously; returns None on error."""
+    global _SWARM_BRIEF_DIGEST_REFRESHING
+    try:
+        digest = _build_swarm_brief_digest()
+        _prime_swarm_brief_digest_cache(digest)
+        return copy.deepcopy(digest)
+    except Exception:
+        logger.debug("swarm_brief_digest cache warm failed", exc_info=True)
+        return None
+    finally:
+        with _SWARM_BRIEF_DIGEST_LOCK:
+            _SWARM_BRIEF_DIGEST_REFRESHING = False
+
+
+def _get_warm_swarm_brief_digest(*, trigger_lazy_bg: bool = True) -> Optional[dict[str, Any]]:
+    """Return cached digest if warm; otherwise return None (non-blocking)."""
+    global _SWARM_BRIEF_DIGEST_REFRESHING
+    now_mono = time.monotonic()
+    with _SWARM_BRIEF_DIGEST_LOCK:
+        cached = _SWARM_BRIEF_DIGEST_CACHE
+        if cached is not None and (now_mono - cached[0]) < _SWARM_BRIEF_DIGEST_TTL_S:
+            return copy.deepcopy(cached[1])
+        should_spawn = (
+            trigger_lazy_bg
+            and not _SWARM_BRIEF_DIGEST_REFRESHING
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+        )
+        if should_spawn:
+            _SWARM_BRIEF_DIGEST_REFRESHING = True
+    if should_spawn:
+        threading.Thread(target=_warm_swarm_brief_digest_cache, daemon=True).start()
+    return None
+
 
 def _reset_seen_brief_etags() -> None:
     _SEEN_BRIEF_ETAGS.clear()
+    _reset_swarm_brief_digest_cache()
 
 
 def _record_turn_for_projects(projects: Any) -> None:
@@ -727,6 +882,9 @@ def _attach_swarm_visibility_piggyback(
         return payload
     guardians = _swarm_guardians()
     payload["swarm_guardians"] = guardians
+    digest = _get_warm_swarm_brief_digest()
+    if digest is not None:
+        payload["swarm_brief_digest"] = digest
     ns = str(namespace or "").strip()
     if ns:
         slugs = [g["slug"] for g in guardians if g["namespace"] == ns or g["slug"] == ns]
@@ -1371,6 +1529,11 @@ async def save_memory(
         if str(scope).strip().lower() == "global" and is_cross_host_windows_path(workspace_dir)
         else resolve_workspace(workspace_dir)
     )
+    if memory_id and await asyncio.to_thread(_is_protected_constitution_note, ws, memory_id):
+        return {
+            "ok": False,
+            "error": "SWARM_CONSTITUTION_PROTECTED: operator-only memory note.",
+        }
     res = _save_memory(
         workspace_dir=ws,
         title=title,
@@ -1690,8 +1853,14 @@ async def delete_memory(
     scope: Annotated[str, Field(description="local|global|all.")] = "local",
 ) -> dict[str, Any]:
     """Delete a Memory Vault entry by ID and clean its graph links."""
+    ws = resolve_workspace(workspace_dir)
+    if await asyncio.to_thread(_is_protected_constitution_note, ws, memory_id):
+        return {
+            "ok": False,
+            "error": "SWARM_CONSTITUTION_PROTECTED: operator-only memory note.",
+        }
     return _delete_memory(
-        workspace_dir=resolve_workspace(workspace_dir),
+        workspace_dir=ws,
         memory_id=memory_id,
         scope=scope,
     )
@@ -1736,6 +1905,11 @@ async def patch_memory_section(
     """Update or append a Markdown section in a memory note without altering frontmatter or other sections."""
     effective_origin = _resolve_call_origin(origin)
     ws = resolve_workspace(workspace_dir)
+    if await asyncio.to_thread(_is_protected_constitution_note, ws, memory_id):
+        return {
+            "ok": False,
+            "error": "SWARM_CONSTITUTION_PROTECTED: operator-only memory note.",
+        }
     res = _patch_memory_section(
         workspace_dir=ws,
         memory_id=memory_id,
