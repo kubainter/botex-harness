@@ -2022,16 +2022,12 @@ async def bot_report_activity(
 
 @mcp.tool()
 async def swarm_channel_list(
-    participant: Annotated[
-        str, Field(description="Optional participant slug filter (empty = all).")
-    ] = "",
-    status: Annotated[
-        str, Field(description="Optional status filter: open|closed (empty = all).")
-    ] = "",
-    topic: Annotated[str, Field(description="Optional topic keyword filter (empty = all).")] = "",
-    limit: Annotated[int, Field(description="Max channels to return (1-100).")] = 100,
+    participant: Annotated[str, Field(description="Participant filter.")] = "",
+    status: Annotated[str, Field(description="open|closed.")] = "",
+    topic: Annotated[str, Field(description="Topic filter.")] = "",
+    limit: Annotated[int, Field(description="Max 1-100.")] = 100,
 ) -> dict[str, Any]:
-    """List Swarm Channels (agent rooms); filter by participant, status, or topic keywords."""
+    """List Swarm Channels; filter by participant/status/topic."""
     try:
         clamped = max(1, min(int(100 if limit is None else limit), 100))
         rows = await asyncio.to_thread(
@@ -2048,20 +2044,14 @@ async def swarm_channel_list(
 
 @mcp.tool()
 async def swarm_channel_create(
-    channel_id: Annotated[
-        str, Field(description="Unique channel id (alphanumerics, underscore, hyphen; max 128).")
-    ],
-    name: Annotated[str, Field(description="Display name (max 128).")],
-    topic: Annotated[
-        str, Field(description="Topic (max 512); used for related-channel matching.")
-    ] = "",
-    participants: Annotated[
-        list[str], Field(description="Participant slugs (empty = any sender allowed per ACL).")
-    ] = [],  # noqa: B006  # FastMCP JSON schema default
+    channel_id: Annotated[str, Field(description="Unique id (max 128).")],
+    name: Annotated[str, Field(description="Name (max 128).")],
+    topic: Annotated[str, Field(description="Topic (max 512).")] = "",
+    participants: Annotated[list[str], Field(description="Participant slugs.")] = [],  # noqa: B006  # FastMCP JSON schema default
     acl_mode: Annotated[str, Field(description="participants|open.")] = "participants",
-    created_by: Annotated[str, Field(description="Operator or agent origin claim.")] = "",
+    created_by: Annotated[str, Field(description="Origin claim.")] = "",
 ) -> dict[str, Any]:
-    """Create a Swarm Channel (agent room). Returns 409-style error on duplicate channel_id."""
+    """Create a Swarm Channel; duplicate returns CHANNEL_EXISTS."""
     try:
         res = await asyncio.to_thread(
             _create_channel,
@@ -2087,11 +2077,11 @@ async def swarm_channel_create(
 @mcp.tool()
 async def swarm_channel_messages(
     channel_id: Annotated[str, Field(description="Channel id.")],
-    limit: Annotated[int, Field(description="Max messages (1-500).")] = 50,
-    before: Annotated[str, Field(description="created_at cursor: messages older than this.")] = "",
-    after: Annotated[str, Field(description="created_at cursor: messages newer than this.")] = "",
+    limit: Annotated[int, Field(description="Max (1-500).")] = 50,
+    before: Annotated[str, Field(description="Older cursor.")] = "",
+    after: Annotated[str, Field(description="Newer cursor.")] = "",
 ) -> dict[str, Any]:
-    """List a channel's messages (chronological); before/after are created_at cursors for paging."""
+    """List channel messages; created_at cursors for paging."""
     try:
         chan = await asyncio.to_thread(_get_channel, channel_id)
     except Exception as exc:
@@ -2122,23 +2112,13 @@ async def swarm_channel_messages(
 @mcp.tool()
 async def swarm_channel_post(
     channel_id: Annotated[str, Field(description="Channel id.")],
-    sender_slug: Annotated[
-        str,
-        Field(
-            description="Sender slug (must be in participants for acl_mode='participants' channels)."
-        ),
-    ],
-    content: Annotated[str, Field(description="Message body (max 8000 chars).")],
-    sender_origin: Annotated[str, Field(description="Origin claim, e.g. devin@kubai-pc.")] = "",
-    untrusted: Annotated[
-        bool, Field(description="True = stored inside the untrusted boundary tag (default).")
-    ] = True,
-    metadata: Annotated[
-        dict[str, Any],
-        Field(description="Optional structured metadata (max 4000 chars serialized)."),
-    ] = {},  # noqa: B006  # FastMCP JSON schema default
+    sender_slug: Annotated[str, Field(description="Sender slug (ACL).")],
+    content: Annotated[str, Field(description="Body (max 8000).")],
+    sender_origin: Annotated[str, Field(description="Origin claim.")] = "",
+    untrusted: Annotated[bool, Field(description="Untrusted tag (default).")] = True,
+    metadata: Annotated[dict[str, Any], Field(description="Metadata (max 4000).")] = {},  # noqa: B006  # FastMCP JSON schema default
 ) -> dict[str, Any]:
-    """Post a message to a Swarm Channel. Bodies are secret-masked and (by default) stored as untrusted."""
+    """Post a Swarm Channel message; secret-masked, untrusted."""
     try:
         res = await asyncio.to_thread(
             _post_channel_message,
