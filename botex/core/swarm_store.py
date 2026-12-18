@@ -2369,12 +2369,11 @@ def list_channels(
         out = [c for c in out if c.get("status") == clean_status]
     if topic is not None and str(topic).strip():
         query_tokens = set(_topic_tokens(str(topic)))
-        if query_tokens:
-            out = [
-                c
-                for c in out
-                if query_tokens & set(_topic_tokens(str(c.get("name") or "") + " " + str(c.get("topic") or "")))
-            ]
+        out = [
+            c
+            for c in out
+            if query_tokens & set(_topic_tokens(str(c.get("name") or "") + " " + str(c.get("topic") or "")))
+        ]
     return out[:lim]
 
 
