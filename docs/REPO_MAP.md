@@ -27,7 +27,7 @@ targeted + integration tests.
 |---|---|---:|---:|
 | `botex.tools.security` | `botex/tools/security.py` | 48 | 12 |
 | `botex.server.config` | `botex/server/config.py` | 32 | 35 |
-| `botex.memory` | `botex/memory/__init__.py` | 12 | 29 |
+| `botex.memory` | `botex/memory/__init__.py` | 12 | 30 |
 | `botex.memory.memory` | `botex/memory/memory.py` | 11 | 7 |
 | `botex.providers` | `botex/providers/__init__.py` | 10 | 19 |
 | `botex.providers.analytics` | `botex/providers/analytics.py` | 10 | 9 |
@@ -104,7 +104,7 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/memory/__init__.py` | — | `test_botex.py`, `test_challenger_m7_concurrency.py`, `test_context_guard.py`, `test_ct_hygiene.py`, +25 more |
+| `botex/memory/__init__.py` | — | `test_botex.py`, `test_challenger_m7_concurrency.py`, `test_context_guard.py`, `test_ct_hygiene.py`, +26 more |
 | `botex/memory/curator.py` | — | `test_curator.py` |
 | `botex/memory/embeddings.py` | `EmbeddingEngine`, `is_fastembed_available`, `get_engine`, `embed_text`, `embed_texts` | `test_embeddings.py` |
 | `botex/memory/memory.py` | `get_swarm_memory_dir`, `get_recall_config`, `extract_wikilinks`, `extract_implicit_links`, `reciprocal_rank_fusion`, `get_global_memory_dir`, `+18 more` | `test_challenger_m7_empirical.py`, `test_curator_f7.py`, `test_curator_taxonomy.py`, `test_e2e_contracts.py`, +3 more |
@@ -117,9 +117,9 @@ targeted + integration tests.
 | File | Key Public Symbols | Tests |
 |---|---|---|
 | `botex/ops/__init__.py` | — | `test_catalog_maintenance.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py`, `test_idle_layers_l1.py` |
-| `botex/ops/curator/__init__.py` | — | `test_brief_curator.py`, `test_catalog_maintenance.py`, `test_ct_hygiene.py`, `test_curator.py`, +10 more |
+| `botex/ops/curator/__init__.py` | — | `test_brief_curator.py`, `test_catalog_maintenance.py`, `test_ct_hygiene.py`, `test_curator.py`, +11 more |
 | `botex/ops/curator/brief_curator.py` | `is_brief_curator_inflight`, `refresh_bot_brief` | `test_brief_curator.py` |
-| `botex/ops/curator/channel_synthesis.py` | `synthesize_channel`, `run_channel_synthesis_once` | `test_swarm_channel_lifecycle.py` |
+| `botex/ops/curator/channel_synthesis.py` | `synthesize_channel`, `run_channel_synthesis_once` | `test_mcp_channel_tools.py`, `test_swarm_channel_lifecycle.py` |
 | `botex/ops/curator/ct_hygiene.py` | `run_ct_hygiene` | `test_ct_hygiene.py` |
 | `botex/ops/curator/curator_service.py` | `CuratorResult`, `CuratorLock`, `CuratorService`, `check_active_agent_tasks`, `get_curator_status`, `run_curation_async`, `+1 more` | `test_curator.py`, `test_curator_and_migration_f4.py`, `test_curator_f7.py`, `test_idle_layers_l1.py`, +2 more |
 | `botex/ops/curator/prompts.py` | `build_curator_user_prompt`, `build_recall_user_prompt`, `build_compiled_truth_user_prompt`, `build_recall_briefing_user_prompt` | `test_curator_and_migration_f4.py`, `test_recall_briefing.py`, `test_recall_curator.py` |
@@ -213,4 +213,4 @@ targeted + integration tests.
 | File | Key Public Symbols | Tests |
 |---|---|---|
 | `botex/__init__.py` | — | `test_botex.py`, `test_brief_curator.py`, `test_challenger_m7_concurrency.py`, `test_ct_hygiene.py`, +38 more |
-| `server.py` | `SubagentAttemptResult`, `SubagentTaskResult`, `mask_secrets_recursive`, `mask_stream_chunk`, `start_task`, `get_task_status`, `+34 more` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +37 more |
+| `server.py` | `SubagentAttemptResult`, `SubagentTaskResult`, `mask_secrets_recursive`, `mask_stream_chunk`, `start_task`, `get_task_status`, `+35 more` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +37 more |
