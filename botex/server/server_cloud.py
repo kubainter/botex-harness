@@ -17,6 +17,7 @@ Invariant: Single-worker process (workers=1) for in-memory state consistency.
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import hmac
 import json
@@ -94,6 +95,7 @@ from botex.config import (
     workspace_unmappable_result,
 )
 from botex.core import blackbox, work_orders
+from botex.core.blackbox import get_blackbox_stats
 from botex.core.bot_router import (
     AUTO_DISPATCH_ALLOWED_MODES,
     auto_dispatch_decision,
@@ -5541,6 +5543,155 @@ def _sanitize_channel_path_id(channel_id: str) -> str:
     return clean_chan
 
 
+# Static PreToolUse hard-ban identifiers mirrored from ~/.ai/scripts/swarm_guard.py
+_SWARM_HARD_BANS: Tuple[str, ...] = ("ZERO_ENV_ACCESS", "BOTEX_OOB_BYPASS")
+_SWARM_BRIEF_CACHE_TTL_S = 60.0
+_SWARM_BRIEF_CACHE_LOCK = threading.Lock()
+_SWARM_BRIEF_CACHE: Optional[Tuple[Tuple[str, str, str], float, Dict[str, Any]]] = None
+
+
+def _reset_swarm_brief_cache() -> None:
+    global _SWARM_BRIEF_CACHE
+    with _SWARM_BRIEF_CACHE_LOCK:
+        _SWARM_BRIEF_CACHE = None
+
+
+def _build_swarm_brief_payload() -> Dict[str, Any]:
+    """Assemble and TTL-cache the day-one Swarm Brief payload (60s TTL)."""
+    global _SWARM_BRIEF_CACHE
+    ws_dir = str(resolve_workspace(""))
+    cache_env_key = (
+        os.environ.get("BOTEX_SWARM_STORE_DB", ""),
+        os.environ.get("BOTEX_PENAL_DB_PATH", ""),
+        ws_dir,
+    )
+    now_mono = time.monotonic()
+    with _SWARM_BRIEF_CACHE_LOCK:
+        if (
+            _SWARM_BRIEF_CACHE is not None
+            and _SWARM_BRIEF_CACHE[0] == cache_env_key
+            and (now_mono - _SWARM_BRIEF_CACHE[1]) < _SWARM_BRIEF_CACHE_TTL_S
+        ):
+            return copy.deepcopy(_SWARM_BRIEF_CACHE[2])
+
+    guardians: List[Dict[str, Any]] = []
+    try:
+        bots = list_bots(status="active") or []
+    except Exception:
+        bots = []
+    for b in bots:
+        if not isinstance(b, dict):
+            continue
+        slug = str(b.get("slug") or "")
+        if not slug:
+            continue
+        guardians.append(
+            {
+                "slug": slug,
+                "namespace": str(b.get("namespace") or ""),
+                "role_desc": str(b.get("role_desc") or "")[:80],
+            }
+        )
+
+    note_id = ""
+    const_digest = ""
+    try:
+        res = search_memory(
+            workspace_dir=ws_dir,
+            tag="swarm-constitution",
+            scope="global",
+            project="swarm",
+        )
+        memories = res.get("memories") if isinstance(res, dict) else None
+        if memories and isinstance(memories[0], dict):
+            top = memories[0]
+            note_id = str(top.get("id") or "")
+            raw_text = str(
+                top.get("compiled_truth") or top.get("content") or top.get("preview") or ""
+            ).strip()
+            const_digest = coerce_text(mask_secrets(raw_text))[:600]
+    except Exception:
+        note_id = ""
+        const_digest = ""
+
+    bb_stats = get_blackbox_stats(workspace_id="", window_days=30)
+    counts_by_code = dict(bb_stats.get("counts_by_code") or {})
+    counts_by_severity = dict(bb_stats.get("counts_by_severity") or {})
+
+    try:
+        raw_channels = list_channels(limit=50) or []
+    except Exception:
+        raw_channels = []
+    total_channels = len(raw_channels)
+    open_channels = sum(
+        1 for c in raw_channels if isinstance(c, dict) and str(c.get("status") or "open") == "open"
+    )
+    named_channels = [
+        c
+        for c in raw_channels
+        if isinstance(c, dict)
+        and (str(c.get("topic") or "").strip() or str(c.get("name") or "").strip())
+    ]
+    named_channels.sort(
+        key=lambda c: str(c.get("updated_at") or c.get("created_at") or ""),
+        reverse=True,
+    )
+    recent_channels: List[Dict[str, Any]] = []
+    for c in named_channels[:5]:
+        item: Dict[str, Any] = {
+            "channel_id": str(c.get("channel_id") or "")[:64],
+            "name": str(c.get("name") or "")[:80],
+            "topic": str(c.get("topic") or "")[:160],
+        }
+        if "status" in c and c.get("status") is not None:
+            item["status"] = str(c.get("status") or "")[:32]
+        if "memory_id" in c and c.get("memory_id") is not None:
+            item["memory_id"] = str(c.get("memory_id") or "")[:64]
+        recent_channels.append(item)
+
+    body_for_hash: Dict[str, Any] = botex_server.mask_secrets_recursive(
+        {
+            "ok": True,
+            "swarm": {"host_hint": "", "vault": "scope=global project=swarm (cloud)"},
+            "guardians": guardians,
+            "constitution": {"note_id": note_id, "digest": const_digest},
+            "blackbox": {
+                "window_days": int(bb_stats.get("window_days", 30)),
+                "counts_by_code": counts_by_code,
+                "counts_by_severity": counts_by_severity,
+                "hard_bans": list(_SWARM_HARD_BANS),
+            },
+            "channels": {
+                "total": total_channels,
+                "open": open_channels,
+                "recent": recent_channels,
+            },
+        }
+    )
+    canonical = json.dumps(body_for_hash, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    etag = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+    payload: Dict[str, Any] = {
+        "ok": True,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "etag": etag,
+        "swarm": body_for_hash["swarm"],
+        "guardians": body_for_hash["guardians"],
+        "constitution": body_for_hash["constitution"],
+        "blackbox": body_for_hash["blackbox"],
+        "channels": body_for_hash["channels"],
+    }
+    with _SWARM_BRIEF_CACHE_LOCK:
+        _SWARM_BRIEF_CACHE = (cache_env_key, time.monotonic(), copy.deepcopy(payload))
+    return payload
+
+
+@app.get("/api/swarm/brief")
+async def get_swarm_brief_endpoint() -> Dict[str, Any]:
+    """Return the cached day-one Swarm Brief (guardians, constitution, BlackBox, channels)."""
+    payload = await asyncio.to_thread(_build_swarm_brief_payload)
+    return botex_server.mask_secrets_recursive(payload)
+
+
 @app.get("/api/swarm/channels")
 async def list_swarm_channels_endpoint(
     participant: Optional[str] = Query(default=None),
@@ -8338,16 +8489,22 @@ async def edge_bridge_websocket(websocket: WebSocket) -> None:
                         "last_seen": hello.get("last_seen"),
                     },
                 )
-        await session.send_frame(
-            {
-                "type": "hello_ack",
-                "device_id": session.device_id,
-                "workspace_id": session.workspace_id,
-                "server_version": _BOTEX_VERSION,
-                "min_client_version": "2.1.0",
-                "heartbeat_s": int(_EDGE_PING_INTERVAL_S),
-            }
-        )
+        hello_ack_frame: Dict[str, Any] = {
+            "type": "hello_ack",
+            "device_id": session.device_id,
+            "workspace_id": session.workspace_id,
+            "server_version": _BOTEX_VERSION,
+            "min_client_version": "2.1.0",
+            "heartbeat_s": int(_EDGE_PING_INTERVAL_S),
+        }
+        preload_swarm_brief: Optional[Dict[str, Any]] = None
+        try:
+            preload_swarm_brief = await asyncio.to_thread(_build_swarm_brief_payload)
+            if isinstance(preload_swarm_brief, dict):
+                hello_ack_frame["swarm_brief"] = preload_swarm_brief
+        except Exception:
+            logger.debug("Failed building swarm_brief preload for hello_ack", exc_info=True)
+        await session.send_frame(hello_ack_frame)
         try:
             await deliver_pending_host_fences(session)
         except Exception:
@@ -8362,7 +8519,10 @@ async def edge_bridge_websocket(websocket: WebSocket) -> None:
             ]
             initial_sync = [*initial_briefs, *tombstones]
             if initial_sync:
-                await session.send_frame({"type": "brief_sync", "bots": initial_sync})
+                sync_frame: Dict[str, Any] = {"type": "brief_sync", "bots": initial_sync}
+                if isinstance(preload_swarm_brief, dict):
+                    sync_frame["swarm_brief"] = preload_swarm_brief
+                await session.send_frame(sync_frame)
         except Exception:
             logger.debug("Failed sending initial brief_sync after hello_ack", exc_info=True)
         while True:

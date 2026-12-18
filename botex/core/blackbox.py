@@ -30,7 +30,7 @@ import sqlite3
 import threading
 import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from botex.server.config import resolve_workspace
 from botex.tools.security import mask_secrets
@@ -312,6 +312,62 @@ def get_rap_sheet(
     result["counts_by_severity"] = counts_by_severity
     result["incidents"] = incidents
     return result
+
+
+def get_blackbox_stats(
+    workspace_id: str = "",
+    window_days: int = 30,
+    db_path: Optional[Path] = None,
+) -> dict[str, Any]:
+    """Aggregate violation counts across actors/workspaces (no evidence text).
+
+    Used by the day-one Swarm Brief; never returns evidence snippets.
+    """
+    window_days = max(1, min(int(window_days), 365))
+    empty: dict[str, Any] = {
+        "window_days": window_days,
+        "counts_by_code": {},
+        "counts_by_severity": {},
+        "total_incidents": 0,
+    }
+    try:
+        norm_ws = normalize_workspace_id(workspace_id)
+    except ValueError:
+        return empty
+    resolved_db = Path(db_path) if db_path is not None else _resolve_db_path()
+    if not resolved_db.exists():
+        return empty
+    clauses = [_windowed_clause()]
+    params: list[Any] = [f"-{window_days} days"]
+    if norm_ws:
+        clauses.append("workspace_id = ?")
+        params.append(norm_ws)
+    try:
+        rows = _fetch_windowed(
+            resolved_db,
+            "SELECT violation_code, severity FROM agent_incidents WHERE " + " AND ".join(clauses),
+            params,
+        )
+    except (OSError, sqlite3.Error):
+        return empty
+    counts_by_code: dict[str, int] = {}
+    counts_by_severity: dict[str, int] = {}
+    total = 0
+    for row in rows:
+        rcode = VIOLATION_CODES.get(str(row["violation_code"]))
+        if rcode is None:
+            continue
+        total += 1
+        counts_by_code[rcode] = counts_by_code.get(rcode, 0) + 1
+        rsev = SEVERITIES.get(str(row["severity"]))
+        if rsev is not None:
+            counts_by_severity[rsev] = counts_by_severity.get(rsev, 0) + 1
+    return {
+        "window_days": window_days,
+        "counts_by_code": counts_by_code,
+        "counts_by_severity": counts_by_severity,
+        "total_incidents": total,
+    }
 
 
 def _fetch_windowed(

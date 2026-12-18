@@ -11,11 +11,13 @@ optimization to any MCP-compatible client.
 
 import asyncio
 import atexit
+import copy
 import json
 import logging
 import os
 import re
 import sys
+import threading
 import time
 import uuid
 from collections import OrderedDict
@@ -89,6 +91,9 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import Field
 from typing_extensions import TypedDict
 
+from botex.core.blackbox import (
+    get_blackbox_stats as _get_blackbox_stats,
+)
 from botex.core.blackbox import (
     get_rap_sheet as _get_rap_sheet,
 )
@@ -645,9 +650,108 @@ _SEEN_BRIEF_ETAGS_MAX = 4096
 _SEEN_BRIEF_ETAGS_TTL_S = 1800.0
 _SEEN_BRIEF_ETAGS: "OrderedDict[tuple[str, str], tuple[str, float]]" = OrderedDict()
 
+_SWARM_BRIEF_DIGEST_TTL_S = 120.0
+_SWARM_BRIEF_DIGEST_LOCK = threading.Lock()
+_SWARM_BRIEF_DIGEST_CACHE: Optional[tuple[float, dict[str, Any]]] = None
+_SWARM_BRIEF_DIGEST_REFRESHING = False
+
+
+def _reset_swarm_brief_digest_cache() -> None:
+    global _SWARM_BRIEF_DIGEST_CACHE, _SWARM_BRIEF_DIGEST_REFRESHING
+    with _SWARM_BRIEF_DIGEST_LOCK:
+        _SWARM_BRIEF_DIGEST_CACHE = None
+        _SWARM_BRIEF_DIGEST_REFRESHING = False
+
+
+def _prime_swarm_brief_digest_cache(digest: dict[str, Any]) -> None:
+    global _SWARM_BRIEF_DIGEST_CACHE
+    if not isinstance(digest, dict):
+        return
+    clean = {
+        "constitution": coerce_text(mask_secrets(str(digest.get("constitution") or "")))[:300],
+        "blackbox": {
+            str(k): int(v) for k, v in (digest.get("blackbox") or {}).items() if isinstance(v, int)
+        },
+        "channels_open": int(digest.get("channels_open") or 0),
+    }
+    with _SWARM_BRIEF_DIGEST_LOCK:
+        _SWARM_BRIEF_DIGEST_CACHE = (time.monotonic(), clean)
+
+
+def _build_swarm_brief_digest() -> dict[str, Any]:
+    """Build compact (<500 B) Swarm Brief digest from vault, BlackBox, and channels."""
+    constitution = ""
+    try:
+        res = _search_memory(
+            workspace_dir=resolve_workspace(""),
+            tag="swarm-constitution",
+            scope="global",
+            project="swarm",
+        )
+        memories = res.get("memories") if isinstance(res, dict) else None
+        if memories and isinstance(memories[0], dict):
+            top = memories[0]
+            raw = str(
+                top.get("compiled_truth") or top.get("content") or top.get("preview") or ""
+            ).strip()
+            constitution = coerce_text(mask_secrets(" ".join(raw.split())))[:300]
+    except Exception:
+        constitution = ""
+
+    stats = _get_blackbox_stats(workspace_id="", window_days=30)
+    bb_counts = {
+        str(k): int(v) for k, v in (stats.get("counts_by_code") or {}).items() if isinstance(v, int)
+    }
+
+    channels = _list_channels(limit=50) or []
+    open_channels = sum(
+        1 for c in channels if isinstance(c, dict) and str(c.get("status") or "open") == "open"
+    )
+    return {
+        "constitution": constitution,
+        "blackbox": bb_counts,
+        "channels_open": open_channels,
+    }
+
+
+def _warm_swarm_brief_digest_cache() -> Optional[dict[str, Any]]:
+    """Populate the 120s piggyback digest cache synchronously; returns None on error."""
+    global _SWARM_BRIEF_DIGEST_REFRESHING
+    try:
+        digest = _build_swarm_brief_digest()
+        _prime_swarm_brief_digest_cache(digest)
+        return copy.deepcopy(digest)
+    except Exception:
+        logger.debug("swarm_brief_digest cache warm failed", exc_info=True)
+        return None
+    finally:
+        with _SWARM_BRIEF_DIGEST_LOCK:
+            _SWARM_BRIEF_DIGEST_REFRESHING = False
+
+
+def _get_warm_swarm_brief_digest(*, trigger_lazy_bg: bool = True) -> Optional[dict[str, Any]]:
+    """Return cached digest if warm; otherwise return None (non-blocking)."""
+    global _SWARM_BRIEF_DIGEST_REFRESHING
+    now_mono = time.monotonic()
+    with _SWARM_BRIEF_DIGEST_LOCK:
+        cached = _SWARM_BRIEF_DIGEST_CACHE
+        if cached is not None and (now_mono - cached[0]) < _SWARM_BRIEF_DIGEST_TTL_S:
+            return copy.deepcopy(cached[1])
+        should_spawn = (
+            trigger_lazy_bg
+            and not _SWARM_BRIEF_DIGEST_REFRESHING
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+        )
+        if should_spawn:
+            _SWARM_BRIEF_DIGEST_REFRESHING = True
+    if should_spawn:
+        threading.Thread(target=_warm_swarm_brief_digest_cache, daemon=True).start()
+    return None
+
 
 def _reset_seen_brief_etags() -> None:
     _SEEN_BRIEF_ETAGS.clear()
+    _reset_swarm_brief_digest_cache()
 
 
 def _record_turn_for_projects(projects: Any) -> None:
@@ -727,6 +831,9 @@ def _attach_swarm_visibility_piggyback(
         return payload
     guardians = _swarm_guardians()
     payload["swarm_guardians"] = guardians
+    digest = _get_warm_swarm_brief_digest()
+    if digest is not None:
+        payload["swarm_brief_digest"] = digest
     ns = str(namespace or "").strip()
     if ns:
         slugs = [g["slug"] for g in guardians if g["namespace"] == ns or g["slug"] == ns]
