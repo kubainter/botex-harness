@@ -2378,6 +2378,43 @@ def list_channels(
     return out[:lim]
 
 
+def get_channels_brief_summary(
+    *,
+    recent_limit: int = 5,
+    db_path: Optional[Path] = None,
+) -> dict:
+    """Return exact total/open channel counts and newest-updated named rooms."""
+    lim = max(0, min(_coerce_int(recent_limit, 5), 50))
+    conn = get_swarm_store_conn(db_path)
+    counts_row = conn.execute(
+        "SELECT COUNT(*) AS total,"
+        " COALESCE(SUM(CASE WHEN COALESCE(status, 'open') = 'open' THEN 1 ELSE 0 END), 0) AS open_cnt"
+        " FROM channels;"
+    ).fetchone()
+    total = int(counts_row["total"] or 0) if counts_row is not None else 0
+    open_cnt = int(counts_row["open_cnt"] or 0) if counts_row is not None else 0
+    recent: list[dict] = []
+    if lim > 0:
+        rows = conn.execute(
+            "SELECT channel_id, name, topic, status, memory_id FROM channels"
+            " WHERE TRIM(COALESCE(topic, '')) != '' OR TRIM(COALESCE(name, '')) != ''"
+            " ORDER BY COALESCE(updated_at, created_at) DESC, channel_id DESC LIMIT ?;",
+            (lim,),
+        ).fetchall()
+        for r in rows:
+            item: dict = {
+                "channel_id": str(r["channel_id"] or "")[:64],
+                "name": str(r["name"] or "")[:80],
+                "topic": str(r["topic"] or "")[:160],
+            }
+            if r["status"] is not None:
+                item["status"] = str(r["status"] or "")[:32]
+            if r["memory_id"] is not None:
+                item["memory_id"] = str(r["memory_id"] or "")[:64]
+            recent.append(item)
+    return {"total": total, "open": open_cnt, "recent": recent}
+
+
 def post_channel_message(
     channel_id: str,
     sender_slug: str,

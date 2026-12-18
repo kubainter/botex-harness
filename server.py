@@ -118,6 +118,9 @@ from botex.core.swarm_store import (
     get_channel as _get_channel,
 )
 from botex.core.swarm_store import (
+    get_channels_brief_summary as _get_channels_brief_summary,
+)
+from botex.core.swarm_store import (
     list_bots as _list_bots,
 )
 from botex.core.swarm_store import (
@@ -678,35 +681,83 @@ def _prime_swarm_brief_digest_cache(digest: dict[str, Any]) -> None:
         _SWARM_BRIEF_DIGEST_CACHE = (time.monotonic(), clean)
 
 
+_TRUSTED_CONSTITUTION_ORIGINS = frozenset({"human", "human-curated", "operator"})
+
+
+def _is_protected_constitution_note(ws: str, memory_id: str) -> bool:
+    mid = str(memory_id or "").strip()
+    if not mid:
+        return False
+    pinned = os.environ.get("BOTEX_SWARM_CONSTITUTION_ID", "").strip()
+    if pinned and mid == pinned:
+        return True
+    for sc in ("global", "local"):
+        try:
+            note = _read_memory(workspace_dir=ws, memory_id=mid, scope=sc)
+        except Exception:
+            continue
+        if not isinstance(note, dict) or not note.get("ok"):
+            continue
+        meta = note.get("metadata") if isinstance(note.get("metadata"), dict) else {}
+        tags = meta.get("tags") if isinstance(meta.get("tags"), list) else []
+        if any(str(t).strip().lower().lstrip("#") == "swarm-constitution" for t in tags):
+            return True
+    return False
+
+
 def _build_swarm_brief_digest() -> dict[str, Any]:
     """Build compact (<500 B) Swarm Brief digest from vault, BlackBox, and channels."""
     constitution = ""
+    ws_dir = resolve_workspace("")
+    pinned_const_id = os.environ.get("BOTEX_SWARM_CONSTITUTION_ID", "").strip()
     try:
         res = _search_memory(
-            workspace_dir=resolve_workspace(""),
+            workspace_dir=ws_dir,
             tag="swarm-constitution",
             scope="global",
             project="swarm",
         )
         memories = res.get("memories") if isinstance(res, dict) else None
-        if memories and isinstance(memories[0], dict):
-            top = memories[0]
+        for cand in memories or []:
+            if not isinstance(cand, dict):
+                continue
+            cand_id = str(cand.get("id") or "")
+            if not cand_id or (pinned_const_id and cand_id != pinned_const_id):
+                continue
+            src = str(cand.get("source") or cand.get("origin") or "").strip().lower()
+            if not src:
+                note = _read_memory(
+                    workspace_dir=ws_dir,
+                    memory_id=cand_id,
+                    scope=str(cand.get("scope") or "global"),
+                )
+                meta = note.get("metadata") if isinstance(note, dict) and note.get("ok") else {}
+                src = str((meta or {}).get("source") or "").strip().lower()
+            if src not in _TRUSTED_CONSTITUTION_ORIGINS:
+                continue
             raw = str(
-                top.get("compiled_truth") or top.get("content") or top.get("preview") or ""
+                cand.get("compiled_truth") or cand.get("content") or cand.get("preview") or ""
             ).strip()
             constitution = coerce_text(mask_secrets(" ".join(raw.split())))[:300]
+            break
     except Exception:
         constitution = ""
 
-    stats = _get_blackbox_stats(workspace_id="", window_days=30)
-    bb_counts = {
-        str(k): int(v) for k, v in (stats.get("counts_by_code") or {}).items() if isinstance(v, int)
-    }
+    try:
+        stats = _get_blackbox_stats(workspace_id="", window_days=30)
+        bb_counts = {
+            str(k): int(v)
+            for k, v in (stats.get("counts_by_code") or {}).items()
+            if isinstance(v, int)
+        }
+    except Exception:
+        bb_counts = {}
 
-    channels = _list_channels(limit=50) or []
-    open_channels = sum(
-        1 for c in channels if isinstance(c, dict) and str(c.get("status") or "open") == "open"
-    )
+    try:
+        ch_summary = _get_channels_brief_summary(recent_limit=0)
+        open_channels = int(ch_summary.get("open") or 0)
+    except Exception:
+        open_channels = 0
     return {
         "constitution": constitution,
         "blackbox": bb_counts,
@@ -1478,6 +1529,11 @@ async def save_memory(
         if str(scope).strip().lower() == "global" and is_cross_host_windows_path(workspace_dir)
         else resolve_workspace(workspace_dir)
     )
+    if memory_id and await asyncio.to_thread(_is_protected_constitution_note, ws, memory_id):
+        return {
+            "ok": False,
+            "error": "SWARM_CONSTITUTION_PROTECTED: operator-only memory note.",
+        }
     res = _save_memory(
         workspace_dir=ws,
         title=title,
@@ -1797,8 +1853,14 @@ async def delete_memory(
     scope: Annotated[str, Field(description="local|global|all.")] = "local",
 ) -> dict[str, Any]:
     """Delete a Memory Vault entry by ID and clean its graph links."""
+    ws = resolve_workspace(workspace_dir)
+    if await asyncio.to_thread(_is_protected_constitution_note, ws, memory_id):
+        return {
+            "ok": False,
+            "error": "SWARM_CONSTITUTION_PROTECTED: operator-only memory note.",
+        }
     return _delete_memory(
-        workspace_dir=resolve_workspace(workspace_dir),
+        workspace_dir=ws,
         memory_id=memory_id,
         scope=scope,
     )
@@ -1843,6 +1905,11 @@ async def patch_memory_section(
     """Update or append a Markdown section in a memory note without altering frontmatter or other sections."""
     effective_origin = _resolve_call_origin(origin)
     ws = resolve_workspace(workspace_dir)
+    if await asyncio.to_thread(_is_protected_constitution_note, ws, memory_id):
+        return {
+            "ok": False,
+            "error": "SWARM_CONSTITUTION_PROTECTED: operator-only memory note.",
+        }
     res = _patch_memory_section(
         workspace_dir=ws,
         memory_id=memory_id,

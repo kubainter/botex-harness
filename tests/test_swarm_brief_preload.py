@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,8 @@ import botex.server.server_cloud as server_cloud
 import server as botex_server
 from botex.core import swarm_store
 from botex.core.device_tokens import DeviceTokenStore
+from botex.edge import EdgeCapabilities, EdgeRunner
+from botex.edge.runner import get_local_swarm_cache_dir
 from botex.server import config as server_config
 from botex.server.server_cloud import _EDGE_SESSIONS, _GATEWAY_RATE_LIMITER, app
 
@@ -92,6 +95,31 @@ def test_hello_ack_includes_swarm_brief_preload(_isolated_preload_env):
             assert sync["type"] == "brief_sync"
             assert isinstance(sync.get("swarm_brief"), dict)
             assert sync["swarm_brief"]["etag"] == ack["swarm_brief"]["etag"]
+
+    # EdgeRunner._handle_hello_ack consumes the preloaded swarm_brief into local fast-cache
+    runner = EdgeRunner(
+        "wss://example.invalid/api/edge/ws",
+        token="btxd_test.secret",
+        device_id="edge-1",
+        workspace_id="ws1",
+        workspace_root=get_local_swarm_cache_dir(),
+        caps=EdgeCapabilities(allow_exec=False),
+    )
+    runner._handle_hello_ack(ack)
+
+    swarm_dir = get_local_swarm_cache_dir()
+    md_path = swarm_dir / "swarm_brief.md"
+    json_path = swarm_dir / "swarm_brief.json"
+    bb_path = swarm_dir / "blackbox_stats.json"
+    ch_path = swarm_dir / "channels_summary.json"
+    assert md_path.is_file()
+    assert json_path.is_file()
+    assert bb_path.is_file()
+    assert ch_path.is_file()
+    persisted = json.loads(json_path.read_text(encoding="utf-8"))
+    assert persisted["etag"] == ack["swarm_brief"]["etag"]
+    assert persisted["channels"]["open"] == 1
+    assert "ops-sentinel" in md_path.read_text(encoding="utf-8")
 
 
 def test_hello_ack_succeeds_when_swarm_brief_builder_raises(

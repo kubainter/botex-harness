@@ -25,7 +25,7 @@ targeted + integration tests.
 
 | Module | File | Imported By (modules) | Direct Tests |
 |---|---|---:|---:|
-| `botex.tools.security` | `botex/tools/security.py` | 48 | 11 |
+| `botex.tools.security` | `botex/tools/security.py` | 48 | 12 |
 | `botex.server.config` | `botex/server/config.py` | 32 | 35 |
 | `botex.memory` | `botex/memory/__init__.py` | 12 | 29 |
 | `botex.memory.memory` | `botex/memory/memory.py` | 11 | 7 |
@@ -74,7 +74,7 @@ targeted + integration tests.
 | `botex/core/events.py` | `EventKind`, `TaskEventEmitter`, `get_emitter`, `emitter_or_none`, `drop_emitter` | `test_analytics.py`, `test_containment_recall_gate.py`, `test_events.py`, `test_security_hardening.py`, +2 more |
 | `botex/core/meta_harness.py` | `SpiralTracker`, `classify_task_taxonomy`, `is_infra_failure`, `get_relevant_meta_lessons`, `extract_meta_lesson`, `pack_lessons_within_budget`, `+4 more` | `test_meta_harness.py` |
 | `botex/core/state.py` | `CanonicalAgentTurn`, `InFlightTaskState`, `save_inflight_checkpoint`, `load_inflight_checkpoints`, `clear_inflight_checkpoint` | `test_context_inclusion.py`, `test_edge_ws_gateway.py`, `test_state_checkpoint.py` |
-| `botex/core/swarm_store.py` | `migrate_swarm_store`, `get_swarm_store_conn`, `close_swarm_store_dbs`, `register_bot`, `get_bot`, `list_bots`, `+44 more` | `test_brief_curator.py`, `test_candidate_skip.py`, `test_catalog_drift_integration.py`, `test_edge_qos_daemon.py`, +16 more |
+| `botex/core/swarm_store.py` | `migrate_swarm_store`, `get_swarm_store_conn`, `close_swarm_store_dbs`, `register_bot`, `get_bot`, `list_bots`, `+45 more` | `test_brief_curator.py`, `test_candidate_skip.py`, `test_catalog_drift_integration.py`, `test_edge_qos_daemon.py`, +16 more |
 | `botex/core/tool_executor.py` | `ToolExecutor`, `LocalToolExecutor`, `register_edge_executor_resolver`, `register_edge_workspace_registry`, `is_edge_workspace_reference`, `edge_executor_identity`, `+3 more` | `test_capability_preflight.py`, `test_edge_ws_gateway.py`, `test_engine_memory_handoff.py`, `test_tool_executor.py` |
 | `botex/core/tracing.py` | `NullSpan`, `get_tracer`, `get_current_trace_id`, `start_span`, `resolve_tracing_config`, `init_tracing` | `test_tracing.py`, `test_tracing_wiring.py` |
 | `botex/core/work_orders.py` | `WorkOrderStatus`, `VerifySpec`, `HandoffPolicy`, `CostLedger`, `AttemptRecord`, `WorkOrder`, `+6 more` | `test_order_redispatch.py`, `test_voice_conversation_cloud.py`, `test_work_order_supervisor.py` |
@@ -83,12 +83,12 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/edge/__init__.py` | — | `test_edge_brief_sync.py`, `test_edge_cli_daemon.py`, `test_edge_credentials.py`, `test_edge_delegation.py`, +3 more |
+| `botex/edge/__init__.py` | — | `test_edge_brief_sync.py`, `test_edge_cli_daemon.py`, `test_edge_credentials.py`, `test_edge_delegation.py`, +4 more |
 | `botex/edge/adapters.py` | `HarnessLimitsCollector`, `HarnessInventoryService`, `EpochCheckpointManager`, `normalize_limits_payload`, `discover_local_harnesses`, `check_harness_eligible`, `+6 more` | `test_edge_argv_dispatch.py`, `test_edge_harness_limits.py`, `test_edge_persona_injection.py`, `test_groq_cloudflare_providers.py`, +2 more |
 | `botex/edge/credentials.py` | `get_edge_credentials_dir`, `validate_credential_id`, `edge_token_path`, `extract_token_jti`, `save_edge_token`, `load_edge_token`, `+3 more` | `test_edge_cli_daemon.py`, `test_edge_credentials.py`, `test_edge_integration.py`, `test_edge_qos_daemon.py`, +1 more |
 | `botex/edge/delegation.py` | `DelegationError`, `EdgeSkillSpec`, `EdgeDelegationPolicy`, `EdgeDelegationHandler`, `validate_params`, `verify_skill_digest` | `test_edge_delegation.py` |
 | `botex/edge/host_os_driver.py` | `SingleInstanceLockError`, `SingleInstanceLock`, `WindowsJobGuard`, `HostOSDriver`, `default_swarm_home`, `kill_posix_process_group`, `+7 more` | `test_edge_runner.py`, `test_host_os_driver.py` |
-| `botex/edge/runner.py` | `EdgeActiveOrdersStore`, `EdgeOutboxBuffer`, `EdgeCapabilities`, `EdgeRunner`, `EdgeWorkspaceAgent`, `EdgeHostDaemon`, `+8 more` | `test_duplex_voice.py`, `test_edge_brief_sync.py`, `test_edge_cli_daemon.py`, `test_edge_integration.py`, +6 more |
+| `botex/edge/runner.py` | `EdgeActiveOrdersStore`, `EdgeOutboxBuffer`, `EdgeCapabilities`, `EdgeRunner`, `EdgeWorkspaceAgent`, `EdgeHostDaemon`, `+10 more` | `test_duplex_voice.py`, `test_edge_brief_sync.py`, `test_edge_cli_daemon.py`, `test_edge_integration.py`, +7 more |
 | `botex/edge/verify_gate.py` | `default_supervisor_ledger_path`, `build_clean_verify_env`, `scan_test_taint`, `append_supervisor_ledger`, `run_external_verify` | `test_verify_gate.py` |
 | `botex/edge/workspaces.py` | `get_host_workspaces_path`, `generate_workspace_id`, `generate_daemon_device_id`, `is_opaque_workspace_id`, `is_opaque_host_id`, `load_workspaces_registry`, `+9 more` | `test_edge_cli_daemon.py`, `test_edge_integration.py`, `test_edge_qos_daemon.py`, `test_edge_runner.py`, +2 more |
 
@@ -184,7 +184,7 @@ targeted + integration tests.
 | `botex/tools/file_tools.py` | `get_file_outline`, `read_file_lines`, `read_file`, `create_file`, `delete_file`, `move_file`, `+1 more` | `test_botex.py`, `test_patch_concurrency.py` |
 | `botex/tools/net_tools.py` | `resolve_net_scope`, `read_url`, `fetch_url` | `test_botex.py` |
 | `botex/tools/patch_engine.py` | `SnapshotManager`, `validate_syntax`, `apply_fuzzy_patch`, `apply_patch` | `test_botex.py`, `test_edge_runner.py`, `test_patch_concurrency.py`, `test_state_checkpoint.py` |
-| `botex/tools/security.py` | `SecurityError`, `mask_secrets`, `sanitize_error_text`, `exception_evidence`, `coerce_text`, `sanitize_identifier`, `+10 more` | `test_botex.py`, `test_credits_stress.py`, `test_edge_delegation.py`, `test_providers.py`, +7 more |
+| `botex/tools/security.py` | `SecurityError`, `mask_secrets`, `sanitize_error_text`, `exception_evidence`, `coerce_text`, `sanitize_identifier`, `+10 more` | `test_botex.py`, `test_credits_stress.py`, `test_edge_delegation.py`, `test_providers.py`, +8 more |
 | `botex/tools/vision.py` | `validate_image_safety`, `compute_dhash`, `hamming_distance`, `triage_visual_defect` | `test_vision_pipeline.py` |
 
 ### `botex.voice`

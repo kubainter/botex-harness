@@ -121,6 +121,7 @@ from botex.core.swarm_store import (
     get_bot_brief,
     get_bot_specializations,
     get_channel,
+    get_channels_brief_summary,
     get_swarm_store_conn,
     get_work_order,
     list_active_brief_payloads,
@@ -3517,8 +3518,46 @@ async def get_memory(
     return botex_server.mask_secrets_recursive(res)
 
 
+_TRUSTED_CONSTITUTION_ORIGINS = frozenset({"human", "human-curated", "operator"})
+
+
+def _has_constitution_tag(tags: Optional[List[str]]) -> bool:
+    if not tags:
+        return False
+    return any(
+        unicodedata.normalize("NFKC", str(t)).strip().lower().lstrip("#") == "swarm-constitution"
+        for t in tags
+    )
+
+
+def _is_protected_constitution_note(ws: str, memory_id: Optional[str]) -> bool:
+    mid = str(memory_id or "").strip()
+    if not mid:
+        return False
+    pinned = os.environ.get("BOTEX_SWARM_CONSTITUTION_ID", "").strip()
+    if pinned and mid == pinned:
+        return True
+    for sc in ("global", "local"):
+        try:
+            note = read_memory(workspace_dir=ws, memory_id=mid, scope=sc)
+        except Exception:
+            continue
+        if not isinstance(note, dict) or not note.get("ok"):
+            continue
+        meta = note.get("metadata") if isinstance(note.get("metadata"), dict) else {}
+        if _has_constitution_tag(meta.get("tags")):
+            return True
+    return False
+
+
+def _is_direct_operator_request(request: Request) -> bool:
+    return request.scope.get("botex_principal") == "operator" and not request.headers.get(
+        "x-agent-id"
+    )
+
+
 @app.post("/api/memory")
-async def post_memory(body: MemorySaveRequest) -> Dict[str, Any]:
+async def post_memory(body: MemorySaveRequest, request: Request) -> Dict[str, Any]:
     """Save an entry to the Memory Vault.
 
     Provenance is taken strictly from server-side context (X-Agent-Id /
@@ -3533,12 +3572,26 @@ async def post_memory(body: MemorySaveRequest) -> Dict[str, Any]:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid memory_id format.",
         )
+    is_operator = _is_direct_operator_request(request)
+    wants_constitution = _has_constitution_tag(body.tags)
+    targets_constitution = await asyncio.to_thread(_is_protected_constitution_note, ws, clean_mid)
+    if targets_constitution and not is_operator:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: swarm-constitution note is operator-only.",
+        )
     origin = _sanitize_mcp_client_origin(MCP_CLIENT_ORIGIN.get("")) or "cloud_api"
     if _normalize_origin_claim(body.origin).lower() in _RESERVED_ORIGIN_AGENTS:
         # Static message only (CWE-117): never echo untrusted origin text into logs.
         logger.warning(
             "Rejected reserved origin claim on POST /api/memory; using server provenance."
         )
+    effective_tags = filter_reserved_tags(body.tags)
+    if is_operator and (wants_constitution or targets_constitution):
+        origin = "operator"
+        effective_tags = list(effective_tags or [])
+        if "swarm-constitution" not in effective_tags:
+            effective_tags.append("swarm-constitution")
     effective_status = _ALLOWED_CALLER_MEMORY_STATUS.get(
         str(body.status or "active").strip().lower(), "active"
     )
@@ -3548,7 +3601,7 @@ async def post_memory(body: MemorySaveRequest) -> Dict[str, Any]:
         title=body.title,
         content=body.content,
         kind=body.kind,
-        tags=filter_reserved_tags(body.tags),
+        tags=effective_tags,
         memory_id=clean_mid,
         origin=origin,
         scope=body.scope,
@@ -3577,6 +3630,7 @@ async def post_memory(body: MemorySaveRequest) -> Dict[str, Any]:
 @app.delete("/api/memory/{memory_id}")
 async def delete_memory_endpoint(
     memory_id: str,
+    request: Request,
     scope: str = Query(default="local"),
     workspace_dir: str = Query(default="."),
 ) -> Dict[str, Any]:
@@ -3588,6 +3642,13 @@ async def delete_memory_endpoint(
             detail="Invalid memory_id format.",
         )
     ws = resolve_workspace(workspace_dir)
+    if not _is_direct_operator_request(request) and await asyncio.to_thread(
+        _is_protected_constitution_note, ws, clean_mid
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: swarm-constitution note is operator-only.",
+        )
     res = await asyncio.to_thread(delete_memory, workspace_dir=ws, memory_id=clean_mid, scope=scope)
     if not res.get("ok"):
         raise HTTPException(
@@ -5595,6 +5656,7 @@ def _build_swarm_brief_payload() -> Dict[str, Any]:
 
     note_id = ""
     const_digest = ""
+    pinned_const_id = os.environ.get("BOTEX_SWARM_CONSTITUTION_ID", "").strip()
     try:
         res = search_memory(
             workspace_dir=ws_dir,
@@ -5603,13 +5665,29 @@ def _build_swarm_brief_payload() -> Dict[str, Any]:
             project="swarm",
         )
         memories = res.get("memories") if isinstance(res, dict) else None
-        if memories and isinstance(memories[0], dict):
-            top = memories[0]
-            note_id = str(top.get("id") or "")
+        for cand in memories or []:
+            if not isinstance(cand, dict):
+                continue
+            cand_id = str(cand.get("id") or "")
+            if not cand_id or (pinned_const_id and cand_id != pinned_const_id):
+                continue
+            src = str(cand.get("source") or cand.get("origin") or "").strip().lower()
+            if not src:
+                note = read_memory(
+                    workspace_dir=ws_dir,
+                    memory_id=cand_id,
+                    scope=str(cand.get("scope") or "global"),
+                )
+                meta = note.get("metadata") if isinstance(note, dict) and note.get("ok") else {}
+                src = str((meta or {}).get("source") or "").strip().lower()
+            if src not in _TRUSTED_CONSTITUTION_ORIGINS:
+                continue
+            note_id = cand_id
             raw_text = str(
-                top.get("compiled_truth") or top.get("content") or top.get("preview") or ""
+                cand.get("compiled_truth") or cand.get("content") or cand.get("preview") or ""
             ).strip()
             const_digest = coerce_text(mask_secrets(raw_text))[:600]
+            break
     except Exception:
         note_id = ""
         const_digest = ""
@@ -5619,35 +5697,12 @@ def _build_swarm_brief_payload() -> Dict[str, Any]:
     counts_by_severity = dict(bb_stats.get("counts_by_severity") or {})
 
     try:
-        raw_channels = list_channels(limit=50) or []
+        ch_summary = get_channels_brief_summary(recent_limit=5)
     except Exception:
-        raw_channels = []
-    total_channels = len(raw_channels)
-    open_channels = sum(
-        1 for c in raw_channels if isinstance(c, dict) and str(c.get("status") or "open") == "open"
-    )
-    named_channels = [
-        c
-        for c in raw_channels
-        if isinstance(c, dict)
-        and (str(c.get("topic") or "").strip() or str(c.get("name") or "").strip())
-    ]
-    named_channels.sort(
-        key=lambda c: str(c.get("updated_at") or c.get("created_at") or ""),
-        reverse=True,
-    )
-    recent_channels: List[Dict[str, Any]] = []
-    for c in named_channels[:5]:
-        item: Dict[str, Any] = {
-            "channel_id": str(c.get("channel_id") or "")[:64],
-            "name": str(c.get("name") or "")[:80],
-            "topic": str(c.get("topic") or "")[:160],
-        }
-        if "status" in c and c.get("status") is not None:
-            item["status"] = str(c.get("status") or "")[:32]
-        if "memory_id" in c and c.get("memory_id") is not None:
-            item["memory_id"] = str(c.get("memory_id") or "")[:64]
-        recent_channels.append(item)
+        ch_summary = {"total": 0, "open": 0, "recent": []}
+    total_channels = int(ch_summary.get("total") or 0)
+    open_channels = int(ch_summary.get("open") or 0)
+    recent_channels = list(ch_summary.get("recent") or [])
 
     body_for_hash: Dict[str, Any] = botex_server.mask_secrets_recursive(
         {
