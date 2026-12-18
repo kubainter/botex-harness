@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -2228,6 +2229,11 @@ def _parse_participants(raw: Any) -> List[str]:
     return [str(s) for s in parsed if sanitize_identifier(str(s or ""))]
 
 
+def _topic_tokens(text: str) -> list[str]:
+    """Lowercased alphanumeric tokens for cheap topic overlap matching."""
+    return [t for t in re.findall(r"[a-z0-9]+", str(text or "").lower()) if len(t) >= 3]
+
+
 def _channel_row_dict(row: sqlite3.Row) -> dict:
     item = dict(row)
     item["participants"] = _parse_participants(item.get("participants_json"))
@@ -2335,6 +2341,7 @@ def list_channels(
     *,
     participant: Optional[str] = None,
     status: Optional[str] = None,
+    topic: Optional[str] = None,
     limit: int = 100,
     db_path: Optional[Path] = None,
 ) -> list[dict]:
@@ -2360,6 +2367,14 @@ def list_channels(
         out = [c for c in out if clean_p and clean_p in c["participants"]]
     if clean_status is not None:
         out = [c for c in out if c.get("status") == clean_status]
+    if topic is not None and str(topic).strip():
+        query_tokens = set(_topic_tokens(str(topic)))
+        out = [
+            c
+            for c in out
+            if query_tokens
+            & set(_topic_tokens(str(c.get("name") or "") + " " + str(c.get("topic") or "")))
+        ]
     return out[:lim]
 
 

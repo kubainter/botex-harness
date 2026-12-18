@@ -5557,9 +5557,85 @@ async def list_swarm_channels_endpoint(
     )
 
 
+async def _swarm_vault_recall(topic: str) -> List[Dict[str, Any]]:
+    """Recall prior channel conclusions / arena decisions from the vault.
+
+    Fail-open to an empty list: vault unavailability must never block channel
+    discovery or creation. Hits are projected to id/title/kind/snippet only —
+    note content is never surfaced through this surface.
+    """
+    try:
+        conclusions, decisions = await asyncio.gather(
+            asyncio.to_thread(
+                search_memory,
+                query=topic,
+                tag="channel-conclusion",
+                scope="global",
+                project="swarm",
+            ),
+            asyncio.to_thread(
+                search_memory,
+                query=topic,
+                kind="decision",
+                scope="global",
+                project="swarm",
+            ),
+        )
+    except Exception:
+        return []
+    seen: set = set()
+    out: List[Dict[str, Any]] = []
+    for res in (conclusions, decisions):
+        if not isinstance(res, dict):
+            continue
+        for mem in res.get("memories") or []:
+            if not isinstance(mem, dict):
+                continue
+            mid = str(mem.get("id") or "")
+            if not mid or mid in seen:
+                continue
+            seen.add(mid)
+            out.append(
+                {
+                    "memory_id": mid,
+                    "title": str(mem.get("title") or ""),
+                    "kind": str(mem.get("kind") or ""),
+                    "snippet": str(mem.get("preview") or ""),
+                }
+            )
+            if len(out) >= 10:
+                return out
+    return out
+
+
+# Declared before the parameterized ``{channel_id}`` routes so the literal
+# path can never be shadowed if a bare channel GET is added later.
+@app.get("/api/swarm/channels/related")
+async def related_swarm_channels_endpoint(
+    topic: str = Query(..., min_length=3, max_length=256),
+) -> Dict[str, Any]:
+    """Find existing channels and vault memories overlapping a topic, so
+    callers can warn instead of silently spawning duplicate rooms."""
+    norm = " ".join(str(topic).split())
+    channels = await asyncio.to_thread(list_channels, topic=norm, limit=10)
+    vault = await _swarm_vault_recall(norm)
+    return botex_server.mask_secrets_recursive(
+        {
+            "ok": True,
+            "topic": norm,
+            "channels": channels,
+            "vault": vault,
+            "count": len(channels) + len(vault),
+        }
+    )
+
+
 @app.post("/api/swarm/channels", status_code=status.HTTP_201_CREATED)
 async def create_swarm_channel_endpoint(body: SwarmChannelCreateRequest) -> Dict[str, Any]:
-    """Create a channel; 409 on duplicate ``channel_id``, 400 on invalid fields."""
+    """Create a channel; 409 on duplicate ``channel_id``, 400 on invalid fields.
+
+    The 201 response carries an additive ``related`` block with overlapping
+    channels/vault memories so callers can surface a dedup warning."""
     res = await asyncio.to_thread(
         create_channel,
         body.channel_id,
@@ -5576,6 +5652,15 @@ async def create_swarm_channel_endpoint(body: SwarmChannelCreateRequest) -> Dict
             else status.HTTP_400_BAD_REQUEST
         )
         raise HTTPException(status_code=code, detail=botex_server.mask_secrets_recursive(res))
+    rel_topic = str(body.topic or "") or str(body.name or "")
+    rel_channels = await asyncio.to_thread(list_channels, topic=rel_topic, limit=5)
+    rel_channels = [c for c in rel_channels if c.get("channel_id") != res.get("channel_id")]
+    rel_vault = await _swarm_vault_recall(rel_topic)
+    res["related"] = {
+        "channels": rel_channels,
+        "vault": rel_vault,
+        "count": len(rel_channels) + len(rel_vault),
+    }
     return botex_server.mask_secrets_recursive(res)
 
 
