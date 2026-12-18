@@ -98,6 +98,9 @@ from botex.core.blackbox import (
 from botex.core.capability_preflight import preflight_result_payload, preflight_task_capabilities
 from botex.core.events import EventKind, drop_emitter, get_emitter
 from botex.core.swarm_store import (
+    create_channel as _create_channel,
+)
+from botex.core.swarm_store import (
     get_active_leases as _get_active_leases,
 )
 from botex.core.swarm_store import (
@@ -107,7 +110,19 @@ from botex.core.swarm_store import (
     get_bot_brief as _get_bot_brief,
 )
 from botex.core.swarm_store import (
+    get_channel as _get_channel,
+)
+from botex.core.swarm_store import (
     list_bots as _list_bots,
+)
+from botex.core.swarm_store import (
+    list_channel_messages as _list_channel_messages,
+)
+from botex.core.swarm_store import (
+    list_channels as _list_channels,
+)
+from botex.core.swarm_store import (
+    post_channel_message as _post_channel_message,
 )
 from botex.core.swarm_store import (
     record_bot_domain_turn as _record_bot_domain_turn,
@@ -2003,6 +2018,149 @@ async def bot_report_activity(
     except Exception:
         pass
     return res
+
+
+@mcp.tool()
+async def swarm_channel_list(
+    participant: Annotated[
+        str, Field(description="Optional participant slug filter (empty = all).")
+    ] = "",
+    status: Annotated[
+        str, Field(description="Optional status filter: open|closed (empty = all).")
+    ] = "",
+    topic: Annotated[str, Field(description="Optional topic keyword filter (empty = all).")] = "",
+    limit: Annotated[int, Field(description="Max channels to return (1-100).")] = 100,
+) -> dict[str, Any]:
+    """List Swarm Channels (agent rooms); filter by participant, status, or topic keywords."""
+    clamped = max(1, min(int(limit or 100), 100))
+    try:
+        rows = await asyncio.to_thread(
+            _list_channels,
+            participant=participant or None,
+            status=status or None,
+            topic=topic or None,
+            limit=clamped,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": coerce_text(mask_secrets(str(exc)))}
+    return mask_secrets_recursive({"ok": True, "channels": rows, "count": len(rows)})
+
+
+@mcp.tool()
+async def swarm_channel_create(
+    channel_id: Annotated[
+        str, Field(description="Unique channel id (alphanumerics, underscore, hyphen; max 128).")
+    ],
+    name: Annotated[str, Field(description="Display name (max 128).")],
+    topic: Annotated[
+        str, Field(description="Topic (max 512); used for related-channel matching.")
+    ] = "",
+    participants: Annotated[
+        list[str], Field(description="Participant slugs (empty = any sender allowed per ACL).")
+    ] = [],  # noqa: B006  # FastMCP JSON schema default
+    acl_mode: Annotated[str, Field(description="participants|open.")] = "participants",
+    created_by: Annotated[str, Field(description="Operator or agent origin claim.")] = "",
+) -> dict[str, Any]:
+    """Create a Swarm Channel (agent room). Returns 409-style error on duplicate channel_id."""
+    try:
+        res = await asyncio.to_thread(
+            _create_channel,
+            channel_id,
+            name,
+            topic=topic,
+            participants=participants,
+            acl_mode=acl_mode,
+            created_by=created_by,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": coerce_text(mask_secrets(str(exc)))}
+    if isinstance(res, dict) and res.get("error") == "CHANNEL_EXISTS":
+        return {
+            "ok": False,
+            "error": "CHANNEL_EXISTS",
+            "channel_id": res.get("channel_id") or str(channel_id or ""),
+            "message": "Channel already exists; use swarm_channel_list to find it.",
+        }
+    return mask_secrets_recursive(res)
+
+
+@mcp.tool()
+async def swarm_channel_messages(
+    channel_id: Annotated[str, Field(description="Channel id.")],
+    limit: Annotated[int, Field(description="Max messages (1-500).")] = 50,
+    before: Annotated[str, Field(description="created_at cursor: messages older than this.")] = "",
+    after: Annotated[str, Field(description="created_at cursor: messages newer than this.")] = "",
+) -> dict[str, Any]:
+    """List a channel's messages (chronological); before/after are created_at cursors for paging."""
+    try:
+        chan = await asyncio.to_thread(_get_channel, channel_id)
+    except Exception as exc:
+        return {"ok": False, "error": coerce_text(mask_secrets(str(exc)))}
+    if chan is None:
+        return {"ok": False, "error": "CHANNEL_NOT_FOUND", "channel_id": str(channel_id or "")}
+    clamped = max(1, min(int(limit or 50), 500))
+    try:
+        rows = await asyncio.to_thread(
+            _list_channel_messages,
+            channel_id,
+            limit=clamped,
+            before=before or None,
+            after=after or None,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": coerce_text(mask_secrets(str(exc)))}
+    return mask_secrets_recursive(
+        {
+            "ok": True,
+            "channel_id": chan.get("channel_id") or str(channel_id or ""),
+            "messages": rows,
+            "count": len(rows),
+        }
+    )
+
+
+@mcp.tool()
+async def swarm_channel_post(
+    channel_id: Annotated[str, Field(description="Channel id.")],
+    sender_slug: Annotated[
+        str,
+        Field(
+            description="Sender slug (must be in participants for acl_mode='participants' channels)."
+        ),
+    ],
+    content: Annotated[str, Field(description="Message body (max 8000 chars).")],
+    sender_origin: Annotated[str, Field(description="Origin claim, e.g. devin@kubai-pc.")] = "",
+    untrusted: Annotated[
+        bool, Field(description="True = stored inside the untrusted boundary tag (default).")
+    ] = True,
+    metadata: Annotated[
+        dict[str, Any],
+        Field(description="Optional structured metadata (max 4000 chars serialized)."),
+    ] = {},  # noqa: B006  # FastMCP JSON schema default
+) -> dict[str, Any]:
+    """Post a message to a Swarm Channel. Bodies are secret-masked and (by default) stored as untrusted."""
+    try:
+        res = await asyncio.to_thread(
+            _post_channel_message,
+            channel_id,
+            sender_slug,
+            content,
+            sender_origin=sender_origin,
+            untrusted=bool(untrusted),
+            metadata=metadata or None,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": coerce_text(mask_secrets(str(exc)))}
+    if not isinstance(res, dict) or res.get("ok") is not True:
+        err = res if isinstance(res, dict) else {}
+        return mask_secrets_recursive(
+            {
+                "ok": False,
+                "error": str(err.get("error") or "POST_FAILED"),
+                "channel_id": str(err.get("channel_id") or channel_id or ""),
+            }
+        )
+    return mask_secrets_recursive({"ok": True, "message": res})
 
 
 @mcp.tool()
