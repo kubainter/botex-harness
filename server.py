@@ -2032,8 +2032,8 @@ async def swarm_channel_list(
     limit: Annotated[int, Field(description="Max channels to return (1-100).")] = 100,
 ) -> dict[str, Any]:
     """List Swarm Channels (agent rooms); filter by participant, status, or topic keywords."""
-    clamped = max(1, min(int(limit or 100), 100))
     try:
+        clamped = max(1, min(int(100 if limit is None else limit), 100))
         rows = await asyncio.to_thread(
             _list_channels,
             participant=participant or None,
@@ -2098,8 +2098,8 @@ async def swarm_channel_messages(
         return {"ok": False, "error": coerce_text(mask_secrets(str(exc)))}
     if chan is None:
         return {"ok": False, "error": "CHANNEL_NOT_FOUND", "channel_id": str(channel_id or "")}
-    clamped = max(1, min(int(limit or 50), 500))
     try:
+        clamped = max(1, min(int(50 if limit is None else limit), 500))
         rows = await asyncio.to_thread(
             _list_channel_messages,
             channel_id,

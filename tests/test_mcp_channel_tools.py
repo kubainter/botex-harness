@@ -76,6 +76,19 @@ def test_list_channels_returns_created_and_topic_filter_narrows():
     assert status["count"] == 2
 
 
+def test_list_limit_is_clamped_to_valid_range():
+    _create("chan_alpha")
+    _create("chan_beta", name="Beta Room", topic="incident triage")
+
+    low = asyncio.run(botex_server.swarm_channel_list(limit=0))
+    assert low["ok"] is True
+    assert low["count"] == 1
+
+    high = asyncio.run(botex_server.swarm_channel_list(limit=999))
+    assert high["ok"] is True
+    assert high["count"] == 2
+
+
 def test_post_then_messages_roundtrip_with_untrusted_wrapper():
     _create()
     posted = asyncio.run(
