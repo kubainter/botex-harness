@@ -553,6 +553,10 @@ export const useChatStore = defineStore('chat', () => {
     return draft
   }
 
+  function dismissCompactionNotice() {
+    compactionNotice.value = null
+  }
+
   async function compactCurrentSession(): Promise<ChatCompactionResult> {
     if (!sessionId.value || isCompacting.value) {
       return { ok: false, compacted: false, reason: 'session_busy' }
@@ -657,6 +661,7 @@ export const useChatStore = defineStore('chat', () => {
     deleteSession,
     saveCurrentToMemory,
     compactCurrentSession,
+    dismissCompactionNotice,
     newSession,
     sendMessage,
     retryLastMessage,
