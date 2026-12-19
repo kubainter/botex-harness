@@ -97,3 +97,62 @@ def test_cli_list_and_dry_run(tmp_path, capsys):
     assert ct.main(["--workspace", str(tmp_path), "--dry-run", "--only", "scratchpad_prune"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out == {"scratchpad_prune": {"status": "due"}}
+
+
+def test_memory_reconciliation_hygiene_registered_after_staleness() -> None:
+    names = [t.name for t in ct.DEFAULT_TASKS]
+    assert "memory_reconciliation_hygiene" in names
+    assert "channel_synthesis" in names
+    assert names.index("memory_reconciliation_hygiene") == names.index("staleness_hygiene") + 1
+    task = {t.name: t for t in ct.DEFAULT_TASKS}["memory_reconciliation_hygiene"]
+    assert task.interval_s == 86400.0
+
+
+def test_memory_reconciliation_hygiene_force_and_dry_run(tmp_path, monkeypatch) -> None:
+    calls = []
+
+    def _fake_refresh(ws):
+        calls.append(ws)
+        return {
+            "ok": True,
+            "pending_count": 3,
+            "overdue_count": 1,
+            "queue_processed_today": 2,
+        }
+
+    monkeypatch.setattr(
+        "botex.ops.memory_reconciliation.refresh_queue_progress",
+        _fake_refresh,
+    )
+    dry = ct.run_due_tasks(str(tmp_path), only=["memory_reconciliation_hygiene"], dry_run=True)
+    assert dry == {"memory_reconciliation_hygiene": {"status": "due"}}
+    assert calls == []
+
+    ran = ct.run_due_tasks(str(tmp_path), only=["memory_reconciliation_hygiene"], force=True)
+    assert ran["memory_reconciliation_hygiene"]["status"] == "ran"
+    assert ran["memory_reconciliation_hygiene"]["result"] == {
+        "pending_count": 3,
+        "overdue_count": 1,
+        "queue_processed_today": 2,
+    }
+    assert calls == [str(tmp_path)]
+
+
+def test_memory_reconciliation_hygiene_corrupt_queue_isolated(tmp_path) -> None:
+    qdir = tmp_path / ".botex" / "curator"
+    qdir.mkdir(parents=True)
+    (qdir / "memory_reconciliation_queue.json").write_text("{corrupt", encoding="utf-8")
+
+    ok_calls = []
+    reg = [
+        ct.CuratorTask(
+            "memory_reconciliation_hygiene",
+            86400.0,
+            ct._task_memory_reconciliation_hygiene,
+        ),
+        ct.CuratorTask("after", 86400.0, lambda ws: ok_calls.append(ws) or {"ok": True}),
+    ]
+    report = ct.run_due_tasks(str(tmp_path), registry=reg)
+    assert report["memory_reconciliation_hygiene"]["status"] == "failed"
+    assert report["after"]["status"] == "ran"
+    assert ok_calls == [str(tmp_path)]

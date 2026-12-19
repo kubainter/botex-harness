@@ -817,7 +817,13 @@ def test_fallback_and_verify_guards():
     engine.check_model_price = lambda *a, **k: (True, "")
     engine.check_model_tools = lambda *a, **k: (True, "")
     engine.check_budget_limit = lambda *a, **k: (False, 0.0)
-    engine.log_run = lambda **kw: {"cost_usd": 0.0}
+    logged = []
+
+    def _capture_log(**kw):
+        logged.append(kw)
+        return {"cost_usd": 0.0}
+
+    engine.log_run = _capture_log
     engine.print_run_summary = lambda *a, **k: None
     try:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -836,6 +842,11 @@ def test_fallback_and_verify_guards():
                 )
             )
             assert result["status"] == "DONE"
+            assert len(logged) == 2
+            assert logged[0]["chain_id"] == logged[1]["chain_id"]
+            assert logged[0]["chain_id"]
+            assert logged[0]["chain_attempt_index"] == 0
+            assert logged[1]["chain_attempt_index"] == 1
             assert [call["model"] for call in fake.calls] == ["first", "second"]
 
             # verify_command is rejected before an API call unless exec is enabled.
