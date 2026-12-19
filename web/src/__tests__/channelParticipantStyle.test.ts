@@ -36,18 +36,18 @@ describe('useChannelParticipantStyle', () => {
   })
 
   it('aligns only the anchor left and all responders right across 5 participants', () => {
-    const participants = ['devin', 'claude', 'gemini', 'glm', 'operator']
+    const participants = ['devin', 'claude', 'gemini', 'llama', 'operator']
     const anchor = resolveAnchorSlug({ created_by: 'devin@edge', participants }, [])
     expect(anchor).toBe('devin')
 
     expect(getMessageAlignment('devin', anchor)).toBe('left')
-    for (const responder of ['claude', 'gemini', 'glm', 'operator']) {
+    for (const responder of ['claude', 'gemini', 'llama', 'operator']) {
       expect(getMessageAlignment(responder, anchor)).toBe('right')
     }
   })
 
   it('assigns zero colliding colors across 5+ ordered participants and pins anchor to slot 0', () => {
-    const participants = ['orchestrator', 'devin', 'claude', 'gemini', 'glm', 'operator']
+    const participants = ['orchestrator', 'devin', 'claude', 'gemini', 'llama', 'operator']
     const anchor = 'orchestrator'
     const assigned = participants.map((p) => getParticipantStyle(p, participants, anchor))
 
