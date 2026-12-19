@@ -2338,6 +2338,8 @@ async def swarm_channel_finalize(
                 "channel_id": str(err.get("channel_id") or channel_id or ""),
             }
         )
+    if "fallback_used" not in res and "fallback" in res:
+        res = {**res, "fallback_used": bool(res["fallback"])}
     return mask_secrets_recursive(res)
 
 
