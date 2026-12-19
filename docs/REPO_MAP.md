@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 107 Python modules (`server.py` + `botex/`), 157 test files (`tests/`).
+- **Codebase footprint:** 107 Python modules (`server.py` + `botex/`), 159 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -35,7 +35,7 @@ targeted + integration tests.
 | `botex.providers.providers` | `botex/providers/providers.py` | 9 | 14 |
 | `botex.providers.denylist` | `botex/providers/denylist.py` | 8 | 6 |
 | `botex.voice.types` | `botex/voice/types.py` | 8 | 10 |
-| `botex.core.swarm_store` | `botex/core/swarm_store.py` | 7 | 21 |
+| `botex.core.swarm_store` | `botex/core/swarm_store.py` | 7 | 22 |
 | `botex.providers.rate_limiter` | `botex/providers/rate_limiter.py` | 7 | 3 |
 
 ## Domain Dependencies
@@ -60,7 +60,7 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/core/__init__.py` | — | `test_blackbox_penal.py`, `test_brief_curator.py`, `test_candidate_skip.py`, `test_catalog_drift_integration.py`, +23 more |
+| `botex/core/__init__.py` | — | `test_blackbox_penal.py`, `test_brief_curator.py`, `test_candidate_skip.py`, `test_catalog_drift_integration.py`, +24 more |
 | `botex/core/approval.py` | `ActionStatus`, `TaskAbortedError`, `ApprovalPolicy`, `PendingAction`, `ApprovalManager`, `format_action_preview` | `test_approval.py`, `test_edge_delegation_api.py`, `test_server_cloud.py` |
 | `botex/core/blackbox.py` | `normalize_actor_id`, `normalize_workspace_id`, `record_incident`, `get_rap_sheet`, `get_blackbox_stats`, `format_rap_sheet_warning`, `+1 more` | `test_blackbox_penal.py`, `test_chat_security.py`, `test_spiral_guard.py`, `test_swarm_brief.py` |
 | `botex/core/bot_router.py` | `score_order_for_bot`, `resolve_target_harness`, `triage_order`, `auto_dispatch_decision` | `test_bot_router.py` |
@@ -71,11 +71,11 @@ targeted + integration tests.
 | `botex/core/context_inclusion.py` | `OutputNormalizer`, `DeterministicSignalGate`, `ContextKnapsack` | `test_context_inclusion.py` |
 | `botex/core/contracts.py` | `TaskContract`, `classify_api_error`, `should_fallback`, `resolve_task_contract`, `parse_structured_completion`, `format_handoff_response` | `test_approval.py`, `test_botex.py`, `test_circuit_breaker.py`, `test_google_provider_wire.py`, +3 more |
 | `botex/core/device_tokens.py` | `DeviceTokenRecord`, `DeviceTokenStore`, `default_device_token_store` | `test_device_tokens.py`, `test_edge_delegation_api.py`, `test_edge_integration.py`, `test_edge_qos_daemon.py`, +5 more |
-| `botex/core/engine.py` | `TwoTierLifoStack`, `prune_tool_history`, `run_botex_task` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +24 more |
+| `botex/core/engine.py` | `TwoTierLifoStack`, `resolve_deliverable_summary`, `prune_tool_history`, `run_botex_task` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +25 more |
 | `botex/core/events.py` | `EventKind`, `TaskEventEmitter`, `get_emitter`, `emitter_or_none`, `drop_emitter` | `test_analytics.py`, `test_containment_recall_gate.py`, `test_events.py`, `test_security_hardening.py`, +2 more |
 | `botex/core/meta_harness.py` | `SpiralTracker`, `classify_task_taxonomy`, `is_infra_failure`, `get_relevant_meta_lessons`, `extract_meta_lesson`, `pack_lessons_within_budget`, `+4 more` | `test_meta_harness.py` |
 | `botex/core/state.py` | `CanonicalAgentTurn`, `InFlightTaskState`, `save_inflight_checkpoint`, `load_inflight_checkpoints`, `clear_inflight_checkpoint` | `test_context_inclusion.py`, `test_edge_ws_gateway.py`, `test_state_checkpoint.py` |
-| `botex/core/swarm_store.py` | `migrate_swarm_store`, `get_swarm_store_conn`, `close_swarm_store_dbs`, `register_bot`, `get_bot`, `list_bots`, `+45 more` | `test_brief_curator.py`, `test_candidate_skip.py`, `test_catalog_drift_integration.py`, `test_edge_qos_daemon.py`, +17 more |
+| `botex/core/swarm_store.py` | `migrate_swarm_store`, `get_swarm_store_conn`, `close_swarm_store_dbs`, `register_bot`, `get_bot`, `list_bots`, `+45 more` | `test_brief_curator.py`, `test_candidate_skip.py`, `test_catalog_drift_integration.py`, `test_channel_synthesis_timeout.py`, +18 more |
 | `botex/core/tool_executor.py` | `ToolExecutor`, `LocalToolExecutor`, `register_edge_executor_resolver`, `register_edge_workspace_registry`, `is_edge_workspace_reference`, `edge_executor_identity`, `+3 more` | `test_capability_preflight.py`, `test_edge_ws_gateway.py`, `test_engine_memory_handoff.py`, `test_tool_executor.py`, +1 more |
 | `botex/core/tracing.py` | `NullSpan`, `get_tracer`, `get_current_trace_id`, `start_span`, `resolve_tracing_config`, `init_tracing` | `test_tracing.py`, `test_tracing_wiring.py` |
 | `botex/core/work_orders.py` | `WorkOrderStatus`, `VerifySpec`, `HandoffPolicy`, `CostLedger`, `AttemptRecord`, `WorkOrder`, `+6 more` | `test_order_redispatch.py`, `test_voice_conversation_cloud.py`, `test_work_order_supervisor.py` |
@@ -118,9 +118,9 @@ targeted + integration tests.
 | File | Key Public Symbols | Tests |
 |---|---|---|
 | `botex/ops/__init__.py` | — | `test_catalog_maintenance.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py`, `test_idle_layers_l1.py`, +1 more |
-| `botex/ops/curator/__init__.py` | — | `test_brief_curator.py`, `test_catalog_maintenance.py`, `test_ct_hygiene.py`, `test_curator.py`, +11 more |
+| `botex/ops/curator/__init__.py` | — | `test_brief_curator.py`, `test_catalog_maintenance.py`, `test_channel_synthesis_timeout.py`, `test_ct_hygiene.py`, +12 more |
 | `botex/ops/curator/brief_curator.py` | `is_brief_curator_inflight`, `refresh_bot_brief` | `test_brief_curator.py` |
-| `botex/ops/curator/channel_synthesis.py` | `synthesize_channel`, `run_channel_synthesis_once` | `test_mcp_channel_tools.py`, `test_swarm_channel_lifecycle.py` |
+| `botex/ops/curator/channel_synthesis.py` | `synthesize_channel`, `run_channel_synthesis_once` | `test_channel_synthesis_timeout.py`, `test_mcp_channel_tools.py`, `test_swarm_channel_lifecycle.py` |
 | `botex/ops/curator/ct_hygiene.py` | `run_ct_hygiene` | `test_ct_hygiene.py` |
 | `botex/ops/curator/curator_service.py` | `CuratorResult`, `CuratorLock`, `CuratorService`, `check_active_agent_tasks`, `get_curator_status`, `run_curation_async`, `+1 more` | `test_curator.py`, `test_curator_and_migration_f4.py`, `test_curator_f7.py`, `test_idle_layers_l1.py`, +2 more |
 | `botex/ops/curator/prompts.py` | `build_curator_user_prompt`, `build_recall_user_prompt`, `build_compiled_truth_user_prompt`, `build_recall_briefing_user_prompt` | `test_curator_and_migration_f4.py`, `test_recall_briefing.py`, `test_recall_curator.py` |

@@ -50,8 +50,9 @@ _MAX_PROMPT_BYTES = 8192
 _MAX_MSG_CHARS = 1500
 _MAX_TOKENS = 1024
 _TEMPERATURE = 0.2
-_LOCAL_TIMEOUT_S = 120.0
-_CLOUD_TIMEOUT_S = 45.0
+_LOCAL_TIMEOUT_S = 30.0
+_CLOUD_TIMEOUT_S = 30.0
+_SYNTHESIS_TIMEOUT_S = 45.0
 _LOCAL_MODEL_DEFAULT = "Bielik-4.5B-v3.0-Instruct.Q4_K_M"
 _LOCAL_URL_DEFAULT = "http://127.0.0.1:8080/v1"
 _NVIDIA_MODEL_DEFAULT = "nvidia/nemotron-3.5-lightning-30b-a3b"
@@ -113,6 +114,7 @@ def _channel_synthesis_cfg(cfg: Dict[str, Any]) -> Dict[str, Any]:
         "min_messages": max(1, _to_int(cs.get("min_messages"), 5)),
         "idle_hours": max(0.0, _to_float(cs.get("idle_hours"), 24.0)),
         "max_channels_per_run": max(1, _to_int(cs.get("max_channels_per_run"), 10)),
+        "timeout_s": max(1.0, min(_to_float(cs.get("timeout_s"), _SYNTHESIS_TIMEOUT_S), 120.0)),
     }
 
 
@@ -174,15 +176,25 @@ def _build_prompt(channel: dict, messages: List[dict]) -> str:
 def _deterministic_fallback(channel: dict, messages: List[dict]) -> Tuple[str, str, str, str]:
     name = coerce_text(str(channel.get("name") or channel.get("channel_id") or "channel"))
     topic = coerce_text(str(channel.get("topic") or ""))
-    participants = channel.get("participants") or []
+    participants = [coerce_text(str(p)) for p in (channel.get("participants") or []) if p]
     last_ts = coerce_text(str(messages[-1].get("created_at") or "")) if messages else ""
-    summary = (topic or f"Swarm channel {name}")[:300]
+    summary = mask_secrets((topic or f"Swarm channel {name}")[:300])
     decision = "none"
-    conclusion = (
+    bullets: List[str] = []
+    for msg in messages[-5:]:
+        sender = coerce_text(str(msg.get("sender_slug") or "unknown"))
+        body = _strip_untrusted_wrapper(coerce_text(str(msg.get("content") or "")))
+        first_line = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
+        snippet = mask_secrets(first_line[:180])
+        if snippet:
+            bullets.append(f"- {sender}: {snippet}")
+    header = (
         f"Channel {name} ({topic or 'no topic'}): {len(messages)} messages, "
-        f"{len(participants)} participants, last activity {last_ts}."
+        f"{len(participants)} participants ({', '.join(participants) or 'none'}), "
+        f"last activity {last_ts}."
     )
-    return summary, decision, conclusion, "deterministic"
+    conclusion = header + ("\n" + "\n".join(bullets) if bullets else "")
+    return summary, decision, mask_secrets(conclusion)[:4000], "deterministic"
 
 
 def _parse_llm_output(raw: str) -> Optional[Tuple[str, str, str]]:
@@ -371,10 +383,26 @@ async def _generate_text_async(prompt: str) -> Optional[str]:
     return None
 
 
+def _resolve_llm_timeout_s(llm_timeout_s: Optional[float] = None) -> float:
+    if llm_timeout_s is not None:
+        return max(0.05, min(_to_float(llm_timeout_s, _SYNTHESIS_TIMEOUT_S), 120.0))
+    env_val = os.environ.get("CHANNEL_SYNTHESIS_TIMEOUT_S")
+    if env_val:
+        return max(0.05, min(_to_float(env_val, _SYNTHESIS_TIMEOUT_S), 120.0))
+    return _channel_synthesis_cfg(_load_config())["timeout_s"]
+
+
 def _generate_text(prompt: str) -> Optional[str]:
-    """Sync facade over the async provider cascade; safe off-loop callers only."""
+    """Sync facade over the async provider cascade with a hard wall-clock bound."""
+    bound_s = _resolve_llm_timeout_s()
     try:
-        return asyncio.run(_generate_text_async(prompt))
+        return asyncio.run(asyncio.wait_for(_generate_text_async(prompt), timeout=bound_s))
+    except asyncio.TimeoutError:
+        logger.warning(
+            "channel synthesis LLM timed out after %.1fs; using deterministic fallback",
+            bound_s,
+        )
+        return None
     except Exception as exc:
         logger.info("channel synthesis generation failed: %s", type(exc).__name__)
         return None
@@ -418,7 +446,12 @@ def _render_memory_content(
     )
 
 
-def synthesize_channel(channel_id: str, *, db_path: Any = None) -> dict:
+def synthesize_channel(
+    channel_id: str,
+    *,
+    db_path: Any = None,
+    llm_timeout_s: Optional[float] = None,
+) -> dict:
     """Synthesize one channel's transcript into the vault and close the row.
 
     Sync facade — provider calls run on a private event loop, so async callers
@@ -446,13 +479,28 @@ def synthesize_channel(channel_id: str, *, db_path: Any = None) -> dict:
         return {"ok": False, "error": "CHANNEL_EMPTY", "channel_id": clean_id}
 
     prompt = _build_prompt(channel, messages)
-    raw = _generate_text(prompt)
+    if llm_timeout_s is not None:
+        bound_s = _resolve_llm_timeout_s(llm_timeout_s)
+        try:
+            raw = asyncio.run(asyncio.wait_for(_generate_text_async(prompt), timeout=bound_s))
+        except asyncio.TimeoutError:
+            logger.warning(
+                "channel synthesis LLM timed out after %.1fs; using deterministic fallback",
+                bound_s,
+            )
+            raw = None
+        except Exception as exc:
+            logger.info("channel synthesis generation failed: %s", type(exc).__name__)
+            raw = None
+    else:
+        raw = _generate_text(prompt)
     parsed = _parse_llm_output(raw) if raw else None
     if parsed is not None:
         summary, decision, conclusion = parsed
         tier = "llm"
     else:
         summary, decision, conclusion, tier = _deterministic_fallback(channel, messages)
+    fallback_used = tier == "deterministic"
 
     content = mask_secrets(
         _render_memory_content(
@@ -515,6 +563,8 @@ def synthesize_channel(channel_id: str, *, db_path: Any = None) -> dict:
         "memory_id": memory_id,
         "status": "closed",
         "tier": tier,
+        "fallback": fallback_used,
+        "fallback_used": fallback_used,
     }
 
 

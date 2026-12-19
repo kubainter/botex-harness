@@ -737,6 +737,30 @@ _TOOL_ARG_SCHEMAS: Dict[str, Dict[str, Any]] = {
 }
 
 
+_META_ACK_RE = re.compile(
+    r"(?i)(?:summarized above|stated above|as noted above|presented above|delivered\s*:|"
+    r"position is (?:summarized|outlined|detailed)|see (?:the )?(?:above|previous))",
+)
+_SUBSTANTIVE_TURN_MIN_CHARS = 200
+_SHORT_ACK_MAX_CHARS = 160
+
+
+def resolve_deliverable_summary(summary_text: str, messages: List[Dict[str, Any]]) -> str:
+    """Preserve the last substantive assistant turn when the final turn is a short meta-ack."""
+    current = str(summary_text or "").strip()
+    if len(current) >= _SHORT_ACK_MAX_CHARS and not _META_ACK_RE.search(current):
+        return current
+    if current and len(current) >= _SUBSTANTIVE_TURN_MIN_CHARS:
+        return current
+    for msg in reversed(messages[:-1]):
+        if msg.get("role") != "assistant":
+            continue
+        prior = _DONE_RE.sub("", str(msg.get("content") or "")).strip()
+        if len(prior) >= _SUBSTANTIVE_TURN_MIN_CHARS:
+            return f"{prior}\n\n---\n{current}" if current else prior
+    return current
+
+
 def _tool_signature(name: str) -> str:
     """Compact call signature, e.g. ``list_dir(path: string)``."""
     props = (_TOOL_ARG_SCHEMAS.get(name) or {}).get("properties") or {}
@@ -4207,6 +4231,7 @@ async def _run_botex_task_once_impl(
                 summary_text = _DONE_RE.sub("", content).strip()
 
             if is_done:
+                summary_text = resolve_deliverable_summary(summary_text, messages)
                 _emit(progress_cb, EventKind.COMPLETION_PARSE, status="DONE")
                 # Contract check: DONE is accepted only when the task
                 # contract is fulfilled — verified on disk, never from the
