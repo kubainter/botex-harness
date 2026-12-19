@@ -410,6 +410,7 @@ def check_providers_and_recent_errors(
     Never reads ``.env`` directly and never issues paid model calls.
     """
     from botex.providers.analytics import load_analytics
+    from botex.providers.attribution import summarize_attribution
     from botex.providers.providers import resolve_api_key
     from botex.server.config import load_config
 
@@ -435,6 +436,7 @@ def check_providers_and_recent_errors(
     error_counts: Counter[str] = Counter()
     failure_kinds: Counter[str] = Counter()
     total_recent_runs = 0
+    recent_records: List[Dict[str, Any]] = []
 
     try:
         records = load_analytics() or []
@@ -456,12 +458,27 @@ def check_providers_and_recent_errors(
         if dt < cutoff:
             continue
         total_recent_runs += 1
+        recent_records.append(rec)
         status = str(rec.get("status") or "").upper()
         if status in {"API_ERROR", "REQUEST_TIMEOUT", "ERROR"}:
             prov = str(rec.get("provider") or "unknown")
             error_counts[prov] += 1
             fkind = str(rec.get("failure_kind") or status)
             failure_kinds[f"{prov}:{fkind}"] += 1
+
+    raw_attr = summarize_attribution(recent_records, max_provider_rows=5)
+    attribution = {
+        "schema_version": raw_attr["schema_version"],
+        "runs": raw_attr["runs"],
+        "done_rate": raw_attr["done_rate"],
+        "fallback_chains": raw_attr["fallback_chains"],
+        "multi_attempt_rate": raw_attr["multi_attempt_rate"],
+        "throttle_observed_count": raw_attr["throttle_observed_count"],
+        "quota_unknown_ratio": raw_attr["quota_unknown_ratio"],
+        "top_provider_failures": raw_attr["top_provider_failures"],
+        "cost_usd": raw_attr["cost_usd"],
+        "total_tokens": raw_attr["total_tokens"],
+    }
 
     return {
         "configured_providers": sorted(configured),
@@ -470,6 +487,7 @@ def check_providers_and_recent_errors(
         "recent_runs": total_recent_runs,
         "recent_errors_by_provider": dict(error_counts),
         "recent_failure_kinds": dict(failure_kinds),
+        "attribution": attribution,
     }
 
 
@@ -666,6 +684,24 @@ def build_sentinel_status_markdown(report: Dict[str, Any]) -> str:
         lines.append(f"- Recent API/timeout errors: `{err_str}`")
     else:
         lines.append("- Recent API/timeout errors: `0`")
+
+    attr = prov.get("attribution")
+    if isinstance(attr, dict) and int(attr.get("runs") or 0) > 0:
+        lines.extend(
+            [
+                "",
+                "## Provider Attribution",
+                f"- Runs: `{int(attr.get('runs') or 0)}` | DONE rate: `{attr.get('done_rate', 0.0)}`",
+                f"- Chains: `{int(attr.get('fallback_chains') or 0)}` | multi-attempt rate: `{attr.get('multi_attempt_rate', 0.0)}`",
+                f"- Throttle observed: `{int(attr.get('throttle_observed_count') or 0)}` | quota unknown ratio: `{attr.get('quota_unknown_ratio', 0.0)}`",
+                f"- Estimated cost: `${attr.get('cost_usd', 0.0)}` | tokens: `{int(attr.get('total_tokens') or 0)}`",
+            ]
+        )
+        for row in (attr.get("top_provider_failures") or [])[:3]:
+            if int(row.get("failure_count") or 0) > 0:
+                lines.append(
+                    f"  - `{row.get('provider')}/{row.get('model')}`: fail={int(row.get('failure_count') or 0)}"
+                )
 
     lines.extend(
         [

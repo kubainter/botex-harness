@@ -429,6 +429,9 @@ def log_run(
     cost_source: Optional[str] = None,
     candidate_source: Optional[str] = None,
     mode: Optional[str] = None,
+    *,
+    chain_id: str = "",
+    chain_attempt_index: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Record a completed BoteX run into the ledger.
 
@@ -512,6 +515,10 @@ def log_run(
         entry["candidate_source"] = _attr_text(candidate_source)
     if mode:
         entry["mode"] = _attr_text(mode)
+    if chain_id:
+        entry["chain_id"] = _attr_text(chain_id)
+    if chain_attempt_index is not None and not isinstance(chain_attempt_index, bool):
+        entry["chain_attempt_index"] = int(chain_attempt_index)
     if applied_skills:
         entry["applied_skills"] = [_attr_text(s) for s in applied_skills][:8]
     if applied_lessons:

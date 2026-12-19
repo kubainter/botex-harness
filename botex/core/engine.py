@@ -2038,6 +2038,8 @@ async def run_botex_task(
                         _extra_once_kw["tool_executor"] = tool_executor
                     _extra_once_kw["rollback_security_state"] = rollback_security_state
                     _extra_once_kw["in_flight_state"] = in_flight_state
+                    _extra_once_kw["chain_id"] = chain_task_id
+                    _extra_once_kw["chain_attempt_index"] = candidate_idx
                     _cand_src = "static"
                     if _norm_model_key(candidate) in _pinned_fb_keys:
                         _cand_src = "pinned_fallback"
@@ -2620,6 +2622,8 @@ async def _run_botex_task_once_impl(
     rollback_security_state: Optional[Dict[str, Any]] = None,
     in_flight_state: Optional[InFlightTaskState] = None,
     candidate_source: str = "",
+    chain_id: str = "",
+    chain_attempt_index: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Executes an autonomous coding task in workspace_dir using the BoteX engine.
@@ -3326,6 +3330,10 @@ async def _run_botex_task_once_impl(
     if candidate_source:
         attribution_kw["candidate_source"] = str(candidate_source)
         attribution_kw["mode"] = resolved_mode
+    if chain_id:
+        attribution_kw["chain_id"] = str(chain_id)
+    if chain_attempt_index is not None and not isinstance(chain_attempt_index, bool):
+        attribution_kw["chain_attempt_index"] = int(chain_attempt_index)
     # Layer C (Shadow Meta-Routing): log best historical model per (recipe, taxonomy)
     # purely as advisory telemetry without overriding active model selection.
     try:

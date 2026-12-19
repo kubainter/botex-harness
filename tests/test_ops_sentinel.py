@@ -404,3 +404,105 @@ def test_run_ops_sentinel_isolates_reconciliation_exception(tmp_path: Path, monk
     assert res["memory_reconciliation"]["state"] == "error"
     assert "memory_reconciliation_error" in res["degraded_checks"]
     assert res["overall_status"] == "DEGRADED"
+
+
+def test_ops_sentinel_attribution_summary_and_unknown_quota_healthy(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    sample_records = [
+        {
+            "timestamp": now_iso,
+            "task_id": "t1",
+            "chain_id": "ch1",
+            "chain_attempt_index": 0,
+            "provider": "alpha",
+            "model": "alpha/m1",
+            "status": "DONE",
+            "prompt_tokens": 100,
+            "completion_tokens": 50,
+            "cost_usd": 0.0,
+            "cost_source": "free",
+        },
+        {
+            "timestamp": now_iso,
+            "task_id": "t2",
+            "chain_id": "ch1",
+            "chain_attempt_index": 1,
+            "provider": "beta",
+            "model": "beta/m2",
+            "status": "DONE",
+            "prompt_tokens": 200,
+            "completion_tokens": 100,
+            "cost_usd": 0.01,
+            "cost_source": "api_inline",
+        },
+        "malformed-row",
+    ]
+    monkeypatch.setattr("botex.providers.analytics.load_analytics", lambda: sample_records)
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_deploy_drift",
+        lambda _ws: {"in_sync": True, "head": "abc", "origin_main": "abc"},
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_journal_errors",
+        lambda: {"available": False, "error_count": 0, "samples": []},
+    )
+    db_path = tmp_path / "swarm.db"
+    res = run_ops_sentinel(
+        workspace_dir=str(tmp_path),
+        db_path=db_path,
+        cfg={"providers": {}, "secrets": {}},
+        save_to_vault=False,
+        refresh_brief=False,
+    )
+    assert res["overall_status"] == "HEALTHY"
+    assert res["degraded_checks"] == []
+    attr = res["providers"]["attribution"]
+    assert attr["schema_version"] == 1
+    assert attr["runs"] == 2
+    assert attr["done_rate"] == 1.0
+    assert attr["fallback_chains"] == 1
+    assert attr["multi_attempt_rate"] == 1.0
+    assert attr["quota_unknown_ratio"] == 1.0
+    assert attr["throttle_observed_count"] == 0
+    assert attr["total_tokens"] == 450
+    md = build_sentinel_status_markdown(res)
+    assert "## Provider Attribution" in md
+    section = md.split("## Provider Attribution", 1)[1].split("\n## ", 1)[0]
+    section_lines = [line for line in section.splitlines() if line.strip()]
+    assert len(section_lines) <= 7
+
+
+def test_ops_sentinel_attribution_omits_raw_error_text(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from botex.ops.ops_sentinel import check_providers_and_recent_errors
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    sample_records = [
+        {
+            "timestamp": now_iso,
+            "task_id": "t-err",
+            "provider": "alpha",
+            "model": "alpha/m1",
+            "status": "API_ERROR",
+            "failure_kind": "provider_rate_limited",
+            "summary": "SUPER_SECRET_RAW_ERROR_12345",
+        }
+    ]
+    monkeypatch.setattr("botex.providers.analytics.load_analytics", lambda: sample_records)
+    prov = check_providers_and_recent_errors(cfg={"providers": {}, "secrets": {}})
+    attr = prov["attribution"]
+    assert attr["throttle_observed_count"] == 1
+    assert attr["top_provider_failures"][0]["rate_limit_count"] == 1
+    assert "SUPER_SECRET_RAW_ERROR_12345" not in repr(attr)
+    md = build_sentinel_status_markdown(
+        {
+            "overall_status": "DEGRADED",
+            "providers": prov,
+            "deploy_drift": {},
+            "swarm": {},
+            "journal": {},
+        }
+    )
+    assert "SUPER_SECRET_RAW_ERROR_12345" not in md

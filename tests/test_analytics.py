@@ -1102,3 +1102,55 @@ def test_aggregate_stats_learning_summary_malformed_fields():
     assert ls["runs_with_shadow_advice"] == 0
     assert ls["top_applied_lessons"] == [{"id": "lesson_ok", "runs": 1, "done_runs": 1}]
     assert ls["shadow_recommendations"] == []
+
+
+def test_log_run_persists_chain_metadata_when_supplied(tmp_path, monkeypatch):
+    import json
+    from botex.providers import analytics
+
+    ledger = tmp_path / "analytics.jsonl"
+    monkeypatch.setattr(analytics, "_ledger_jsonl", lambda: ledger)
+    monkeypatch.setattr(analytics, "_cfg_analytics_file", lambda: tmp_path / "legacy.json")
+
+    entry_with = analytics.log_run(
+        task_id="t1",
+        model="fake/m1",
+        duration_s=1.0,
+        steps=2,
+        prompt_tokens=10,
+        completion_tokens=5,
+        cached_tokens=0,
+        files_touched=[],
+        lines_added=0,
+        lines_removed=0,
+        status="DONE",
+        provider="fake",
+        chain_id="chain-abc",
+        chain_attempt_index=0,
+    )
+    entry_without = analytics.log_run(
+        task_id="t2",
+        model="fake/m1",
+        duration_s=1.0,
+        steps=1,
+        prompt_tokens=5,
+        completion_tokens=2,
+        cached_tokens=0,
+        files_touched=[],
+        lines_added=0,
+        lines_removed=0,
+        status="DONE",
+        provider="fake",
+        chain_attempt_index=True,  # type: ignore[arg-type]
+    )
+
+    assert entry_with["chain_id"] == "chain-abc"
+    assert entry_with["chain_attempt_index"] == 0
+    assert "chain_id" not in entry_without
+    assert "chain_attempt_index" not in entry_without
+
+    rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line]
+    assert rows[0]["chain_id"] == "chain-abc"
+    assert rows[0]["chain_attempt_index"] == 0
+    assert "chain_id" not in rows[1]
+    assert "chain_attempt_index" not in rows[1]
