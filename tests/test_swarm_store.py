@@ -1112,6 +1112,28 @@ def test_channel_message_acl_enforcement(db_path):
         "chan-open", "bot-z", "hi", metadata="raw-string", db_path=db_path
     ) == {"ok": False, "error": "INVALID_METADATA"}
 
+    # bypass_acl=True skips only the participant ACL check while keeping
+    # untrusted wrapping and secret masking intact.
+    assert swarm_store.post_channel_message("chan-acl", "operator", "hi", db_path=db_path) == {
+        "ok": False,
+        "error": "ACL_DENIED",
+        "channel_id": "chan-acl",
+    }
+    ov_op = swarm_store.post_channel_message(
+        "chan-acl",
+        "operator",
+        "override sk-1234567890abcdef1234567890",
+        bypass_acl=True,
+        db_path=db_path,
+    )
+    assert ov_op["ok"] is True
+    assert ov_op["untrusted"] is True
+    assert "sk-1234567890abcdef1234567890" not in ov_op["content"]
+    ov_custom = swarm_store.post_channel_message(
+        "chan-acl", "kuba-custom", "hello", bypass_acl=True, db_path=db_path
+    )
+    assert ov_custom["ok"] is True and ov_custom["sender_slug"] == "kuba-custom"
+
 
 def test_channel_message_untrusted_wrap_and_secret_masking(db_path):
     swarm_store.create_channel("chan-u", "U", acl_mode="open", db_path=db_path)

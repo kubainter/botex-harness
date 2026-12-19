@@ -1125,6 +1125,7 @@ export interface ChannelMessagePayload {
   content: string
   sender_origin?: string
   metadata?: Record<string, unknown>
+  operator_override?: boolean
 }
 
 export type SwarmRealtimeEvent =

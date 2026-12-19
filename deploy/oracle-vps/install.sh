@@ -133,10 +133,18 @@ if [ "$INSTALL_BIELIK" = true ]; then
     if [ ! -d "/opt/llama.cpp" ]; then
         git clone https://github.com/ggml-org/llama.cpp /opt/llama.cpp
         cd /opt/llama.cpp
-        cmake -B build
-        cmake --build build --config Release -j"$(nproc)"
+        KLEIDIAI_FLAG="OFF"
+        if [ "${LLAMA_KLEIDIAI:-0}" = "1" ]; then
+            KLEIDIAI_FLAG="ON"
+        fi
+        cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_NATIVE=ON \
+            -DGGML_CPU_REPACK=ON \
+            -DGGML_CPU_KLEIDIAI="$KLEIDIAI_FLAG"
+        cmake --build build --config Release --target llama-server llama-bench -j"$(nproc)"
         chown -R botex:botex /opt/llama.cpp
-        log_ok "llama.cpp compiled successfully."
+        log_ok "llama.cpp compiled successfully (GGML_CPU_REPACK=ON, GGML_CPU_KLEIDIAI=$KLEIDIAI_FLAG)."
     fi
 
     MODEL_FILE="$BIELIK_DIR/models/Bielik-11B-v3.2-Instruct.Q4_K_M.gguf"

@@ -5592,6 +5592,7 @@ class SwarmChannelMessageRequest(BaseModel):
     sender_origin: str = Field(default="", max_length=128)
     untrusted: bool = True
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    operator_override: bool = False
 
 
 def _sanitize_channel_path_id(channel_id: str) -> str:
@@ -5901,9 +5902,14 @@ async def list_swarm_channel_messages_endpoint(
 async def post_swarm_channel_message_endpoint(
     channel_id: str,
     body: SwarmChannelMessageRequest,
+    request: Request,
 ) -> Dict[str, Any]:
     """Append a data-only message; 404 unknown channel, 403 participant-ACL denied."""
     clean_chan = _sanitize_channel_path_id(channel_id)
+    bypass_acl = False
+    if body.operator_override:
+        _require_operator_browser_session(request)
+        bypass_acl = True
     res = await asyncio.to_thread(
         post_channel_message,
         clean_chan,
@@ -5912,6 +5918,7 @@ async def post_swarm_channel_message_endpoint(
         sender_origin=body.sender_origin,
         untrusted=body.untrusted,
         metadata=body.metadata,
+        bypass_acl=bypass_acl,
     )
     if not res.get("ok"):
         err = res.get("error")

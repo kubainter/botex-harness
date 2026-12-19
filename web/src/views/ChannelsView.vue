@@ -164,8 +164,12 @@
               <span
                 v-for="p in swarm.selectedChannel.participants"
                 :key="p"
-                class="text-xs font-mono text-slate-300 bg-botex-950 border border-botex-800 rounded px-1.5 py-0.5 max-w-[140px] truncate"
-              >{{ p }}</span>
+                class="inline-flex items-center gap-1.5 text-xs font-mono border rounded px-1.5 py-0.5 max-w-[160px]"
+                :class="participantStyle(p).chipClass"
+              >
+                <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="participantStyle(p).dotClass" aria-hidden="true" />
+                <span class="truncate">{{ p }}</span>
+              </span>
               <span v-if="!swarm.selectedChannel.participants.length" class="text-xs font-mono text-slate-500">
                 {{ t('channels.participants.none') }}
               </span>
@@ -173,66 +177,101 @@
           </div>
 
           <!-- Messages -->
-          <div
-            ref="streamRef"
-            role="log"
-            :aria-label="t('channels.list.title')"
-            class="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-3 space-y-2.5"
-          >
-            <div v-if="hasMoreOlder" class="flex justify-center py-1">
+          <div class="relative flex-1 min-h-0 flex flex-col">
+            <div
+              ref="streamRef"
+              role="log"
+              :aria-label="t('channels.list.title')"
+              class="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 py-3 space-y-2.5"
+              @scroll="onScroll"
+            >
+              <div v-if="hasMoreOlder" class="flex justify-center py-1">
+                <button
+                  type="button"
+                  class="min-h-[44px] lg:min-h-[32px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-300 transition disabled:opacity-50"
+                  :disabled="swarm.loadingMessages"
+                  @click="loadOlder()"
+                >
+                  {{ swarm.loadingMessages ? t('channels.loadingOlder') : t('channels.loadOlder') }}
+                </button>
+              </div>
+
+              <div v-if="swarm.loadingMessages && !swarm.selectedChannelMessages.length" class="space-y-2" aria-busy="true">
+                <div v-for="i in 4" :key="i" class="h-12 rounded-xl bg-botex-900 border border-botex-800 animate-pulse" />
+              </div>
+
+              <div v-else-if="!swarm.selectedChannelMessages.length" class="h-full flex flex-col items-center justify-center text-center gap-2 py-10">
+                <MessageSquareIcon class="w-5 h-5 text-slate-400" aria-hidden="true" />
+                <p class="text-xs text-slate-400 max-w-[260px]">{{ t('channels.messages.empty') }}</p>
+              </div>
+
+              <template v-else>
+                <article
+                  v-for="msg in swarm.selectedChannelMessages"
+                  :key="msg.message_id"
+                  class="flex"
+                  :class="isAnchorSender(msg.sender_slug) ? 'justify-start' : 'justify-end'"
+                >
+                  <div
+                    class="max-w-[85%] lg:max-w-[72%] rounded-xl border px-3 py-2 text-left"
+                    :class="[
+                      participantStyle(msg.sender_slug).bubbleClass,
+                      isAnchorSender(msg.sender_slug)
+                        ? participantStyle(msg.sender_slug).accentLeftClass
+                        : participantStyle(msg.sender_slug).accentRightClass
+                    ]"
+                  >
+                    <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 mb-1">
+                      <span
+                        class="w-1.5 h-1.5 rounded-full shrink-0"
+                        :class="participantStyle(msg.sender_slug).dotClass"
+                        aria-hidden="true"
+                      />
+                      <span
+                        class="font-mono text-xs font-semibold"
+                        :class="participantStyle(msg.sender_slug).nameClass"
+                      >{{ msg.sender_slug }}</span>
+                      <span
+                        v-if="roleLabelFor(msg.sender_slug)"
+                        class="text-[10px] font-mono font-semibold uppercase tracking-wide border rounded px-1 py-px"
+                        :class="participantStyle(msg.sender_slug).badgeClass"
+                      >{{ roleLabelFor(msg.sender_slug) }}</span>
+                      <span
+                        v-if="msg.sender_origin"
+                        class="text-xs font-mono uppercase tracking-wide text-slate-400 bg-botex-950 border border-botex-800 rounded px-1 py-px"
+                      >{{ msg.sender_origin }}</span>
+                      <Badge v-if="msg.untrusted" variant="warning">
+                        <ShieldAlertIcon class="w-3 h-3 mr-1 -mt-px inline" aria-hidden="true" />
+                        {{ t('channels.untrusted') }}
+                      </Badge>
+                      <span class="text-xs font-mono text-slate-400 ml-auto">{{ formatTimestamp(msg.created_at) }}</span>
+                    </div>
+                    <p class="text-xs sm:text-[13px] leading-relaxed text-slate-100 whitespace-pre-wrap break-words text-left">
+                      {{ stripUntrustedWrapper(msg.content) }}
+                    </p>
+                  </div>
+                </article>
+              </template>
+            </div>
+
+            <div
+              v-if="!isPinnedToBottom || unseenCount > 0"
+              aria-live="polite"
+              class="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-3"
+            >
               <button
                 type="button"
-                class="min-h-[44px] lg:min-h-[32px] px-3 py-1.5 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-300 transition disabled:opacity-50"
-                :disabled="swarm.loadingMessages"
-                @click="loadOlder()"
+                class="pointer-events-auto min-h-[44px] lg:min-h-[34px] inline-flex items-center gap-1.5 rounded-full border border-sky-500/40 bg-botex-900/95 hover:bg-botex-800 px-3.5 py-1.5 text-xs font-medium text-sky-200 shadow-lg backdrop-blur transition focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70"
+                @click="jumpToLatest()"
               >
-                {{ swarm.loadingMessages ? t('channels.loadingOlder') : t('channels.loadOlder') }}
+                <ArrowDownIcon class="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{{ t('channels.scroll.jumpToLatest') }}</span>
+                <span
+                  v-if="unseenCount > 0"
+                  class="rounded-full bg-sky-500/20 border border-sky-400/40 px-1.5 py-px font-mono text-[11px] text-sky-100"
+                >{{ t('channels.scroll.newMessages').replace('{n}', String(unseenCount)) }}</span>
               </button>
             </div>
-
-            <div v-if="swarm.loadingMessages && !swarm.selectedChannelMessages.length" class="space-y-2" aria-busy="true">
-              <div v-for="i in 4" :key="i" class="h-12 rounded-xl bg-botex-900 border border-botex-800 animate-pulse" />
-            </div>
-
-            <div v-else-if="!swarm.selectedChannelMessages.length" class="h-full flex flex-col items-center justify-center text-center gap-2 py-10">
-              <MessageSquareIcon class="w-5 h-5 text-slate-400" aria-hidden="true" />
-              <p class="text-xs text-slate-400 max-w-[260px]">{{ t('channels.messages.empty') }}</p>
-            </div>
-
-            <template v-else>
-              <article
-                v-for="msg in swarm.selectedChannelMessages"
-                :key="msg.message_id"
-                class="flex"
-                :class="msg.sender_slug === effectiveSender ? 'justify-end' : 'justify-start'"
-              >
-                <div
-                  class="max-w-[85%] lg:max-w-[72%] rounded-xl border px-3 py-2"
-                  :class="msg.sender_slug === effectiveSender
-                    ? 'bg-sky-950/60 border-sky-500/30'
-                    : 'bg-botex-900 border-botex-800'"
-                >
-                  <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 mb-1">
-                    <span
-                      class="font-mono text-xs font-semibold"
-                      :class="msg.sender_slug === effectiveSender ? 'text-sky-200' : 'text-slate-200'"
-                    >{{ msg.sender_slug }}</span>
-                    <span
-                      v-if="msg.sender_origin"
-                      class="text-xs font-mono uppercase tracking-wide text-slate-400 bg-botex-950 border border-botex-800 rounded px-1 py-px"
-                    >{{ msg.sender_origin }}</span>
-                    <Badge v-if="msg.untrusted" variant="warning">
-                      <ShieldAlertIcon class="w-3 h-3 mr-1 -mt-px inline" aria-hidden="true" />
-                      {{ t('channels.untrusted') }}
-                    </Badge>
-                    <span class="text-xs font-mono text-slate-400 ml-auto">{{ formatTimestamp(msg.created_at) }}</span>
-                  </div>
-                  <p class="text-xs sm:text-[13px] leading-relaxed text-slate-100 whitespace-pre-wrap break-words">
-                    {{ stripUntrustedWrapper(msg.content) }}
-                  </p>
-                </div>
-              </article>
-            </template>
           </div>
 
           <!-- Compose -->
@@ -257,7 +296,7 @@
                   class="block w-full lg:w-auto min-h-[44px] lg:min-h-[36px] rounded-lg bg-botex-900 border border-botex-700 text-slate-100 text-xs font-mono px-2.5 py-2 transition-colors focus:outline-none focus:ring-1 focus:ring-brand-blue focus:border-brand-blue"
                 >
                   <option value="operator">{{ t('channels.compose.senderOperator') }}</option>
-                  <option v-for="b in swarm.bots" :key="b.slug" :value="b.slug">{{ b.slug }}</option>
+                  <option v-for="slug in senderOptions" :key="slug" :value="slug">{{ slug }}</option>
                   <option value="__custom__">{{ t('channels.compose.senderCustom') }}</option>
                 </select>
                 <input
@@ -387,7 +426,16 @@ import Badge from '../components/common/Badge.vue'
 import Button from '../components/common/Button.vue'
 import Input from '../components/common/Input.vue'
 import Modal from '../components/common/Modal.vue'
+import { useChannelAutoScroll } from '../composables/useChannelAutoScroll'
 import {
+  getMessageAlignment,
+  getParticipantStyle,
+  normalizeParticipantSlug,
+  resolveAnchorSlug,
+  type ParticipantColorToken
+} from '../composables/useChannelParticipantStyle'
+import {
+  ArrowDown as ArrowDownIcon,
   ArrowLeft as ArrowLeftIcon,
   Hash as HashIcon,
   MessageSquare as MessageSquareIcon,
@@ -439,6 +487,72 @@ const hasMoreOlder = computed(() => {
 })
 
 const streamRef = ref<HTMLElement | null>(null)
+const selectedChannelIdRef = computed(() => swarm.selectedChannelId)
+const selectedChannelMessagesRef = computed(() => swarm.selectedChannelMessages)
+
+const { isPinnedToBottom, unseenCount, onScroll, jumpToLatest } = useChannelAutoScroll({
+  scrollContainer: streamRef,
+  channelId: selectedChannelIdRef,
+  messages: selectedChannelMessagesRef
+})
+
+const anchorSlug = computed(() =>
+  resolveAnchorSlug(swarm.selectedChannel, swarm.selectedChannelMessages)
+)
+
+const orderedParticipants = computed<string[]>(() => {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const p of swarm.selectedChannel?.participants ?? []) {
+    const norm = normalizeParticipantSlug(p)
+    if (!norm || seen.has(norm)) continue
+    seen.add(norm)
+    out.push(norm)
+  }
+  for (const msg of swarm.selectedChannelMessages) {
+    const norm = normalizeParticipantSlug(msg.sender_slug)
+    if (!norm || seen.has(norm)) continue
+    seen.add(norm)
+    out.push(norm)
+  }
+  return out
+})
+
+const senderOptions = computed<string[]>(() => {
+  const seen = new Set<string>(['operator'])
+  const out: string[] = []
+  for (const p of swarm.selectedChannel?.participants ?? []) {
+    const trimmed = p.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  for (const b of swarm.bots) {
+    const trimmed = b.slug.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+  return out
+})
+
+function isAnchorSender(slug: string): boolean {
+  return getMessageAlignment(slug, anchorSlug.value) === 'left'
+}
+
+function participantStyle(slug: string): ParticipantColorToken {
+  return getParticipantStyle(slug, orderedParticipants.value, anchorSlug.value)
+}
+
+function roleLabelFor(slug: string): string | null {
+  if (isAnchorSender(slug) && anchorSlug.value) {
+    return t('channels.role.orchestrator')
+  }
+  if (normalizeParticipantSlug(slug) === 'operator') {
+    return t('channels.role.operator')
+  }
+  return null
+}
 
 function openChannel(channelId: string): void {
   void swarm.selectChannel(channelId)
@@ -501,28 +615,16 @@ async function send(): Promise<void> {
   const res = await swarm.postChannelMessage(channelId, {
     sender_slug: sender,
     content,
-    sender_origin: 'ui-operator'
+    sender_origin: 'ui-operator',
+    operator_override: true
   })
   if (res.ok) draft.value = ''
   else postError.value = composeErrorText(res.message ?? '')
 }
 
 // --- Scroll management ---------------------------------------------------------
-watch(() => swarm.selectedChannelId, async () => {
+watch(() => swarm.selectedChannelId, () => {
   postError.value = null
-  await nextTick()
-  const el = streamRef.value
-  if (el) el.scrollTop = el.scrollHeight
-})
-
-watch(() => swarm.selectedChannelMessages.length, async () => {
-  await nextTick()
-  const el = streamRef.value
-  if (!el) return
-  // Only pin to bottom when the user is already reading the tail.
-  if (el.scrollHeight - el.scrollTop - el.clientHeight < 160) {
-    el.scrollTop = el.scrollHeight
-  }
 })
 
 async function loadOlder(): Promise<void> {

@@ -167,8 +167,12 @@ All agent clients share the **same** agent token (one `agent` principal); per-ag
 ```bash
 sudo git clone https://github.com/ggml-org/llama.cpp /opt/llama.cpp
 cd /opt/llama.cpp
-sudo cmake -B build
-sudo cmake --build build --config Release -j4        # ARM NEON auto-detected
+sudo cmake -B build \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DGGML_NATIVE=ON \
+  -DGGML_CPU_REPACK=ON \
+  -DGGML_CPU_KLEIDIAI=OFF
+sudo cmake --build build --config Release --target llama-server llama-bench -j"$(nproc)"
 sudo chown -R botex:botex /opt/llama.cpp
 
 # Bielik-11B-v3.2-Instruct GGUF, quantization Q4_K_M (~6.26 GiB, on-demand heavy batch model):
@@ -189,6 +193,38 @@ adjust `deploy/oracle-vps/models-preset.ini` (`bielik.service` only pins
 `BIELIK_BIN` and `BIELIK_MODELS_DIR`).
 A distro `llama.cpp` package works too - point `BIELIK_BIN` at
 `/usr/bin/llama-server`.
+
+### Tuning & A/B Benchmarking on Ampere ARM64
+
+On an already-provisioned VPS, rebuild `/opt/llama.cpp` with explicit Release, native ARM64 (`asimddp`/NEON), and CPU weight-repacking flags without re-running `install.sh`:
+
+```bash
+# Default repack build (GGML_CPU_REPACK=ON, GGML_CPU_KLEIDIAI=OFF)
+sudo bash deploy/oracle-vps/llama-rebuild.sh --clean --repack --restart
+
+# Optional A/B comparison with KleidiAI enabled (add --pull to fast-forward llama.cpp)
+sudo bash deploy/oracle-vps/llama-rebuild.sh --clean --kleidiai --restart
+```
+
+Benchmark each warm router slot and record `bielik.service` RSS:
+
+```bash
+bash deploy/oracle-vps/bielik-bench.sh http://127.0.0.1:8080 5 Qwen3.5-9B-OBLITERATED.i1-Q4_K_M
+bash deploy/oracle-vps/bielik-bench.sh http://127.0.0.1:8080 5 Bielik-4.5B-v3.0-Instruct.Q4_K_M
+```
+
+To evaluate `Qwen3.5-9B-OBLITERATED.i1-Q4_0.gguf` (from `mradermacher/Qwen3.5-9B-OBLITERATED-i1-GGUF`, which unlocks ARM64 runtime NEON `SDOT` weight repacking) without changing the active preset, run an isolated `llama-bench` A/B test:
+
+```bash
+/opt/llama.cpp/build/bin/llama-bench -t 4 -p 512 -n 128 -fa 1 -ctk q4_0 -ctv q4_0 \
+  -m /opt/bielik/models/Qwen3.5-9B-OBLITERATED.i1-Q4_K_M.gguf \
+  -m /path/to/Qwen3.5-9B-OBLITERATED.i1-Q4_0.gguf
+```
+
+**Promotion gate** before opening a follow-up PR to swap the default GGUF from `i1-Q4_K_M` to `i1-Q4_0`:
+- `>= 15%` token-generation (`tg`) tok/s gain over `i1-Q4_K_M`
+- `>= 4/5` JSON validity on `bielik-bench.sh`
+- `bielik.service MemoryCurrent < 10.5 GiB` under `MemoryMax=12G`
 
 ## 4. Install and enable the units
 
