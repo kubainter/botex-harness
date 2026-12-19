@@ -58,6 +58,7 @@ READ_ONLY_TOOLS = frozenset(
         "read_scratchpad",
         "read_memory",
         "recall_memory",
+        "channel_messages",
     }
 )
 
@@ -93,6 +94,21 @@ def _worker_read_memory(memory_id: str, **kwargs: Any) -> Dict[str, Any]:
 async def _worker_recall_memory(query: str, **kwargs: Any) -> Dict[str, Any]:
     """Async proxy for ``worker_bridge.worker_recall_memory`` (see ``_load_worker_bridge``)."""
     return await _load_worker_bridge().worker_recall_memory(query, **kwargs)
+
+
+def _load_channel_bridge() -> Any:
+    """Return ``botex.core.channel_bridge``, imported lazily to keep engine startup isolated."""
+    return importlib.import_module("botex.core.channel_bridge")
+
+
+def _worker_channel_messages(channel_id: str = "", **kwargs: Any) -> Dict[str, Any]:
+    """Sync proxy for ``channel_bridge.worker_channel_messages``."""
+    return _load_channel_bridge().worker_channel_messages(channel_id, **kwargs)
+
+
+def _worker_channel_post(channel_id: str = "", content: str = "", **kwargs: Any) -> Dict[str, Any]:
+    """Sync proxy for ``channel_bridge.worker_channel_post``."""
+    return _load_channel_bridge().worker_channel_post(channel_id, content, **kwargs)
 
 
 def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
@@ -287,6 +303,8 @@ class LocalToolExecutor(ToolExecutor):
             "read_scratchpad": read_scratchpad,
             "read_memory": _worker_read_memory,
             "recall_memory": _worker_recall_memory,
+            "channel_messages": _worker_channel_messages,
+            "channel_post": _worker_channel_post,
             "apply_patch": apply_patch,
             "create_file": create_file,
             "delete_file": delete_file,
@@ -345,6 +363,31 @@ class LocalToolExecutor(ToolExecutor):
                 use_llm_synthesis=bool(args.get("_use_llm_synthesis", True)),
             )
             return await res if inspect.isawaitable(res) else res
+        if tool_name == "channel_messages":
+            ch_kw: Dict[str, Any] = {
+                "expected_channel_id": args.get("_expected_channel_id"),
+                "limit": int(args.get("limit") or 20),
+                "after": args.get("after") or None,
+            }
+            if args.get("_db_path") is not None:
+                ch_kw["db_path"] = args.get("_db_path")
+            return await asyncio.to_thread(fn, str(args.get("channel_id") or ""), **ch_kw)
+        if tool_name == "channel_post":
+            post_kw: Dict[str, Any] = {
+                "expected_channel_id": args.get("_expected_channel_id"),
+                "sender_slug": str(args.get("_sender_slug") or ""),
+                "sender_origin": str(args.get("_sender_origin") or "botex-worker"),
+                "post_count": int(args.get("_post_count") or 0),
+                "max_posts": int(args.get("_max_posts") or 3),
+            }
+            if args.get("_db_path") is not None:
+                post_kw["db_path"] = args.get("_db_path")
+            return await asyncio.to_thread(
+                fn,
+                str(args.get("channel_id") or ""),
+                str(args.get("content") or ""),
+                **post_kw,
+            )
         if tool_name == "list_dir":
             return fn(args.get("path", "."), workspace_root)
         if tool_name == "apply_patch":
