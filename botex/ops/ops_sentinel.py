@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import subprocess
 import time
 import uuid
@@ -572,6 +573,68 @@ def check_journal_errors(
     }
 
 
+def _collect_memory_reconciliation(workspace_dir: str) -> Dict[str, Any]:
+    """Run deterministic post-deploy memory reconciliation when a deploy window is set."""
+    prev_sha = os.environ.get("BOTEX_DEPLOY_PREV_SHA", "").strip()
+    head_sha = os.environ.get("BOTEX_DEPLOY_HEAD_SHA", "").strip()
+    if not prev_sha or not head_sha:
+        return {
+            "ok": False,
+            "state": "skipped",
+            "skipped": "no_deploy_window",
+            "pending_count": 0,
+            "added_count": 0,
+            "overdue_count": 0,
+            "items": [],
+        }
+    try:
+        from botex.ops.memory_reconciliation import load_queue, reconcile_deploy_memory
+
+        res = reconcile_deploy_memory(workspace_dir, prev_sha, head_sha)
+        if not res.get("ok"):
+            return {
+                "ok": False,
+                "state": "error",
+                "error": str(res.get("error") or "reconciliation_failed")[:200],
+                "pending_count": int(res.get("pending_count") or 0),
+                "added_count": int(res.get("entries_added") or 0),
+                "overdue_count": int(res.get("overdue_count") or 0),
+                "items": [],
+            }
+        items: List[Dict[str, str]] = []
+        try:
+            q = load_queue(workspace_dir)
+            pending = [e for e in (q.get("entries") or []) if e.get("status") == "pending"]
+            for e in pending[:5]:
+                items.append(
+                    {
+                        "memory_id": str(e.get("memory_id") or ""),
+                        "classification": str(e.get("classification") or ""),
+                    }
+                )
+        except Exception:
+            items = []
+        return {
+            "ok": True,
+            "state": "ok",
+            "pending_count": int(res.get("pending_count") or 0),
+            "added_count": int(res.get("entries_added") or 0),
+            "overdue_count": int(res.get("overdue_count") or 0),
+            "items": items,
+        }
+    except Exception as exc:
+        logger.warning("ops-sentinel memory reconciliation failed: %s", type(exc).__name__)
+        return {
+            "ok": False,
+            "state": "error",
+            "error": type(exc).__name__,
+            "pending_count": 0,
+            "added_count": 0,
+            "overdue_count": 0,
+            "items": [],
+        }
+
+
 def build_sentinel_status_markdown(report: Dict[str, Any]) -> str:
     """Render a compact, deterministic status report for the Memory Vault."""
     status = report.get("overall_status", "UNKNOWN")
@@ -634,6 +697,21 @@ def build_sentinel_status_markdown(report: Dict[str, Any]) -> str:
             for sample in journal.get("chat_error_samples") or []:
                 lines.append(f"  - `{sample}`")
 
+    rec = report.get("memory_reconciliation")
+    if isinstance(rec, dict):
+        rec_state = str(rec.get("state") or "skipped")
+        lines.extend(
+            [
+                "",
+                "## Memory Reconciliation",
+                f"- `memory_reconciliation: pending={int(rec.get('pending_count') or 0)} "
+                f"added={int(rec.get('added_count') or 0)} "
+                f"overdue={int(rec.get('overdue_count') or 0)} state={rec_state}`",
+            ]
+        )
+        for item in (rec.get("items") or [])[:5]:
+            lines.append(f"  - `{item.get('memory_id')}` [{item.get('classification')}]")
+
     return "\n".join(lines) + "\n"
 
 
@@ -658,6 +736,19 @@ def run_ops_sentinel(
     providers = check_providers_and_recent_errors(cfg=cfg)
     swarm = check_swarm_hygiene(db_path=db_path)
     journal = check_journal_errors()
+    try:
+        memory_reconciliation = _collect_memory_reconciliation(workspace_dir)
+    except Exception as exc:
+        logger.warning("ops-sentinel memory reconciliation error: %s", type(exc).__name__)
+        memory_reconciliation = {
+            "ok": False,
+            "state": "error",
+            "error": type(exc).__name__,
+            "pending_count": 0,
+            "added_count": 0,
+            "overdue_count": 0,
+            "items": [],
+        }
 
     degraded: List[str] = []
     if not drift.get("in_sync"):
@@ -666,6 +757,8 @@ def run_ops_sentinel(
         degraded.append("provider_errors")
     if journal.get("available") and int(journal.get("error_count") or 0) > 0:
         degraded.append("journal_errors")
+    if memory_reconciliation.get("state") == "error":
+        degraded.append("memory_reconciliation_error")
 
     overall_status = "DEGRADED" if degraded else "HEALTHY"
     report: Dict[str, Any] = {
@@ -679,6 +772,7 @@ def run_ops_sentinel(
         "providers": providers,
         "swarm": swarm,
         "journal": journal,
+        "memory_reconciliation": memory_reconciliation,
         "registered": bool(reg.get("ok")),
     }
 
@@ -699,6 +793,33 @@ def run_ops_sentinel(
         except Exception as exc:
             logger.warning("ops-sentinel vault save failed: %s", type(exc).__name__)
             report["vault_error"] = type(exc).__name__
+        if memory_reconciliation.get("state") == "ok":
+            try:
+                from botex.ops.memory_reconciliation import (
+                    QUEUE_VAULT_MEMORY_ID,
+                    QUEUE_VAULT_PROJECT,
+                    QUEUE_VAULT_SCOPE,
+                    QUEUE_VAULT_TAGS,
+                    QUEUE_VAULT_TITLE,
+                    load_queue,
+                    render_queue_vault_markdown,
+                )
+
+                queue_body = mask_secrets(render_queue_vault_markdown(load_queue(workspace_dir)))
+                _memory.save_memory(
+                    title=QUEUE_VAULT_TITLE,
+                    content=queue_body,
+                    kind="context",
+                    tags=list(QUEUE_VAULT_TAGS),
+                    scope=QUEUE_VAULT_SCOPE,
+                    project=QUEUE_VAULT_PROJECT,
+                    workspace_dir=str(workspace_dir),
+                    memory_id=QUEUE_VAULT_MEMORY_ID,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "ops-sentinel reconciliation vault save failed: %s", type(exc).__name__
+                )
 
     if refresh_brief:
         brief_text = (
@@ -707,7 +828,11 @@ def run_ops_sentinel(
             f"providers_ok={len(providers.get('configured_providers') or [])}; "
             f"recent_12h_errors={sum((providers.get('recent_errors_by_provider') or {}).values())}; "
             f"journal_errors={journal.get('error_count', 0)}; "
-            f"chat_errors={journal.get('chat_error_count', 0)}. "
+            f"chat_errors={journal.get('chat_error_count', 0)}; "
+            f"memory_reconciliation: pending={int(memory_reconciliation.get('pending_count') or 0)} "
+            f"added={int(memory_reconciliation.get('added_count') or 0)} "
+            f"overdue={int(memory_reconciliation.get('overdue_count') or 0)} "
+            f"state={memory_reconciliation.get('state') or 'skipped'}. "
             f"Consult bot_consult('ops-sentinel', ...) or read vault note '{OPS_SENTINEL_MEMORY_ID}'."
         )
         try:

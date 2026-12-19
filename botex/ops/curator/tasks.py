@@ -264,6 +264,18 @@ def _task_staleness_hygiene(workspace_dir: str) -> Dict[str, Any]:
     return dict(soft_deprecate_stale_notes(workspace_dir=workspace_dir, scope="all"))
 
 
+def _task_memory_reconciliation_hygiene(workspace_dir: str) -> Dict[str, Any]:
+    """Zero-LLM memory reconciliation queue progress + metrics (plan 118)."""
+    from botex.ops.memory_reconciliation import refresh_queue_progress
+
+    res = refresh_queue_progress(workspace_dir)
+    return {
+        "pending_count": int(res.get("pending_count") or 0),
+        "overdue_count": int(res.get("overdue_count") or 0),
+        "queue_processed_today": int(res.get("queue_processed_today") or 0),
+    }
+
+
 def _task_ops_sentinel(workspace_dir: str) -> Dict[str, Any]:
     from botex.ops.ops_sentinel import run_ops_sentinel
 
@@ -304,6 +316,7 @@ DEFAULT_TASKS: Sequence[CuratorTask] = (
     CuratorTask("purge_ephemeral_memories", 86400.0, _task_purge_ephemeral),
     CuratorTask("tag_taxonomy_sync", 86400.0, _task_tag_taxonomy_sync),
     CuratorTask("staleness_hygiene", 86400.0, _task_staleness_hygiene),
+    CuratorTask("memory_reconciliation_hygiene", 86400.0, _task_memory_reconciliation_hygiene),
     CuratorTask("ops_sentinel", 43200.0, _task_ops_sentinel),
     CuratorTask("channel_synthesis", 86400.0, _task_channel_synthesis),
 )

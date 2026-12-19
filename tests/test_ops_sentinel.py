@@ -264,3 +264,143 @@ def test_run_ops_sentinel_saves_memory_in_ops_namespace(tmp_path: Path, monkeypa
     brief = get_bot_brief(OPS_SENTINEL_SLUG, db_path=db_path)
     assert brief is not None
     assert "chat_errors=3" in brief["content"]
+
+
+def test_run_ops_sentinel_no_deploy_window_skips_reconciliation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("BOTEX_DEPLOY_PREV_SHA", raising=False)
+    monkeypatch.delenv("BOTEX_DEPLOY_HEAD_SHA", raising=False)
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_deploy_drift",
+        lambda ws: {"ok": True, "in_sync": True, "head": "abc1234", "origin_main": "abc1234"},
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_providers_and_recent_errors",
+        lambda cfg=None: {
+            "configured_providers": ["groq"],
+            "missing_auth_providers": [],
+            "window_hours": 12.0,
+            "recent_runs": 0,
+            "recent_errors_by_provider": {},
+            "recent_failure_kinds": {},
+        },
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_journal_errors",
+        lambda: {"available": False, "error_count": 0, "samples": []},
+    )
+    db_path = tmp_path / "swarm.db"
+    res = run_ops_sentinel(
+        workspace_dir=str(tmp_path),
+        db_path=db_path,
+        save_to_vault=False,
+        refresh_brief=True,
+    )
+    assert res["overall_status"] == "HEALTHY"
+    assert res["memory_reconciliation"]["state"] == "skipped"
+    md = build_sentinel_status_markdown(res)
+    assert "memory_reconciliation: pending=0 added=0 overdue=0 state=skipped" in md
+
+
+def test_run_ops_sentinel_reports_compact_reconciliation_and_no_body(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("BOTEX_DEPLOY_PREV_SHA", "aaa1111")
+    monkeypatch.setenv("BOTEX_DEPLOY_HEAD_SHA", "bbb2222")
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_deploy_drift",
+        lambda ws: {"ok": True, "in_sync": True, "head": "bbb2222", "origin_main": "bbb2222"},
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_providers_and_recent_errors",
+        lambda cfg=None: {
+            "configured_providers": ["groq"],
+            "missing_auth_providers": [],
+            "window_hours": 12.0,
+            "recent_runs": 0,
+            "recent_errors_by_provider": {},
+            "recent_failure_kinds": {},
+        },
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_journal_errors",
+        lambda: {"available": False, "error_count": 0, "samples": []},
+    )
+    monkeypatch.setattr(
+        "botex.ops.memory_reconciliation.reconcile_deploy_memory",
+        lambda ws, b, h: {
+            "ok": True,
+            "entries_added": 2,
+            "entries_updated": 0,
+            "pending_count": 2,
+            "overdue_count": 0,
+            "error": None,
+        },
+    )
+    monkeypatch.setattr(
+        "botex.ops.memory_reconciliation.load_queue",
+        lambda ws: {
+            "entries": [
+                {
+                    "memory_id": "mem_1",
+                    "classification": "probably_stale",
+                    "status": "pending",
+                    "body": "SECRET_FULL_BODY_MUST_NOT_APPEAR",
+                }
+            ]
+        },
+    )
+    db_path = tmp_path / "swarm.db"
+    res = run_ops_sentinel(
+        workspace_dir=str(tmp_path),
+        db_path=db_path,
+        save_to_vault=False,
+        refresh_brief=True,
+    )
+    # Pending queue items are operational bookkeeping, not a degraded incident.
+    assert res["overall_status"] == "HEALTHY"
+    md = build_sentinel_status_markdown(res)
+    assert "memory_reconciliation: pending=2 added=2 overdue=0 state=ok" in md
+    assert "`mem_1` [probably_stale]" in md
+    assert "SECRET_FULL_BODY_MUST_NOT_APPEAR" not in md
+
+
+def test_run_ops_sentinel_isolates_reconciliation_exception(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("BOTEX_DEPLOY_PREV_SHA", "aaa1111")
+    monkeypatch.setenv("BOTEX_DEPLOY_HEAD_SHA", "bbb2222")
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_deploy_drift",
+        lambda ws: {"ok": True, "in_sync": True, "head": "bbb2222", "origin_main": "bbb2222"},
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_providers_and_recent_errors",
+        lambda cfg=None: {
+            "configured_providers": ["groq"],
+            "missing_auth_providers": [],
+            "window_hours": 12.0,
+            "recent_runs": 0,
+            "recent_errors_by_provider": {},
+            "recent_failure_kinds": {},
+        },
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_journal_errors",
+        lambda: {"available": False, "error_count": 0, "samples": []},
+    )
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("botex.ops.memory_reconciliation.reconcile_deploy_memory", _boom)
+    db_path = tmp_path / "swarm.db"
+    res = run_ops_sentinel(
+        workspace_dir=str(tmp_path),
+        db_path=db_path,
+        save_to_vault=False,
+        refresh_brief=True,
+    )
+    assert res["ok"] is True
+    assert res["memory_reconciliation"]["state"] == "error"
+    assert "memory_reconciliation_error" in res["degraded_checks"]
+    assert res["overall_status"] == "DEGRADED"

@@ -1,0 +1,376 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from botex.ops import memory_reconciliation as mr
+
+
+def _git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+def _init_git_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+    return repo
+
+
+def _commit_files(repo: Path, files: dict[str, str], msg: str) -> str:
+    for rel, content in files.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8", newline="\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", msg)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _write_memory(
+    ws: Path,
+    memory_id: str,
+    *,
+    title: str,
+    body: str,
+    kind: str = "lesson",
+    status: str = "active",
+    tags: list[str] | None = None,
+    origin: str = "",
+    mtime: float | None = None,
+) -> Path:
+    mem_dir = ws / ".botex" / "memory"
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    tag_line = "[" + ", ".join(tags or []) + "]"
+    lines = [
+        "---",
+        f"id: {memory_id}",
+        f"title: {title}",
+        f"kind: {kind}",
+        f"status: {status}",
+        f"tags: {tag_line}",
+    ]
+    if origin:
+        lines.append(f"origin: {origin}")
+    lines.extend(["---", "", body, ""])
+    p = mem_dir / f"{memory_id}.md"
+    p.write_text("\n".join(lines), encoding="utf-8")
+    if mtime is not None:
+        os.utime(p, (mtime, mtime))
+    return p
+
+
+def _isolate_local_only(monkeypatch: pytest.MonkeyPatch, ws: Path) -> None:
+    def _fake_resolve(workspace_dir: str = ".", scope: str = "local"):
+        return [(Path(workspace_dir) / ".botex" / "memory", "local")]
+
+    monkeypatch.setattr(mr._memory, "_resolve_scope_dirs", _fake_resolve)
+
+
+def test_whitespace_only_markdown_produces_zero_entries(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_git_repo(tmp_path)
+    _isolate_local_only(monkeypatch, repo)
+    base = _commit_files(repo, {"README.md": "hello world\n"}, "base")
+    head = _commit_files(repo, {"README.md": "hello   world\n"}, "ws")
+    _write_memory(repo, "mem_readme", title="README note", body="Check README.md formatting.")
+
+    assert mr.collect_semantic_changed_files(str(repo), base, head) == []
+    res = mr.reconcile_deploy_memory(str(repo), base, head)
+    assert res["ok"] is True
+    assert res["entries_added"] == 0
+    assert res["pending_count"] == 0
+
+
+def test_whitespace_python_ast_equal_vs_string_literal_and_parse_error(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    base = _commit_files(
+        repo,
+        {
+            "ast_same.py": "def f(x):\n    return x+1\n",
+            "str_diff.py": 'MSG = "a b"\n',
+            "bad_py.py": "def broken(:\n    pass\n",
+        },
+        "base",
+    )
+    head = _commit_files(
+        repo,
+        {
+            "ast_same.py": "def f(x):\n    return x + 1\n",
+            "str_diff.py": 'MSG = "a  b"\n',
+            "bad_py.py": "def broken(:\n      pass\n",
+        },
+        "head",
+    )
+
+    changed = mr.collect_semantic_changed_files(str(repo), base, head)
+    assert "ast_same.py" not in changed
+    assert "str_diff.py" in changed
+    assert "bad_py.py" in changed
+
+
+def test_whitespace_yaml_kept_conservatively(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    base = _commit_files(repo, {"config.yaml": "a: 1\n"}, "base")
+    head = _commit_files(repo, {"config.yaml": "a:  1\n"}, "head")
+
+    changed = mr.collect_semantic_changed_files(str(repo), base, head)
+    assert changed == ["config.yaml"]
+
+
+def test_invalid_git_ref_raises_runtime_error(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    with pytest.raises(RuntimeError):
+        mr.collect_semantic_changed_files(str(repo), "--bad-flag", "HEAD")
+
+
+def test_noise_paths_excluded_even_when_semantic(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_git_repo(tmp_path)
+    _isolate_local_only(monkeypatch, repo)
+    noise_files = [
+        ".agent_analytics.jsonl",
+        ".botex/state.json",
+        "docs/REPO_MAP.md",
+        "plans/118-test.md",
+    ]
+    _write_memory(
+        repo,
+        "mem_noise",
+        title="Noise refs",
+        body=" ".join(noise_files),
+    )
+    entries = mr.scan_memory_implications(str(repo), noise_files)
+    assert entries == []
+
+
+def test_matching_path_basename_and_tag_prefix_plus_scope_bindings(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _isolate_local_only(monkeypatch, tmp_path)
+    _write_memory(
+        tmp_path,
+        "mem_exact",
+        title="Chat bug",
+        body="Failure in botex/server/chat.py when streaming.",
+        tags=["edge:win11", "ws:harness"],
+    )
+    _write_memory(
+        tmp_path,
+        "mem_base",
+        title="Basename note",
+        body="Check chat.py error path.",
+    )
+    _write_memory(
+        tmp_path,
+        "mem_tag",
+        title="Tag prefix note",
+        body="Server subsystem quirk.",
+        tags=["path:botex/server"],
+    )
+    _write_memory(
+        tmp_path,
+        "mem_protected",
+        title="Protected",
+        body="Failure in botex/server/chat.py",
+        tags=["human-curated"],
+    )
+    _write_memory(
+        tmp_path,
+        "mem_receipt",
+        title="Receipt",
+        body="Failure in botex/server/chat.py",
+        kind="receipt",
+    )
+    _write_memory(
+        tmp_path,
+        "mem_deprecated",
+        title="Deprecated",
+        body="Failure in botex/server/chat.py",
+        status="deprecated",
+    )
+
+    entries = mr.scan_memory_implications(str(tmp_path), ["botex/server/chat.py"])
+    by_id = {e["memory_id"]: e for e in entries}
+    assert set(by_id) == {"mem_exact", "mem_base", "mem_tag"}
+    assert "path_match" in by_id["mem_exact"]["reason_codes"]
+    assert by_id["mem_exact"]["scope_bindings"] == {"edge": "win11", "workspace": "harness"}
+    assert "basename_match" in by_id["mem_base"]["reason_codes"]
+    assert "tag_path_match" in by_id["mem_tag"]["reason_codes"]
+
+
+def test_classification_rules(tmp_path: Path, monkeypatch) -> None:
+    _isolate_local_only(monkeypatch, tmp_path)
+    _write_memory(
+        tmp_path,
+        "mem_broad",
+        title="Global guard missing",
+        body="botex/server/chat.py always fails with no guard.",
+    )
+    _write_memory(
+        tmp_path,
+        "mem_plain",
+        title="Specific quirk",
+        body="botex/server/chat.py returned 413 once.",
+    )
+
+    # Without test evidence: broad -> needs_scope_narrowing, plain -> needs_review
+    no_test = mr.scan_memory_implications(str(tmp_path), ["botex/server/chat.py"])
+    by_id_no_test = {e["memory_id"]: e for e in no_test}
+    assert by_id_no_test["mem_broad"]["classification"] == "needs_scope_narrowing"
+    assert by_id_no_test["mem_plain"]["classification"] == "needs_review"
+
+    # With impl + regression test evidence: probably_stale
+    with_test = mr.scan_memory_implications(
+        str(tmp_path),
+        ["botex/server/chat.py", "tests/test_chat_error_observability.py"],
+    )
+    assert all(e["classification"] == "probably_stale" for e in with_test)
+    assert all("test_evidence" in e["reason_codes"] for e in with_test)
+
+
+def test_reconcile_idempotent_and_no_llm_call(tmp_path: Path, monkeypatch) -> None:
+    _isolate_local_only(monkeypatch, tmp_path)
+    from botex.providers import providers as prov_mod
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("LLM client must never be constructed")
+
+    monkeypatch.setattr(prov_mod, "build_async_client", _boom)
+    monkeypatch.setattr(
+        mr,
+        "collect_semantic_changed_files",
+        lambda ws, b, h: ["botex/server/chat.py", "tests/test_chat_error_observability.py"],
+    )
+    target = _write_memory(
+        tmp_path,
+        "mem_chat_fix",
+        title="Chat error observability missing",
+        body="botex/server/chat.py had no structured error log.",
+    )
+    before_text = target.read_text(encoding="utf-8")
+
+    # Queue note itself must never be scanned.
+    _write_memory(
+        tmp_path,
+        mr.QUEUE_VAULT_MEMORY_ID,
+        title=mr.QUEUE_VAULT_TITLE,
+        body="botex/server/chat.py",
+    )
+
+    now = datetime(2026, 12, 14, 18, 0, tzinfo=timezone.utc)
+    r1 = mr.reconcile_deploy_memory(str(tmp_path), "aaa1111", "bbb2222", now=now)
+    r2 = mr.reconcile_deploy_memory(str(tmp_path), "aaa1111", "bbb2222", now=now)
+    assert r1["ok"] is True and r1["entries_added"] == 1 and r1["entries_updated"] == 0
+    assert r2["ok"] is True and r2["entries_added"] == 0 and r2["entries_updated"] == 1
+
+    q = mr.load_queue(str(tmp_path))
+    assert len(q["entries"]) == 1
+    entry = q["entries"][0]
+    assert entry["memory_id"] == "mem_chat_fix"
+    assert entry["classification"] == "probably_stale"
+    assert entry["owner"] == "nightly-curator"
+    assert entry["due_at"] == (now + timedelta(hours=72)).isoformat()
+    # Target memory note must remain untouched.
+    assert target.read_text(encoding="utf-8") == before_text
+
+
+def test_cap_100_enforced_and_dropped_count_increments(tmp_path: Path, monkeypatch) -> None:
+    _isolate_local_only(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        mr,
+        "collect_semantic_changed_files",
+        lambda ws, b, h: ["botex/server/chat.py", "tests/test_chat.py"],
+    )
+    for i in range(105):
+        _write_memory(
+            tmp_path,
+            f"mem_{i:03d}",
+            title=f"Lesson {i}",
+            body="Issue in botex/server/chat.py",
+        )
+
+    res = mr.reconcile_deploy_memory(str(tmp_path), "aaa1111", "bbb2222")
+    assert res["ok"] is True
+    assert res["pending_count"] == 100
+    assert res["dropped_count"] == 5
+
+    q = mr.load_queue(str(tmp_path))
+    assert q["metrics"]["pending_count"] == 100
+    assert q["metrics"]["dropped_count"] == 5
+    assert q["metrics"]["cap"] == 100
+
+
+def test_refresh_queue_progress_tracks_status_change_and_edit_once(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _isolate_local_only(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        mr,
+        "collect_semantic_changed_files",
+        lambda ws, b, h: ["botex/server/chat.py"],
+    )
+    t0 = datetime(2026, 12, 14, 18, 0, tzinfo=timezone.utc)
+    p_dep = _write_memory(
+        tmp_path,
+        "mem_dep",
+        title="To deprecate",
+        body="See botex/server/chat.py",
+        mtime=t0.timestamp() - 10,
+    )
+    p_edit = _write_memory(
+        tmp_path,
+        "mem_edit",
+        title="To edit",
+        body="See botex/server/chat.py",
+        mtime=t0.timestamp() - 10,
+    )
+    mr.reconcile_deploy_memory(str(tmp_path), "aaa1111", "bbb2222", now=t0)
+
+    # Deprecate first target memory; touch second with strictly newer mtime.
+    _write_memory(
+        tmp_path,
+        "mem_dep",
+        title="To deprecate",
+        body="See botex/server/chat.py",
+        status="deprecated",
+        mtime=t0.timestamp() + 30,
+    )
+    orig_edit_text = p_edit.read_text(encoding="utf-8")
+    os.utime(p_edit, (t0.timestamp() + 60, t0.timestamp() + 60))
+
+    t1 = t0 + timedelta(hours=1)
+    r1 = mr.refresh_queue_progress(str(tmp_path), now=t1)
+    assert r1["processed_now"] == 2
+    assert r1["queue_processed_today"] == 2
+    assert r1["pending_count"] == 0
+    assert p_edit.read_text(encoding="utf-8") == orig_edit_text
+    assert p_dep.exists()
+
+    # Running again must not double-count.
+    r2 = mr.refresh_queue_progress(str(tmp_path), now=t1 + timedelta(minutes=5))
+    assert r2["processed_now"] == 0
+    assert r2["queue_processed_today"] == 2
+
+    q = mr.load_queue(str(tmp_path))
+    reasons = {e["memory_id"]: e["processed_reason"] for e in q["entries"]}
+    assert reasons == {"mem_dep": "status_changed", "mem_edit": "memory_edited"}
+    assert (
+        json.loads(
+            (tmp_path / ".botex" / "curator" / "memory_reconciliation_queue.json").read_text(
+                encoding="utf-8"
+            )
+        )["metrics"]["queue_processed_per_day"][t1.date().isoformat()]
+        == 2
+    )

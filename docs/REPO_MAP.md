@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 104 Python modules (`server.py` + `botex/`), 153 test files (`tests/`).
+- **Codebase footprint:** 105 Python modules (`server.py` + `botex/`), 154 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -25,14 +25,14 @@ targeted + integration tests.
 
 | Module | File | Imported By (modules) | Direct Tests |
 |---|---|---:|---:|
-| `botex.tools.security` | `botex/tools/security.py` | 48 | 12 |
+| `botex.tools.security` | `botex/tools/security.py` | 49 | 12 |
 | `botex.server.config` | `botex/server/config.py` | 32 | 35 |
-| `botex.memory` | `botex/memory/__init__.py` | 12 | 30 |
-| `botex.memory.memory` | `botex/memory/memory.py` | 11 | 7 |
-| `botex.providers` | `botex/providers/__init__.py` | 10 | 19 |
+| `botex.memory` | `botex/memory/__init__.py` | 13 | 30 |
+| `botex.memory.memory` | `botex/memory/memory.py` | 12 | 7 |
+| `botex.providers` | `botex/providers/__init__.py` | 10 | 20 |
 | `botex.providers.analytics` | `botex/providers/analytics.py` | 10 | 9 |
 | `botex.skills.skills` | `botex/skills/skills.py` | 10 | 2 |
-| `botex.providers.providers` | `botex/providers/providers.py` | 9 | 13 |
+| `botex.providers.providers` | `botex/providers/providers.py` | 9 | 14 |
 | `botex.providers.denylist` | `botex/providers/denylist.py` | 8 | 6 |
 | `botex.voice.types` | `botex/voice/types.py` | 8 | 10 |
 | `botex.providers.rate_limiter` | `botex/providers/rate_limiter.py` | 7 | 3 |
@@ -116,7 +116,7 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/ops/__init__.py` | — | `test_catalog_maintenance.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py`, `test_idle_layers_l1.py` |
+| `botex/ops/__init__.py` | — | `test_catalog_maintenance.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py`, `test_idle_layers_l1.py`, +1 more |
 | `botex/ops/curator/__init__.py` | — | `test_brief_curator.py`, `test_catalog_maintenance.py`, `test_ct_hygiene.py`, `test_curator.py`, +11 more |
 | `botex/ops/curator/brief_curator.py` | `is_brief_curator_inflight`, `refresh_bot_brief` | `test_brief_curator.py` |
 | `botex/ops/curator/channel_synthesis.py` | `synthesize_channel`, `run_channel_synthesis_once` | `test_mcp_channel_tools.py`, `test_swarm_channel_lifecycle.py` |
@@ -129,6 +129,7 @@ targeted + integration tests.
 | `botex/ops/curator/tasks.py` | `CuratorTask`, `load_task_state`, `run_due_tasks`, `main` | `test_catalog_maintenance.py`, `test_curator_and_migration_f4.py`, `test_curator_f7.py`, `test_curator_tasks.py`, +3 more |
 | `botex/ops/curator/telegram.py` | `TelegramNotifier`, `get_telegram_config`, `mask_telegram_token`, `format_curator_telegram_message`, `send_telegram_notification` | `test_curator.py` |
 | `botex/ops/maintenance.py` | `warm_provider_metadata`, `sweep_empty_chat_sessions`, `repair_frontmatter_ids`, `rotate_analytics_ledger`, `repair_dead_links`, `catalog_drift_report_path`, `+5 more` | `test_catalog_maintenance.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py`, `test_idle_backend_layers.py`, +1 more |
+| `botex/ops/memory_reconciliation.py` | `collect_semantic_changed_files`, `scan_memory_implications`, `load_queue`, `refresh_queue_progress`, `render_queue_vault_markdown`, `reconcile_deploy_memory` | `test_memory_reconciliation.py` |
 | `botex/ops/migrate_projects.py` | `infer_project_from_note`, `migrate_memory_dir`, `consolidate_mangled_windows_dirs`, `ensure_projects_migrated`, `main` | `test_curator_and_migration_f4.py`, `test_curator_f7.py`, `test_memory_v2.py` |
 | `botex/ops/ops_sentinel.py` | `ensure_ops_sentinel_registered`, `workspace_unfreeze_lock`, `verify_and_unfreeze_via_sentinel`, `check_deploy_drift`, `check_providers_and_recent_errors`, `check_swarm_hygiene`, `+4 more` | `test_edge_unfreeze_security.py`, `test_ops_sentinel.py` |
 
@@ -136,7 +137,7 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/providers/__init__.py` | — | `test_botex.py`, `test_catalog.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, +15 more |
+| `botex/providers/__init__.py` | — | `test_botex.py`, `test_catalog.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, +16 more |
 | `botex/providers/adapters/__init__.py` | — | — |
 | `botex/providers/analytics.py` | `is_free_model`, `calculate_cost_usd`, `load_analytics`, `save_analytics`, `log_run`, `check_budget_limit`, `+6 more` | `test_analytics.py`, `test_botex.py`, `test_catalog.py`, `test_groq_cloudflare_providers.py`, +5 more |
 | `botex/providers/benchmarks.py` | `fetch_openrouter_benchmarks`, `get_recommended_models`, `estimate_task_tier`, `normalize_task_tier`, `resolve_tier_profile` | `test_challenger_m5_empiric.py`, `test_integration.py`, `test_nvidia_streaming.py`, `test_stage_4_6.py`, +2 more |
@@ -147,7 +148,7 @@ targeted + integration tests.
 | `botex/providers/incident_probe.py` | `normalize_operation`, `redact_url_template`, `redact_headers`, `summarize_payload`, `summarize_response`, `build_incident_record`, `+2 more` | `test_provider_incident_redaction.py` |
 | `botex/providers/pricing.py` | `load_catalog`, `model_price`, `model_supports_tools`, `check_model_tools`, `check_model_price` | `test_botex.py`, `test_catalog.py`, `test_groq_cloudflare_providers.py`, `test_providers.py`, +1 more |
 | `botex/providers/prompt_cache.py` | `CachePolicy`, `resolve_policy`, `apply_prompt_cache`, `map_usage`, `should_disable_cache` | `test_prompt_cache.py`, `test_vertex_wiring.py` |
-| `botex/providers/providers.py` | `NormalizedToolCall`, `NormalizedUsage`, `NormalizedResponse`, `GenerationStats`, `CreditsInfo`, `BaseProvider`, `+20 more` | `test_catalog_sync.py`, `test_challenger_m8_empiric.py`, `test_challenger_m8_empirical.py`, `test_cloudflare_catalog_probe.py`, +9 more |
+| `botex/providers/providers.py` | `NormalizedToolCall`, `NormalizedUsage`, `NormalizedResponse`, `GenerationStats`, `CreditsInfo`, `BaseProvider`, `+20 more` | `test_catalog_sync.py`, `test_challenger_m8_empiric.py`, `test_challenger_m8_empirical.py`, `test_cloudflare_catalog_probe.py`, +10 more |
 | `botex/providers/rate_limiter.py` | `TokenBucket`, `ProviderLimit`, `ProviderRateLimiter`, `parse_rate_limits`, `mark_admission_acquired`, `consume_admission_acquired`, `+3 more` | `test_idle_layers_l1.py`, `test_rate_limiter.py`, `test_rate_limiter_guards.py` |
 | `botex/providers/retry.py` | `CircuitBreakerOpenError`, `ProviderCircuitBreaker`, `resolve_retry_config`, `resolve_circuit_breaker_config`, `status_code_of`, `parse_retry_delay`, `+5 more` | `test_circuit_breaker.py`, `test_google_provider_wire.py`, `test_idle_layers_l1.py`, `test_integration.py`, +3 more |
 | `botex/providers/wallet.py` | `OpenRouterKeyData`, `OpenRouterCreditsData`, `WalletService`, `parse_openrouter_key_data`, `parse_openrouter_credits_data`, `parse_openrouter_payloads`, `+2 more` | `test_challenger_m5_empiric.py`, `test_challenger_m8_empiric.py`, `test_challenger_m8_empirical.py`, `test_credits_stress.py`, +4 more |
