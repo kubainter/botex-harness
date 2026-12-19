@@ -82,7 +82,12 @@ from botex.catalog import (
     DEFAULT_TTL_HOURS,
     get_consolidated_models,
 )
-from botex.chat import default_chat_manager, stream_chat_turn, stream_voice_chat_turn
+from botex.chat import (
+    compact_session,
+    default_chat_manager,
+    stream_chat_turn,
+    stream_voice_chat_turn,
+)
 from botex.config import (
     MCP_CLIENT_ORIGIN,
     WorkspaceOutOfBounds,
@@ -7079,6 +7084,35 @@ async def delete_chat_session(session_id: str, workspace_dir: str = Query("")) -
             detail=f"Chat session '{clean_sid}' not found.",
         )
     return {"ok": True, "session_id": clean_sid}
+
+
+@app.post("/api/chat/sessions/{session_id}/compact")
+async def compact_chat_session(
+    session_id: str,
+    workspace_dir: str = Query(""),
+) -> Dict[str, Any]:
+    """Manually compact older turns into the session compaction sidecar without mutating history."""
+    clean_sid = sanitize_identifier(session_id)
+    if not clean_sid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid session_id format.",
+        )
+    ws = resolve_workspace(workspace_dir)
+    sess = default_chat_manager.get_session(clean_sid, workspace_dir=ws)
+    if not sess:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Chat session '{clean_sid}' not found.",
+        )
+    if sess.lock.locked():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Chat session is currently streaming a turn.",
+        )
+    async with sess.lock:
+        res = await compact_session(sess, manual=True)
+    return botex_server.mask_secrets_recursive(res)
 
 
 @app.post("/api/chat/sessions/{session_id}/save_to_memory")

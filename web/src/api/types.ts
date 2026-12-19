@@ -267,6 +267,12 @@ export interface ChatChunk {
   timestamp?: number
   session_id?: string
   incident_id?: string
+  tokens_before?: number
+  tokens_after?: number
+  compacted_through_index?: number
+  provider?: string
+  fallback?: boolean
+  reason?: string
 }
 
 export interface RecommendedModel {
@@ -307,8 +313,33 @@ export interface ChatSessionSummary {
   updated_at: number
 }
 
+export interface ChatCompactionState {
+  summary: string
+  compacted_through_index: number
+  compacted_at: number
+  provider: string
+  tokens_before: number
+  tokens_after: number
+  consecutive_failures: number
+  fallback: boolean
+}
+
+export interface ChatCompactionResult {
+  ok: boolean
+  compacted: boolean
+  session_id?: string
+  tokens_before?: number
+  tokens_after?: number
+  compacted_through_index?: number
+  provider?: string
+  fallback?: boolean
+  reason?: string
+  compaction?: ChatCompactionState
+}
+
 export interface ChatSessionDetail extends ChatSessionSummary {
   messages: ChatMessage[]
+  compaction?: ChatCompactionState | null
 }
 
 export interface GraphNode {

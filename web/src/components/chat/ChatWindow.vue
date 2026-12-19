@@ -137,6 +137,20 @@
           </span>
         </button>
 
+        <!-- Manual Compact Button -->
+        <button
+          v-if="canCompact"
+          type="button"
+          :disabled="isCompacting || isStreaming"
+          :title="t('chat.compact.button')"
+          :aria-label="t('chat.compact.button')"
+          class="min-h-[44px] lg:min-h-[36px] px-2 sm:px-2.5 py-1.5 bg-botex-950 hover:bg-botex-800 border border-botex-700 rounded-lg text-xs text-slate-200 hover:text-emerald-300 transition flex items-center space-x-1 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+          @click="handleCompact"
+        >
+          <Minimize2Icon class="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+          <span class="hidden md:inline">{{ isCompacting ? t('chat.compact.running') : t('chat.compact.button') }}</span>
+        </button>
+
         <!-- Save to Memory Button -->
         <button
           v-if="messages.length > 0"
@@ -173,6 +187,20 @@
           <span class="hidden sm:inline">{{ t('chat.convert_task') }}</span>
         </button>
       </div>
+    </div>
+
+    <div
+      v-if="isCompacting || compactionState"
+      role="status"
+      data-testid="compaction-chip"
+      class="mx-3 mt-2 rounded-lg border border-emerald-700/40 bg-emerald-950/30 px-2.5 py-1.5 text-[11px] text-emerald-200 flex items-center justify-between gap-2"
+    >
+      <span class="truncate">
+        <template v-if="isCompacting">{{ t('chat.compact.running') }}</template>
+        <template v-else-if="compactionState">
+          {{ t('chat.compact.chip') }} ({{ compactionState.tokens_before }} → {{ compactionState.tokens_after }} tok)
+        </template>
+      </span>
     </div>
 
     <div
@@ -384,7 +412,8 @@ import {
   History as HistoryIcon,
   BookmarkPlus as BookmarkPlusIcon,
   Eye as EyeIcon,
-  Square as SquareIcon
+  Square as SquareIcon,
+  Minimize2 as Minimize2Icon
 } from 'lucide-vue-next'
 
 const emit = defineEmits<{
@@ -409,7 +438,9 @@ const {
   activeModelMeta,
   sessions,
   isLoadingSessions,
-  errorMessage
+  errorMessage,
+  compactionState,
+  isCompacting
 } = storeToRefs(chatStore)
 
 const inputText = ref('')
@@ -423,6 +454,8 @@ const memoryInitialTitle = ref('')
 const memoryInitialContent = ref('')
 const scrollContainer = ref<HTMLElement | null>(null)
 const chatErrorText = computed(() => apiErrorMessage(errorMessage.value || '', t))
+const userTurnCount = computed(() => messages.value.filter((m) => m.role === 'user').length)
+const canCompact = computed(() => userTurnCount.value > 4)
 
 const currentModelDisplayName = computed(() => {
   if (activeModelMeta.value?.name) return activeModelMeta.value.name
@@ -506,9 +539,19 @@ function onConvertClick() {
   emit('convert-to-task', draft)
 }
 
+async function handleCompact() {
+  if (isCompacting.value || isStreaming.value) return
+  await chatStore.compactCurrentSession()
+}
+
 async function handleSend() {
   const text = inputText.value.trim()
   if (!text || isStreaming.value) return
+  if (text === '/compact') {
+    inputText.value = ''
+    await handleCompact()
+    return
+  }
   inputText.value = ''
   await chatStore.sendMessage(text)
 }
