@@ -2926,6 +2926,100 @@ def test_swarm_channels_rest_acl_and_order_isolation(client, monkeypatch, tmp_pa
     assert order["status"] == "QUEUED" and order["epoch"] == 0
 
 
+def test_swarm_channel_operator_override_security(client, monkeypatch, tmp_path):
+    """Plan 117: operator_override=True admits only verified operator browser sessions."""
+    from botex.core import swarm_store
+
+    db_file = tmp_path / "swarm_channel_override.db"
+    monkeypatch.setattr(swarm_store, "_swarm_store_db_path", lambda: db_file)
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "swarm-op-token")
+    monkeypatch.setenv("BOTEX_AGENT_TOKEN", "swarm-agent-token")
+
+    swarm_store.create_channel(
+        "chan-priv",
+        "Private Arena",
+        participants=["devin", "claude", "gemini"],
+        acl_mode="participants",
+        db_path=db_file,
+    )
+
+    issue = client.post(
+        "/api/auth/gate",
+        headers={"Authorization": "Bearer swarm-op-token", "Origin": "http://testserver"},
+    )
+    assert issue.status_code == 200
+    gate_cookie = issue.cookies.get("botex_gate")
+    op_browser_hdrs = {
+        "Authorization": "Bearer swarm-op-token",
+        "Origin": "http://testserver",
+        "Cookie": f"botex_gate={gate_cookie}",
+    }
+
+    # Without override, operator is still blocked by participant ACL.
+    r_no_override = client.post(
+        "/api/swarm/channels/chan-priv/messages",
+        headers=op_browser_hdrs,
+        json={"sender_slug": "operator", "content": "regular post"},
+    )
+    assert r_no_override.status_code == 403
+
+    # With override + valid operator browser session -> 201 for operator & custom slug.
+    for slug in ("operator", "kuba-custom"):
+        r_ok = client.post(
+            "/api/swarm/channels/chan-priv/messages",
+            headers=op_browser_hdrs,
+            json={
+                "sender_slug": slug,
+                "content": f"hello from {slug}",
+                "sender_origin": "ui-operator",
+                "operator_override": True,
+            },
+        )
+        assert r_ok.status_code == 201, r_ok.text
+        body = r_ok.json()
+        assert body["ok"] is True
+        assert body["sender_slug"] == slug
+        assert body["untrusted"] is True
+
+    # Agent principal cannot use operator_override.
+    r_agent = client.post(
+        "/api/swarm/channels/chan-priv/messages",
+        headers={"Authorization": "Bearer swarm-agent-token", "Origin": "http://testserver"},
+        json={"sender_slug": "operator", "content": "spoof", "operator_override": True},
+    )
+    assert r_agent.status_code == 403
+
+    # Operator token without gate cookie -> 403.
+    # Clear TestClient's cookie jar so the cookie issued by /api/auth/gate is not auto-sent.
+    client.cookies.clear()
+    r_no_cookie = client.post(
+        "/api/swarm/channels/chan-priv/messages",
+        headers={"Authorization": "Bearer swarm-op-token", "Origin": "http://testserver"},
+        json={"sender_slug": "operator", "content": "no cookie", "operator_override": True},
+    )
+    assert r_no_cookie.status_code == 403
+
+    # Operator token with bad Origin -> 403.
+    r_bad_origin = client.post(
+        "/api/swarm/channels/chan-priv/messages",
+        headers={
+            "Authorization": "Bearer swarm-op-token",
+            "Origin": "https://evil.example",
+            "Cookie": f"botex_gate={gate_cookie}",
+        },
+        json={"sender_slug": "operator", "content": "bad origin", "operator_override": True},
+    )
+    assert r_bad_origin.status_code == 403
+
+    # Operator browser headers with X-Agent-Id -> 403.
+    r_agent_id = client.post(
+        "/api/swarm/channels/chan-priv/messages",
+        headers={**op_browser_hdrs, "X-Agent-Id": "rogue-worker"},
+        json={"sender_slug": "operator", "content": "agent id", "operator_override": True},
+    )
+    assert r_agent_id.status_code == 403
+
+
 # ---------------------------------------------------------------------------
 # Realtime swarm WS event broadcasts (Plan 045)
 # ---------------------------------------------------------------------------

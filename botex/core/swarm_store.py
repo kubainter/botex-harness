@@ -2423,6 +2423,7 @@ def post_channel_message(
     sender_origin: str = "",
     untrusted: bool = True,
     metadata: Optional[dict] = None,
+    bypass_acl: bool = False,
     db_path: Optional[Path] = None,
 ) -> dict:
     """Append a message to a channel under the participant ACL.
@@ -2431,7 +2432,8 @@ def post_channel_message(
     body inside a canonical ``<untrusted_channel_message>`` boundary tag; every
     stored body is secret-masked. ``acl_mode='participants'`` channels reject
     senders outside the participants list (``ACL_DENIED``); an empty list or
-    ``acl_mode='open'`` admits any valid sender.
+    ``acl_mode='open'`` admits any valid sender. ``bypass_acl=True`` skips only
+    the participant ACL check and must be reserved for verified operator sessions.
     """
     clean_chan = sanitize_identifier(str(channel_id or ""))
     if not clean_chan:
@@ -2482,7 +2484,7 @@ def post_channel_message(
             if chan is None:
                 conn.rollback()
                 return {"ok": False, "error": "CHANNEL_NOT_FOUND", "channel_id": clean_chan}
-            if str(chan["acl_mode"] or "participants") == "participants":
+            if not bypass_acl and str(chan["acl_mode"] or "participants") == "participants":
                 plist = _parse_participants(chan["participants_json"])
                 if plist and clean_sender not in plist:
                     conn.rollback()
