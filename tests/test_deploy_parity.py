@@ -11,15 +11,25 @@ dead/unreferenced model files.
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 import re
-from typing import List, Set, Tuple
+from typing import Dict, List, Set, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MODELS_PRESET = REPO_ROOT / "deploy" / "oracle-vps" / "models-preset.ini"
 INSTALL_SH = REPO_ROOT / "deploy" / "oracle-vps" / "install.sh"
+LLAMA_REBUILD_SH = REPO_ROOT / "deploy" / "oracle-vps" / "llama-rebuild.sh"
+BIELIK_BENCH_SH = REPO_ROOT / "deploy" / "oracle-vps" / "bielik-bench.sh"
 
 _PROVISIONED_GGUF_RE = re.compile(r"\$BIELIK_DIR/models/([A-Za-z0-9][A-Za-z0-9._-]*\.gguf)")
+_REQUIRED_CMAKE_FLAGS = (
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DGGML_NATIVE=ON",
+    "-DGGML_CPU_REPACK=ON",
+    "-DGGML_CPU_KLEIDIAI=",
+    "--target llama-server llama-bench",
+)
 
 
 def _parse_preset_models() -> List[Tuple[str, str, bool]]:
@@ -98,3 +108,72 @@ def test_install_sh_downloads_no_unreferenced_ggufs() -> None:
 
     extra = sorted(provisioned - preset_basenames)
     assert not extra, f"install.sh downloads GGUF(s) not referenced by models-preset.ini: {extra}"
+
+
+def _parse_preset_sections() -> Dict[str, Dict[str, str]]:
+    """Parse models-preset.ini into {section_name: {key: value}}."""
+    sections: Dict[str, Dict[str, str]] = {}
+    current_section: str | None = None
+
+    for raw_line in MODELS_PRESET.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current_section = line[1:-1].strip()
+            sections.setdefault(current_section, {})
+            continue
+        if "=" not in line or current_section is None:
+            continue
+        key, value = (part.strip() for part in line.split("=", 1))
+        sections[current_section][key] = value
+
+    return sections
+
+
+def test_llamacpp_build_flags_in_install_and_rebuild_scripts() -> None:
+    for script in (INSTALL_SH, LLAMA_REBUILD_SH):
+        assert script.is_file(), f"Missing script: {script}"
+        raw = script.read_bytes()
+        assert b"\r\n" not in raw, f"{script.name} must use LF line endings, not CRLF"
+        text = raw.decode("utf-8")
+        assert text.startswith("#!/usr/bin/env bash\n"), (
+            f"{script.name} must start with #!/usr/bin/env bash"
+        )
+        missing_flags = [flag for flag in _REQUIRED_CMAKE_FLAGS if flag not in text]
+        assert not missing_flags, f"{script.name} missing required CMake flags: {missing_flags}"
+
+
+def test_models_preset_arm64_tuning_invariants() -> None:
+    sections = _parse_preset_sections()
+    defaults = sections.get("*", {})
+    assert defaults.get("threads") == "4"
+    assert defaults.get("threads-batch") == "4"
+    assert "batch-size" in defaults
+    assert "ubatch-size" in defaults
+    assert defaults.get("flash-attn") == "on"
+    assert defaults.get("load-mode") == "mmap"
+
+    qwen = sections.get("Qwen3.5-9B-OBLITERATED.i1-Q4_K_M", {})
+    assert qwen.get("reasoning-budget") == "0"
+    assert qwen.get("cache-type-k") == "q4_0"
+    assert qwen.get("cache-type-v") == "q4_0"
+
+    bielik_chat = sections.get("Bielik-4.5B-v3.0-Instruct.Q4_K_M", {})
+    assert "reasoning-budget" not in bielik_chat
+    assert bielik_chat.get("load-on-startup") == "true"
+
+
+def test_bielik_bench_embedded_python_is_valid_and_supports_model_arg() -> None:
+    raw = BIELIK_BENCH_SH.read_bytes()
+    assert b"\r\n" not in raw, "bielik-bench.sh must use LF line endings, not CRLF"
+    text = raw.decode("utf-8")
+    assert 'MODEL="${3:-${MODEL:-}}"' in text
+    assert 'MODEL="$MODEL"' in text
+
+    match = re.search(r"<<'EOF'\n(.*?)\nEOF", text, flags=re.DOTALL)
+    assert match is not None, "Could not locate embedded Python block in bielik-bench.sh"
+    py_source = match.group(1)
+    ast.parse(py_source, filename="bielik-bench.sh")
+    assert '"model"' in py_source
+    assert 'os.environ.get("MODEL"' in py_source
