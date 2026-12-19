@@ -76,4 +76,11 @@ describe('chat compaction store flow', () => {
     expect(store.isCompacting).toBe(false)
     expect(store.compactionNotice).toBeNull()
   })
+
+  it('clears compactionNotice via dismissCompactionNotice', () => {
+    const store = useChatStore()
+    store.compactionNotice = 'session_busy'
+    store.dismissCompactionNotice()
+    expect(store.compactionNotice).toBeNull()
+  })
 })
