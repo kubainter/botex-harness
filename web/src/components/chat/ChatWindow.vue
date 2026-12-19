@@ -142,12 +142,14 @@
           v-if="canCompact"
           type="button"
           :disabled="isCompacting || isStreaming"
+          :aria-busy="isCompacting || undefined"
           :title="t('chat.compact.button')"
-          :aria-label="t('chat.compact.button')"
-          class="min-h-[44px] lg:min-h-[36px] px-2 sm:px-2.5 py-1.5 bg-botex-950 hover:bg-botex-800 border border-botex-700 rounded-lg text-xs text-slate-200 hover:text-emerald-300 transition flex items-center space-x-1 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+          :aria-label="isCompacting ? t('chat.compact.running') : t('chat.compact.button')"
+          class="min-w-[44px] md:min-w-0 min-h-[44px] lg:min-h-[36px] px-2 sm:px-2.5 py-1.5 bg-botex-950 hover:bg-botex-800 border border-botex-700 hover:border-emerald-600/50 rounded-lg text-xs font-medium text-slate-200 hover:text-emerald-300 transition active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70 focus-visible:ring-offset-1 focus-visible:ring-offset-botex-900 flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100"
           @click="handleCompact"
         >
-          <Minimize2Icon class="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+          <Loader2Icon v-if="isCompacting" class="w-3.5 h-3.5 text-emerald-400 animate-spin motion-reduce:animate-none shrink-0" aria-hidden="true" />
+          <Minimize2Icon v-else class="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
           <span class="hidden md:inline">{{ isCompacting ? t('chat.compact.running') : t('chat.compact.button') }}</span>
         </button>
 
@@ -190,17 +192,50 @@
     </div>
 
     <div
-      v-if="isCompacting || compactionState"
+      v-if="isCompacting || compactionNoticeText || compactionState"
       role="status"
+      aria-live="polite"
       data-testid="compaction-chip"
-      class="mx-3 mt-2 rounded-lg border border-emerald-700/40 bg-emerald-950/30 px-2.5 py-1.5 text-[11px] text-emerald-200 flex items-center justify-between gap-2"
+      :class="[
+        'mx-2.5 sm:mx-4 mt-2 rounded-lg border px-3 py-1.5 text-xs flex items-center justify-between gap-2 transition-colors',
+        compactionNoticeText
+          ? (compactionNoticeTone === 'error'
+            ? 'border-rose-700/50 bg-rose-950/40 text-rose-100'
+            : 'border-amber-600/40 bg-amber-950/30 text-amber-100')
+          : 'border-emerald-700/40 bg-emerald-950/30 text-emerald-200'
+      ]"
     >
-      <span class="truncate">
-        <template v-if="isCompacting">{{ t('chat.compact.running') }}</template>
-        <template v-else-if="compactionState">
-          {{ t('chat.compact.chip') }} ({{ compactionState.tokens_before }} → {{ compactionState.tokens_after }} tok)
-        </template>
-      </span>
+      <div class="flex items-center gap-2 min-w-0">
+        <Loader2Icon
+          v-if="isCompacting"
+          class="w-3.5 h-3.5 text-emerald-400 animate-spin motion-reduce:animate-none shrink-0"
+          aria-hidden="true"
+        />
+        <Minimize2Icon
+          v-else-if="!compactionNoticeText"
+          class="w-3.5 h-3.5 text-emerald-400 shrink-0"
+          aria-hidden="true"
+        />
+        <span class="min-w-0 break-words">
+          <template v-if="isCompacting">{{ t('chat.compact.running') }}</template>
+          <template v-else-if="compactionNoticeText">{{ compactionNoticeText }}</template>
+          <template v-else-if="compactionState">
+            {{ t('chat.compact.chip') }}
+            <span class="font-mono tabular-nums text-emerald-300/90 ml-1">
+              {{ formatTokenCount(compactionState.tokens_before) }} → {{ formatTokenCount(compactionState.tokens_after) }} tok<template v-if="compactionSavingsPct > 0"> (−{{ compactionSavingsPct }}%)</template>
+            </span>
+          </template>
+        </span>
+      </div>
+      <button
+        v-if="compactionNoticeText && !isCompacting"
+        type="button"
+        class="min-w-[28px] min-h-[28px] flex items-center justify-center rounded-md hover:bg-white/10 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current shrink-0"
+        :aria-label="t('chat.compact.dismiss')"
+        @click="chatStore.dismissCompactionNotice"
+      >
+        ×
+      </button>
     </div>
 
     <div
@@ -413,7 +448,8 @@ import {
   BookmarkPlus as BookmarkPlusIcon,
   Eye as EyeIcon,
   Square as SquareIcon,
-  Minimize2 as Minimize2Icon
+  Minimize2 as Minimize2Icon,
+  Loader2 as Loader2Icon
 } from 'lucide-vue-next'
 
 const emit = defineEmits<{
@@ -440,7 +476,8 @@ const {
   isLoadingSessions,
   errorMessage,
   compactionState,
-  isCompacting
+  isCompacting,
+  compactionNotice
 } = storeToRefs(chatStore)
 
 const inputText = ref('')
@@ -456,6 +493,24 @@ const scrollContainer = ref<HTMLElement | null>(null)
 const chatErrorText = computed(() => apiErrorMessage(errorMessage.value || '', t))
 const userTurnCount = computed(() => messages.value.filter((m) => m.role === 'user').length)
 const canCompact = computed(() => userTurnCount.value > 4)
+const compactionNoticeText = computed(() => {
+  const code = compactionNotice.value
+  if (!code || code === 'compacted') return ''
+  if (code === 'session_busy') return t('chat.compact.notice.session_busy')
+  if (code === 'insufficient_turns') return t('chat.compact.notice.insufficient_turns')
+  return t('chat.compact.notice.error')
+})
+const compactionNoticeTone = computed<'warn' | 'error'>(() =>
+  compactionNotice.value === 'session_busy' || compactionNotice.value === 'insufficient_turns' ? 'warn' : 'error'
+)
+const compactionSavingsPct = computed(() => {
+  const st = compactionState.value
+  if (!st || st.tokens_before <= 0 || st.tokens_after >= st.tokens_before) return 0
+  return Math.round(((st.tokens_before - st.tokens_after) / st.tokens_before) * 100)
+})
+function formatTokenCount(n: number): string {
+  return Math.max(0, Math.round(n)).toLocaleString(locale.value === 'pl' ? 'pl-PL' : 'en-US')
+}
 
 const currentModelDisplayName = computed(() => {
   if (activeModelMeta.value?.name) return activeModelMeta.value.name
