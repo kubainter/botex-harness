@@ -17,6 +17,7 @@ import type {
   CatalogModel,
   ChatSessionSummary,
   ChatSessionDetail,
+  ChatCompactionResult,
   MemoryGraphResponse,
   BacklinksResponse,
   MemoryCanvasResponse,
@@ -487,6 +488,14 @@ export const api = {
     return request<{ ok: boolean; session_id: string }>(
       `/api/chat/sessions/${encodeURIComponent(sessionId)}${q}`,
       { method: 'DELETE' }
+    )
+  },
+
+  async compactChatSession(sessionId: string, workspaceDir?: string): Promise<ChatCompactionResult> {
+    const q = workspaceDir ? `?workspace_dir=${encodeURIComponent(workspaceDir)}` : ''
+    return request<ChatCompactionResult>(
+      `/api/chat/sessions/${encodeURIComponent(sessionId)}/compact${q}`,
+      { method: 'POST' }
     )
   },
 

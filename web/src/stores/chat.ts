@@ -2,7 +2,14 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { api } from '../api/client'
 import { wsManager } from '../api/ws'
-import type { ChatMessage, ChatChunk, CatalogModel, ChatSessionSummary } from '../api/types'
+import type {
+  ChatMessage,
+  ChatChunk,
+  CatalogModel,
+  ChatSessionSummary,
+  ChatCompactionState,
+  ChatCompactionResult
+} from '../api/types'
 import { useI18n } from '../i18n'
 
 function generateId(): string {
@@ -71,6 +78,10 @@ export const useChatStore = defineStore('chat', () => {
   const leakNotice = ref<string>('')
   // Assistant bubble selected for operator BlackBox incident flagging.
   const flagTarget = ref<ChatMessage | null>(null)
+  // Session compaction state (Plan 116)
+  const compactionState = ref<ChatCompactionState | null>(null)
+  const isCompacting = ref<boolean>(false)
+  const compactionNotice = ref<string | null>(null)
 
   // Chat Session History
   const sessions = ref<ChatSessionSummary[]>([])
@@ -165,6 +176,8 @@ export const useChatStore = defineStore('chat', () => {
     isStreaming.value = false
     activeTransport.value = null
     errorMessage.value = null
+    compactionState.value = null
+    compactionNotice.value = null
     sessionId.value = targetId
     localStorage.setItem('botex_chat_session', targetId)
 
@@ -172,6 +185,7 @@ export const useChatStore = defineStore('chat', () => {
       const detail = await api.getChatSession(targetId, workspaceDir.value)
       if (detail && Array.isArray(detail.messages)) {
         messages.value = detail.messages
+        compactionState.value = detail.compaction ?? null
         if (detail.model) {
           selectedModel.value = detail.model
         }
@@ -205,6 +219,9 @@ export const useChatStore = defineStore('chat', () => {
     isStreaming.value = false
     activeTransport.value = null
     errorMessage.value = null
+    compactionState.value = null
+    isCompacting.value = false
+    compactionNotice.value = null
     fetchSessions()
   }
 
@@ -280,6 +297,28 @@ export const useChatStore = defineStore('chat', () => {
     const isAssistant = last && last.role === 'assistant' && last.kind !== 'tool'
 
     if (chunk.type === 'turn_start') {
+      return
+    } else if (chunk.type === 'compacting') {
+      isCompacting.value = true
+      compactionNotice.value = null
+      return
+    } else if (chunk.type === 'compacted') {
+      isCompacting.value = false
+      compactionState.value = {
+        summary: compactionState.value?.summary ?? '',
+        compacted_through_index: chunk.compacted_through_index ?? 0,
+        compacted_at: Date.now() / 1000,
+        provider: chunk.provider ?? 'extractive',
+        tokens_before: chunk.tokens_before ?? 0,
+        tokens_after: chunk.tokens_after ?? 0,
+        consecutive_failures: 0,
+        fallback: Boolean(chunk.fallback)
+      }
+      compactionNotice.value = 'compacted'
+      return
+    } else if (chunk.type === 'compaction_failed') {
+      isCompacting.value = false
+      compactionNotice.value = chunk.reason || 'summarizer_error'
       return
     } else if (chunk.type === 'leak_detected') {
       // The backend stream guard blocked a system-prompt disclosure; replace the
@@ -514,6 +553,43 @@ export const useChatStore = defineStore('chat', () => {
     return draft
   }
 
+  async function compactCurrentSession(): Promise<ChatCompactionResult> {
+    if (!sessionId.value || isCompacting.value) {
+      return { ok: false, compacted: false, reason: 'session_busy' }
+    }
+    isCompacting.value = true
+    compactionNotice.value = null
+    try {
+      const res = await api.compactChatSession(sessionId.value, workspaceDir.value)
+      if (res.compacted) {
+        if (res.compaction) {
+          compactionState.value = res.compaction
+        } else {
+          compactionState.value = {
+            summary: compactionState.value?.summary ?? '',
+            compacted_through_index: res.compacted_through_index ?? 0,
+            compacted_at: Date.now() / 1000,
+            provider: res.provider ?? 'extractive',
+            tokens_before: res.tokens_before ?? 0,
+            tokens_after: res.tokens_after ?? 0,
+            consecutive_failures: 0,
+            fallback: Boolean(res.fallback)
+          }
+        }
+        compactionNotice.value = 'compacted'
+      } else {
+        compactionNotice.value = res.reason || 'insufficient_turns'
+      }
+      return res
+    } catch (err: any) {
+      const msg = String(err?.message || 'compaction_failed')
+      compactionNotice.value = msg.includes('409') ? 'session_busy' : 'summarizer_error'
+      return { ok: false, compacted: false, reason: compactionNotice.value }
+    } finally {
+      isCompacting.value = false
+    }
+  }
+
   async function init() {
     fetchCatalogModels()
     await fetchSessions()
@@ -527,6 +603,7 @@ export const useChatStore = defineStore('chat', () => {
         const detail = await api.getChatSession(sessionId.value, workspaceDir.value)
         if (detail && Array.isArray(detail.messages) && detail.messages.length > 0) {
           messages.value = detail.messages
+          compactionState.value = detail.compaction ?? null
           if (detail.model) selectedModel.value = detail.model
           if (detail.provider) selectedProvider.value = detail.provider
         }
@@ -567,6 +644,9 @@ export const useChatStore = defineStore('chat', () => {
     errorMessage,
     leakNotice,
     flagTarget,
+    compactionState,
+    isCompacting,
+    compactionNotice,
     sessions,
     isLoadingSessions,
     showHistoryDrawer,
@@ -576,6 +656,7 @@ export const useChatStore = defineStore('chat', () => {
     switchSession,
     deleteSession,
     saveCurrentToMemory,
+    compactCurrentSession,
     newSession,
     sendMessage,
     retryLastMessage,
