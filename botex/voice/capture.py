@@ -125,6 +125,7 @@ class MicrophoneRecorder:
         self._sd = sounddevice_module
         self._stream: Any = None
         self._active = False
+        self._capture_rate_hz = int(sample_rate_hz)
         self._on_level = on_level
         self._level_interval_s = float(level_interval_s)
         self._monotonic = monotonic
@@ -175,17 +176,24 @@ class MicrophoneRecorder:
     def start(self) -> None:
         if self._active:
             return
+        from botex.voice.audio_devices import open_input_stream_with_fallback
+
         self.ring.clear()
         sd = self._get_sounddevice()
         self._active = True
-        self._stream = sd.InputStream(
-            samplerate=self.ring.sample_rate_hz,
-            channels=CHANNELS,
-            dtype="float32",
-            device=self._device,
-            callback=self._on_audio,
-        )
-        self._stream.start()
+        try:
+            self._stream, self._capture_rate_hz = open_input_stream_with_fallback(
+                sd,
+                device=self._device,
+                preferred_rate_hz=self.ring.sample_rate_hz,
+                channels=CHANNELS,
+                callback=self._on_audio,
+            )
+            self._stream.start()
+        except Exception:
+            self._active = False
+            self._stream = None
+            raise
 
     def stop(self) -> list[float]:
         """Stop capturing, return samples copy, and wipe the internal ring."""
@@ -199,6 +207,11 @@ class MicrophoneRecorder:
                 stream.close()
         samples = self.ring.snapshot_samples()
         self.ring.clear()
+        if self._capture_rate_hz != self.ring.sample_rate_hz and samples:
+            from botex.voice.audio_devices import resample_mono_pcm
+
+            samples = resample_mono_pcm(samples, self._capture_rate_hz, self.ring.sample_rate_hz)
+        self._capture_rate_hz = self.ring.sample_rate_hz
         self._emit_level(0.0)
         self._last_level_ts = 0.0
         return samples

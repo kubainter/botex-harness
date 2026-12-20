@@ -257,3 +257,83 @@ def test_audio_devices_drops_wdm_ks_and_folds_truncated_mme() -> None:
     assert inputs[0].hostapi == "Windows WASAPI"
     assert inputs[0].name == "Mikrofon (4 — Arctis Nova Pro Wireless)"
     assert inputs[0].is_default_input is True
+
+
+def test_wasapi_samplerate_fallback_and_resampling() -> None:
+    from botex.voice.audio_devices import (
+        open_input_stream_with_fallback,
+        play_with_resample_fallback,
+        resample_mono_pcm,
+    )
+
+    assert resample_mono_pcm([], 48000, 16000) == []
+    assert resample_mono_pcm([0.0, 1.0, 0.0], 16000, 16000) == [0.0, 1.0, 0.0]
+    down = resample_mono_pcm([float(i) / 47.0 for i in range(48)], 48000, 16000)
+    assert len(down) == 16
+    assert down[0] == pytest.approx(0.0)
+    assert down[-1] == pytest.approx(1.0)
+
+    class _WasapiSD:
+        def __init__(self) -> None:
+            self.input_rates: list[int] = []
+            self.play_calls: list[tuple[int, int, dict]] = []
+
+        def query_devices(self, device=None):
+            if device == 48:
+                return {"default_samplerate": 48000.0}
+            return []
+
+        def InputStream(self, **kwargs):
+            rate = int(kwargs["samplerate"])
+            self.input_rates.append(rate)
+            if rate == 16000:
+                raise RuntimeError("Invalid sample rate [PaErrorCode -9997]")
+
+            class _Stream:
+                def start(self) -> None:
+                    pass
+
+                def stop(self) -> None:
+                    pass
+
+                def close(self) -> None:
+                    pass
+
+            return _Stream()
+
+        def play(self, samples, samplerate, **kwargs) -> None:
+            rate = int(samplerate)
+            self.play_calls.append((len(samples), rate, dict(kwargs)))
+            if rate == 24000:
+                raise RuntimeError("Invalid sample rate [PaErrorCode -9997]")
+
+    sd = _WasapiSD()
+    stream, actual_rate = open_input_stream_with_fallback(
+        sd,
+        device=48,
+        preferred_rate_hz=16000,
+        channels=1,
+        callback=lambda *_a: None,
+    )
+    assert stream is not None
+    assert actual_rate == 48000
+    assert sd.input_rates == [16000, 48000]
+
+    played_rate = play_with_resample_fallback(
+        sd,
+        [0.0] * 24,
+        24000,
+        device=48,
+        blocking=False,
+    )
+    assert played_rate == 48000
+    assert sd.play_calls[0][1] == 24000
+    assert sd.play_calls[1][0] == 48
+    assert sd.play_calls[1][1] == 48000
+    assert sd.play_calls[1][2]["device"] == 48
+
+    recorder = MicrophoneRecorder(device=48, sample_rate_hz=16000, sounddevice_module=sd)
+    recorder.start()
+    recorder.ring.push_samples([0.25] * 48)
+    samples = recorder.stop()
+    assert len(samples) == 16

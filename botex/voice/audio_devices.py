@@ -346,13 +346,147 @@ def device_label_for_selection(selection: Any, *, max_len: int = 28) -> str:
     return clean_device_text(raw, max_len=max_len) or "System default"
 
 
+def get_device_default_samplerate(sd: Any, device: Optional[int | str]) -> Optional[int]:
+    """Query a PortAudio device's native default sample rate when available."""
+    if device is None:
+        return None
+    try:
+        info = sd.query_devices(device)
+    except Exception:
+        return None
+    raw_rate = (
+        info.get("default_samplerate")
+        if isinstance(info, dict)
+        else getattr(info, "default_samplerate", None)
+    )
+    if raw_rate is None or isinstance(raw_rate, bool):
+        return None
+    try:
+        rate = int(round(float(raw_rate)))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return rate if 8000 <= rate <= 384000 else None
+
+
+def _is_sample_rate_error(exc: BaseException) -> bool:
+    msg = str(exc or "").lower()
+    return "invalid sample rate" in msg or "-9997" in msg or "sample rate" in msg
+
+
+def resample_mono_pcm(samples: Any, src_rate_hz: int, dst_rate_hz: int) -> list[float]:
+    """Linearly resample mono PCM samples without requiring numpy (CI-safe)."""
+    src = int(src_rate_hz)
+    dst = int(dst_rate_hz)
+    data = samples.tolist() if hasattr(samples, "tolist") else list(samples or [])
+    n_in = len(data)
+    if n_in == 0 or src <= 0 or dst <= 0:
+        return []
+    if src == dst:
+        return [float(x) for x in data]
+    n_out = max(1, int(round(n_in * (float(dst) / float(src)))))
+    if n_in == 1:
+        val = float(data[0])
+        return [val] * n_out
+    scale = float(n_in - 1) / float(max(1, n_out - 1)) if n_out > 1 else 0.0
+    out: list[float] = []
+    for i in range(n_out):
+        pos = i * scale
+        lo = int(pos)
+        hi = min(lo + 1, n_in - 1)
+        frac = pos - lo
+        val = float(data[lo]) * (1.0 - frac) + float(data[hi]) * frac
+        out.append(val)
+    return out
+
+
+def open_input_stream_with_fallback(
+    sd: Any,
+    *,
+    device: Optional[int | str],
+    preferred_rate_hz: int,
+    channels: int,
+    callback: Any,
+) -> tuple[Any, int]:
+    """Open `sd.InputStream`, retrying at device native rate on WASAPI `-9997`."""
+    try:
+        stream = sd.InputStream(
+            samplerate=preferred_rate_hz,
+            channels=channels,
+            dtype="float32",
+            device=device,
+            callback=callback,
+        )
+        return stream, int(preferred_rate_hz)
+    except Exception as exc:
+        native_rate = get_device_default_samplerate(sd, device)
+        if (
+            device is None
+            or not _is_sample_rate_error(exc)
+            or native_rate is None
+            or native_rate == int(preferred_rate_hz)
+        ):
+            raise
+        stream = sd.InputStream(
+            samplerate=native_rate,
+            channels=channels,
+            dtype="float32",
+            device=device,
+            callback=callback,
+        )
+        return stream, native_rate
+
+
+def play_with_resample_fallback(
+    sd: Any,
+    samples: Any,
+    sample_rate_hz: int,
+    *,
+    device: Optional[int | str] = None,
+    blocking: Optional[bool] = None,
+) -> int:
+    """Call `sd.play`, resampling to native device rate on WASAPI `-9997`."""
+    kwargs: dict[str, Any] = {}
+    if blocking is not None:
+        kwargs["blocking"] = blocking
+    if device is not None:
+        kwargs["device"] = device
+    try:
+        if kwargs:
+            sd.play(samples, sample_rate_hz, **kwargs)
+        else:
+            sd.play(samples, sample_rate_hz)
+        return int(sample_rate_hz)
+    except Exception as exc:
+        native_rate = get_device_default_samplerate(sd, device)
+        if (
+            device is None
+            or not _is_sample_rate_error(exc)
+            or native_rate is None
+            or native_rate == int(sample_rate_hz)
+        ):
+            raise
+        resampled: Any = resample_mono_pcm(samples, sample_rate_hz, native_rate)
+        try:
+            import numpy as np
+
+            resampled = np.asarray(resampled, dtype=np.float32)
+        except Exception:
+            pass
+        sd.play(resampled, native_rate, **kwargs)
+        return native_rate
+
+
 __all__ = [
     "AudioDeviceInfo",
     "clean_device_text",
     "device_label_for_selection",
     "format_selection_key",
+    "get_device_default_samplerate",
     "is_default_selection",
     "normalize_direction",
+    "open_input_stream_with_fallback",
+    "play_with_resample_fallback",
     "query_audio_devices",
+    "resample_mono_pcm",
     "resolve_audio_device",
 ]

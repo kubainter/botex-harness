@@ -187,12 +187,14 @@ class _InputLevelPreview:
             self._on_level(0.0, "Microphone busy (recording)")
             return False
         try:
+            from botex.voice.audio_devices import open_input_stream_with_fallback
+
             sd = self._get_sounddevice()
-            stream = sd.InputStream(
-                samplerate=self._sample_rate_hz,
-                channels=1,
-                dtype="float32",
+            stream, _actual_rate = open_input_stream_with_fallback(
+                sd,
                 device=device,
+                preferred_rate_hz=self._sample_rate_hz,
+                channels=1,
                 callback=self._on_audio,
             )
             stream.start()
