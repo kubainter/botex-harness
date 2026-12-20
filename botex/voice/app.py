@@ -34,7 +34,7 @@ from botex.voice.intent_router import (
     discover_edge_daemon,
     localize_status_pl,
 )
-from botex.voice.osd_tk import TransientOSD
+from botex.voice.osd_tk import TransientOSD, sticky_char_threshold_from_env
 from botex.voice.osd_webview import (
     WebViewOSD,
     create_osd,
@@ -756,7 +756,28 @@ class BotexEarsApp:
         if self.tts_queue is not None and self.duplex_policy.streaming_tts:
             gen = self.tts_queue.start_stream()
 
+        chunks: list[str] = []
+        last_emit_ts = 0.0
+
         def _on_delta(piece: str) -> None:
+            nonlocal last_emit_ts
+            if piece:
+                chunks.append(piece)
+                now = time.monotonic()
+                if now - last_emit_ts >= 0.15:
+                    last_emit_ts = now
+                    try:
+                        self.osd.post_card(
+                            OSDContractCard(
+                                state=VoiceEventName.PROCESSING,
+                                title="BoteX Assistant",
+                                body="".join(chunks),
+                                streaming=True,
+                                dismissible=True,
+                            )
+                        )
+                    except Exception:
+                        pass
             if gen is None or self.tts_queue is None:
                 return
             for sentence in buf.feed(piece):
@@ -846,6 +867,7 @@ class BotexEarsApp:
                 )
             elif outcome.status == "answered":
                 self.earcons.play("success")
+                threshold = sticky_char_threshold_from_env()
                 self.osd.post_card(
                     OSDContractCard(
                         state=VoiceEventName.DISPATCHED,
@@ -853,6 +875,9 @@ class BotexEarsApp:
                         body=reply,
                         target_label=outcome.detail or "cloud",
                         mode_label="voice",
+                        streaming=False,
+                        dismissible=True,
+                        sticky=len(reply.strip()) >= threshold,
                     )
                 )
                 self._speak_reply(reply)
@@ -874,6 +899,8 @@ class BotexEarsApp:
                         state=VoiceEventName.ERROR,
                         title="BoteX Assistant — Błąd",
                         body=msg,
+                        streaming=False,
+                        dismissible=True,
                     )
                 )
                 self._speak_reply(msg)

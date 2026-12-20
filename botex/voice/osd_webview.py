@@ -25,9 +25,11 @@ from typing import Any, Callable, Dict, Optional
 from botex.voice.hud_assets import build_hud_html
 from botex.voice.osd_tk import (
     DEFAULT_AUTO_HIDE_MS,
+    ERROR_MAX_DWELL_MS,
     OSDStateMachine,
     TransientOSD,
     apply_noactivate_exstyle,
+    should_card_stay_sticky,
 )
 from botex.voice.types import OSDContractCard, VoiceEventName
 
@@ -458,12 +460,18 @@ class _HudJsApi:
         on_cancel: Optional[Callable[[], None]] = None,
         on_trigger_listen: Optional[Callable[[], None]] = None,
         on_surface_resize: Optional[Callable[[str, str], None]] = None,
+        on_dismiss: Optional[Callable[[], None]] = None,
+        on_toggle_pin: Optional[Callable[[], bool]] = None,
+        on_copy_body: Optional[Callable[[], bool]] = None,
     ) -> None:
         self._on_confirm = on_confirm
         self._on_backlog = on_backlog
         self._on_cancel = on_cancel
         self._on_trigger_listen = on_trigger_listen
         self._on_surface_resize = on_surface_resize
+        self._on_dismiss = on_dismiss
+        self._on_toggle_pin = on_toggle_pin
+        self._on_copy_body = on_copy_body
 
     def confirm(self) -> None:
         if self._on_confirm is not None:
@@ -484,6 +492,20 @@ class _HudJsApi:
     def post_surface_resize(self, mode, height) -> None:
         if self._on_surface_resize is not None:
             self._on_surface_resize(str(mode), str(height))
+
+    def dismiss(self) -> None:
+        if self._on_dismiss is not None:
+            self._on_dismiss()
+
+    def toggle_pin(self) -> bool:
+        if self._on_toggle_pin is not None:
+            return bool(self._on_toggle_pin())
+        return False
+
+    def copy_body(self) -> bool:
+        if self._on_copy_body is not None:
+            return bool(self._on_copy_body())
+        return False
 
 
 class WebViewOSD:
@@ -535,6 +557,8 @@ class WebViewOSD:
         self._hwnd: int = 0
         self._last_level: float = 0.0
         self._is_speaking: bool = False
+        self._is_pinned: bool = False
+        self._active_card: Optional[OSDContractCard] = None
         self._is_cursor_over_hud: bool = False
         self._hide_timer: Optional[threading.Timer] = None
         self._timer_lock = threading.Lock()
@@ -593,9 +617,69 @@ class WebViewOSD:
                 self._hide_timer.cancel()
                 self._hide_timer = None
 
-    def _schedule_auto_hide(self, *, delay_ms: Optional[int] = None) -> None:
+    def toggle_pin(self) -> bool:
+        self._is_pinned = not self._is_pinned
+        card = self._active_card
+        if card is not None:
+            self._apply_window_styles(card)
+            if should_card_stay_sticky(card, pinned=self._is_pinned):
+                self._cancel_hide_timer()
+            elif self.sm.state in _TERMINAL_STATES:
+                self._schedule_auto_hide(card=card)
+            self._render_to_window("card", card)
+        return self._is_pinned
+
+    def copy_active_body(self) -> bool:
+        """Copy active reply text to the OS clipboard without logging or persisting it."""
+        card = self._active_card
+        text = str(card.body or "") if card is not None else ""
+        if not text:
+            return False
+        if sys.platform == "win32":
+            try:
+                import subprocess
+
+                subprocess.run(
+                    ["clip"],
+                    input=text.encode("utf-16le"),
+                    check=True,
+                    timeout=2.0,
+                    creationflags=0x08000000,  # CREATE_NO_WINDOW
+                )
+                return True
+            except Exception:
+                pass
+        try:
+            import tkinter as tk
+
+            root = tk.Tk()
+            root.withdraw()
+            root.clipboard_clear()
+            root.clipboard_append(text)
+            root.update()
+            root.destroy()
+            return True
+        except Exception:
+            return False
+
+    def _schedule_auto_hide(
+        self,
+        *,
+        delay_ms: Optional[int] = None,
+        card: Optional[OSDContractCard] = None,
+    ) -> None:
         self._cancel_hide_timer()
-        effective_ms = self.auto_hide_ms if delay_ms is None else max(0, int(delay_ms))
+        active = card if card is not None else self._active_card
+        if should_card_stay_sticky(active, pinned=self._is_pinned):
+            return
+        if delay_ms is not None:
+            effective_ms = max(0, int(delay_ms))
+        elif active is not None and active.state is VoiceEventName.ERROR:
+            effective_ms = min(max(self.auto_hide_ms, 8000), ERROR_MAX_DWELL_MS)
+        elif active is not None and active.countdown_s > 0:
+            effective_ms = max(500, int(active.countdown_s * 1000))
+        else:
+            effective_ms = self.auto_hide_ms
         if effective_ms <= 0 or self._is_speaking or self._is_cursor_over_hud:
             return
         timer = threading.Timer(effective_ms / 1000.0, self.post_hide)
@@ -605,7 +689,7 @@ class WebViewOSD:
         timer.start()
 
     @staticmethod
-    def _serialize_card(card: OSDContractCard) -> str:
+    def _serialize_card(card: OSDContractCard, *, pinned: bool = False) -> str:
         return json.dumps(
             {
                 "state": card.state.value,
@@ -617,6 +701,10 @@ class WebViewOSD:
                 "countdown_s": card.countdown_s,
                 "show_actions": bool(card.show_actions),
                 "order_id": card.order_id,
+                "sticky": bool(card.sticky or should_card_stay_sticky(card, pinned=pinned)),
+                "streaming": bool(card.streaming),
+                "dismissible": bool(card.dismissible),
+                "pinned": bool(pinned),
             },
             ensure_ascii=False,
         )
@@ -633,7 +721,12 @@ class WebViewOSD:
                 log.debug("click-through update failed", exc_info=True)
 
     def _apply_window_styles(self, card: OSDContractCard) -> None:
-        self._set_click_through(not bool(card.show_actions))
+        interactive = (
+            bool(card.show_actions)
+            or bool(card.dismissible)
+            or should_card_stay_sticky(card, pinned=self._is_pinned)
+        )
+        self._set_click_through(not interactive)
 
     def _queue_surface_resize(self, mode: str, *, surface_height: Optional[int] = None) -> None:
         self._region.request(mode, surface_height=surface_height)
@@ -644,7 +737,7 @@ class WebViewOSD:
             return
         if kind == "card" and isinstance(payload, OSDContractCard):
             self._apply_window_styles(payload)
-            js_payload = self._serialize_card(payload)
+            js_payload = self._serialize_card(payload, pinned=self._is_pinned)
             try:
                 win.show()
             except Exception:
@@ -753,6 +846,8 @@ class WebViewOSD:
             if kind == "hide":
                 self._cancel_hide_timer()
                 self._is_speaking = False
+                self._is_pinned = False
+                self._active_card = None
                 self._hover_controller.reset()
                 self.sm.transition(OSDContractCard(state=VoiceEventName.HIDDEN, title=""))
                 self._render_to_window("hide", None)
@@ -781,9 +876,14 @@ class WebViewOSD:
                         payload.state.value,
                     )
                     continue
+                if payload.state is VoiceEventName.LISTENING:
+                    self._is_pinned = False
+                self._active_card = payload
                 self._hover_controller.reset()
-                if payload.state in _TERMINAL_STATES:
-                    self._schedule_auto_hide()
+                if payload.state in _TERMINAL_STATES and not should_card_stay_sticky(
+                    payload, pinned=self._is_pinned
+                ):
+                    self._schedule_auto_hide(card=payload)
                 else:
                     self._cancel_hide_timer()
                 if renderer is not None:
@@ -834,6 +934,9 @@ class WebViewOSD:
             on_cancel=self._on_cancel,
             on_trigger_listen=self._on_trigger_listen,
             on_surface_resize=lambda mode, h: self._queue.put(("resize", (mode, h))),
+            on_dismiss=self.post_hide,
+            on_toggle_pin=self.toggle_pin,
+            on_copy_body=self.copy_active_body,
         )
         html_doc = build_hud_html(tts_badge=self._tts_badge)
         self._window = wv.create_window(
