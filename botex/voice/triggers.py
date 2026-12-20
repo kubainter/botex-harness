@@ -35,12 +35,68 @@ DEFAULT_CONFIRM_MODIFIERS = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT
 DEFAULT_CONFIRM_VK = 0x0D  # VK_RETURN (Ctrl+Alt+Enter)
 DEFAULT_CANCEL_MODIFIERS = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT
 DEFAULT_CANCEL_VK = 0x1B  # VK_ESCAPE (Ctrl+Alt+Esc)
+DEFAULT_DISMISS_MODIFIERS = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT
+DEFAULT_DISMISS_VK = 0x58  # 'X' (Ctrl+Shift+X)
 
 HOTKEY_ID_PTT = 1
 HOTKEY_ID_CONFIRM = 2
 HOTKEY_ID_CANCEL = 3
+HOTKEY_ID_DISMISS = 4
 
 MIN_PTT_HOLD_S = 0.25
+
+
+def parse_dismiss_hotkey(spec: Optional[str] = None) -> Optional[HotkeyBinding]:
+    """Parse ``BOTEX_EARS_DISMISS_HOTKEY`` (default ``Ctrl+Shift+X``).
+
+    Returns ``None`` for ``none``/``off``/``disabled``. Refuses bare ``Esc``
+    without modifiers so BoteX never steals Escape system-wide.
+    """
+    import os
+
+    raw = (
+        str(os.environ.get("BOTEX_EARS_DISMISS_HOTKEY", "") or "").strip()
+        if spec is None
+        else str(spec).strip()
+    )
+    if not raw:
+        return HotkeyBinding(
+            HOTKEY_ID_DISMISS, DEFAULT_DISMISS_MODIFIERS, DEFAULT_DISMISS_VK, "Ctrl+Shift+X"
+        )
+    lowered = raw.lower()
+    if lowered in {"none", "off", "disabled", "0", "false"}:
+        return None
+    parts = [p.strip().lower() for p in raw.split("+") if p.strip()]
+    if not parts:
+        return None
+    key_name = parts[-1]
+    mods = MOD_NOREPEAT
+    mod_count = 0
+    for token in parts[:-1]:
+        if token in {"ctrl", "control"}:
+            mods |= MOD_CONTROL
+            mod_count += 1
+        elif token == "alt":
+            mods |= MOD_ALT
+            mod_count += 1
+        elif token == "shift":
+            mods |= MOD_SHIFT
+            mod_count += 1
+        elif token in {"win", "super", "meta"}:
+            mods |= MOD_WIN
+            mod_count += 1
+    if key_name in {"esc", "escape"} and mod_count == 0:
+        return None
+    vk_map = {"esc": 0x1B, "escape": 0x1B, "space": 0x20, "enter": 0x0D, "return": 0x0D}
+    if key_name in vk_map:
+        vk = vk_map[key_name]
+    elif len(key_name) == 1 and key_name.isalnum():
+        vk = ord(key_name.upper())
+    else:
+        return None
+    if mod_count == 0:
+        return None
+    return HotkeyBinding(HOTKEY_ID_DISMISS, mods, vk, raw)
 
 
 class HotkeyRegistrationError(RuntimeError):

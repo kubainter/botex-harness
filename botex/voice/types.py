@@ -112,6 +112,9 @@ class OSDContractCard:
     show_actions: bool = False
     order_id: str = ""
     metadata: Dict[str, Any] = field(default_factory=dict)
+    sticky: bool = False
+    streaming: bool = False
+    dismissible: bool = False
 
 
 class TTSProtocol(Protocol):

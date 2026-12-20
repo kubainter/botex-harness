@@ -202,14 +202,14 @@ targeted + integration tests.
 | `botex/voice/earcons.py` | `EarconPlayer`, `normalize_earcon_name`, `synthesize_earcon_pcm`, `earcons_enabled_from_env` | `test_voice_earcons.py` |
 | `botex/voice/hud_assets.py` | `build_hud_html` | `test_voice_osd_webview.py` |
 | `botex/voice/intent_router.py` | `LoopbackDaemonInfo`, `DaemonProbe`, `DispatchOutcome`, `ResourceCheck`, `LocalDeferredQueue`, `VoiceIntentRouter`, `+4 more` | `test_botex_ears.py`, `test_botex_ears_router.py`, `test_duplex_voice.py`, `test_swarm_watch.py`, +3 more |
-| `botex/voice/osd_tk.py` | `OSDStateMachine`, `TransientOSD`, `hex_to_colorref`, `resolve_toplevel_hwnd`, `apply_noactivate_exstyle`, `apply_win11_rounded_corners` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_swarm_watch.py`, `test_voice_osd_webview.py` |
+| `botex/voice/osd_tk.py` | `OSDStateMachine`, `TransientOSD`, `sticky_char_threshold_from_env`, `should_card_stay_sticky`, `hex_to_colorref`, `resolve_toplevel_hwnd`, `+2 more` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_swarm_watch.py`, `test_voice_osd_webview.py` |
 | `botex/voice/osd_webview.py` | `WindowRegionController`, `HoverPeekController`, `WebViewOSD`, `normalize_osd_backend`, `normalize_osd_position`, `probe_webview2_environment`, `+5 more` | `test_botex_ears_ui.py`, `test_voice_osd_webview.py` |
 | `botex/voice/quick_settings_assets.py` | `build_quick_settings_html` | `test_voice_quick_settings.py` |
 | `botex/voice/quick_settings_webview.py` | `QuickSettingsPopover`, `compute_popover_geometry`, `serialize_devices_for_ui` | `test_voice_quick_settings.py` |
 | `botex/voice/stt.py` | `STTModelUnavailableError`, `STTConfig`, `WhisperSTT`, `normalize_stt_languages`, `build_initial_prompt`, `evaluate_hallucination_gates` | `test_botex_ears_stt.py` |
 | `botex/voice/swarm_watch.py` | `SwarmWatchPolicy`, `SwarmWatchEvent`, `SwarmWatchDecision`, `SwarmWatchFilter`, `is_in_quiet_hours`, `sanitize_deep_link_hash`, `+1 more` | `test_swarm_watch.py` |
 | `botex/voice/tray_win32.py` | `TrayMenuItem`, `TrayBackend`, `Win32TrayController` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_duplex_voice.py`, `test_swarm_watch.py`, +1 more |
-| `botex/voice/triggers.py` | `HotkeyRegistrationError`, `HotkeyBinding`, `Win32HotkeyAPI`, `HotkeyTrigger`, `WakeWordDetectorProtocol`, `OpenWakeWordAdapter`, `+1 more` | `test_botex_ears.py`, `test_botex_ears_stt.py`, `test_duplex_voice.py` |
+| `botex/voice/triggers.py` | `HotkeyRegistrationError`, `HotkeyBinding`, `Win32HotkeyAPI`, `HotkeyTrigger`, `WakeWordDetectorProtocol`, `OpenWakeWordAdapter`, `+2 more` | `test_botex_ears.py`, `test_botex_ears_stt.py`, `test_duplex_voice.py`, `test_voice_osd_webview.py` |
 | `botex/voice/tts_piper.py` | `PiperVoiceTTS`, `HybridVoiceTTS`, `normalize_tts_backend`, `default_piper_model_path`, `probe_piper_environment` | `test_voice_tts_hybrid.py` |
 | `botex/voice/tts_win32.py` | `Win32SapiTTS` | `test_botex_ears_ui.py` |
 | `botex/voice/types.py` | `ActivationMode`, `TriggerKind`, `VoiceEventName`, `IntentKind`, `TriggerEvent`, `STTResult`, `+5 more` | `test_botex_ears.py`, `test_botex_ears_router.py`, `test_botex_ears_stt.py`, `test_botex_ears_ui.py`, +6 more |

@@ -478,3 +478,110 @@ def test_surface_resize_event_flows_from_js_api_through_drain():
     osd._queue.put(("resize", (None, None)))
     osd.drain_once()
     assert len(applied) == 2
+
+
+def test_sticky_card_threshold_and_streaming_dwell():
+    from botex.voice.osd_tk import should_card_stay_sticky
+
+    short_card = OSDContractCard(state=VoiceEventName.DISPATCHED, title="OK", body="Gotowe.")
+    long_card = OSDContractCard(state=VoiceEventName.DISPATCHED, title="OK", body="x" * 130)
+    stream_card = OSDContractCard(
+        state=VoiceEventName.PROCESSING,
+        title="BoteX",
+        body="część",
+        streaming=True,
+        dismissible=True,
+    )
+    err_card = OSDContractCard(state=VoiceEventName.ERROR, title="Błąd", body="x" * 200)
+
+    assert should_card_stay_sticky(short_card) is False
+    assert should_card_stay_sticky(long_card) is True
+    assert should_card_stay_sticky(stream_card) is True
+    assert should_card_stay_sticky(err_card) is False
+    assert should_card_stay_sticky(err_card, pinned=True) is True
+
+    osd = WebViewOSD(auto_hide_ms=4500)
+    osd._window = _FakeWindow()
+    osd.post_card(OSDContractCard(state=VoiceEventName.LISTENING, title="Mic"))
+    osd.post_card(stream_card)
+    # In-place streaming self-transition PROCESSING -> PROCESSING must be allowed.
+    osd.post_card(
+        OSDContractCard(
+            state=VoiceEventName.PROCESSING,
+            title="BoteX",
+            body="część druga",
+            streaming=True,
+            dismissible=True,
+        )
+    )
+    osd.drain_once()
+    assert osd.current_state is VoiceEventName.PROCESSING
+    assert osd._hide_timer is None
+    assert osd._last_click_through is False
+
+    osd.post_card(long_card)
+    osd.drain_once()
+    assert osd.current_state is VoiceEventName.DISPATCHED
+    assert osd._hide_timer is None
+    assert osd._last_click_through is False
+
+    osd.post_card(OSDContractCard(state=VoiceEventName.LISTENING, title="Mic"))
+    osd.post_card(stream_card)
+    osd.post_card(err_card)
+    osd.drain_once()
+    assert osd.current_state is VoiceEventName.ERROR
+    assert osd._hide_timer is not None
+    osd._cancel_hide_timer()
+
+
+def test_pin_copy_dismiss_api_and_hud_chrome():
+    from botex.voice.hud_assets import build_hud_html
+
+    html_doc = build_hud_html()
+    assert 'id="btnPin"' in html_doc
+    assert 'id="btnCopy"' in html_doc
+    assert 'id="btnDismiss"' in html_doc
+    assert "max-height: 260px" in html_doc
+    assert "Skopiowano" in html_doc
+
+    osd = WebViewOSD(auto_hide_ms=4500)
+    osd._window = _FakeWindow()
+    osd.post_card(OSDContractCard(state=VoiceEventName.LISTENING, title="Mic"))
+    osd.post_card(OSDContractCard(state=VoiceEventName.PROCESSING, title="Think"))
+    osd.post_card(OSDContractCard(state=VoiceEventName.DISPATCHED, title="OK", body="Krótkie."))
+    osd.drain_once()
+    assert osd._hide_timer is not None
+
+    assert osd.toggle_pin() is True
+    assert osd._hide_timer is None
+
+    assert osd.toggle_pin() is False
+    assert osd._hide_timer is not None
+
+    # Pin again, then verify LISTENING resets _is_pinned.
+    assert osd.toggle_pin() is True
+    osd.post_card(OSDContractCard(state=VoiceEventName.LISTENING, title="Mic"))
+    osd.drain_once()
+    assert osd._is_pinned is False
+
+    # Hide restores click-through and clears active card/pin.
+    osd.post_hide()
+    osd.drain_once()
+    assert osd._last_click_through is True
+    assert osd._active_card is None
+
+
+def test_parse_dismiss_hotkey_defaults_and_refuses_bare_esc(monkeypatch):
+    from botex.voice.triggers import parse_dismiss_hotkey
+
+    monkeypatch.delenv("BOTEX_EARS_DISMISS_HOTKEY", raising=False)
+    binding = parse_dismiss_hotkey()
+    assert binding is not None
+    assert binding.label == "Ctrl+Shift+X"
+
+    assert parse_dismiss_hotkey("none") is None
+    assert parse_dismiss_hotkey("Esc") is None
+    assert parse_dismiss_hotkey("Escape") is None
+    assert parse_dismiss_hotkey("X") is None
+    alt_esc = parse_dismiss_hotkey("Ctrl+Alt+Esc")
+    assert alt_esc is not None

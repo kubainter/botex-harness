@@ -16,6 +16,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import math
+import os
 import queue
 import sys
 from typing import Any, Callable, Optional
@@ -42,6 +43,44 @@ DWMWA_BORDER_COLOR = 34
 DWMWCP_ROUND = 2
 
 DEFAULT_AUTO_HIDE_MS = 4500
+DEFAULT_STICKY_CHAR_THRESHOLD = 120
+ERROR_MAX_DWELL_MS = 12000
+
+
+def sticky_char_threshold_from_env() -> int:
+    raw = str(os.environ.get("BOTEX_EARS_OSD_STICKY_CHARS", "") or "").strip()
+    if not raw:
+        return DEFAULT_STICKY_CHAR_THRESHOLD
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return DEFAULT_STICKY_CHAR_THRESHOLD
+
+
+def should_card_stay_sticky(
+    card: Optional[OSDContractCard],
+    *,
+    sticky_threshold: Optional[int] = None,
+    pinned: bool = False,
+) -> bool:
+    """Return True when an OSD card must remain visible until dismissed or replaced."""
+    if card is None:
+        return False
+    if pinned:
+        return True
+    if card.streaming or card.sticky:
+        return True
+    if card.state is VoiceEventName.ERROR:
+        return False
+    threshold = (
+        sticky_char_threshold_from_env()
+        if sticky_threshold is None
+        else max(0, int(sticky_threshold))
+    )
+    if card.state is VoiceEventName.DISPATCHED and len(str(card.body or "").strip()) >= threshold:
+        return True
+    return False
+
 
 AUTO_HIDE_STATES: frozenset[VoiceEventName] = frozenset(
     {
@@ -99,6 +138,7 @@ VALID_OSD_TRANSITIONS: dict[VoiceEventName, frozenset[VoiceEventName]] = {
     ),
     VoiceEventName.PROCESSING: frozenset(
         {
+            VoiceEventName.PROCESSING,
             VoiceEventName.CONTRACT,
             VoiceEventName.DISPATCHED,
             VoiceEventName.QUEUED,
@@ -355,9 +395,14 @@ class TransientOSD:
             return
         if card.state not in AUTO_HIDE_STATES:
             return
-        delay_ms = (
-            max(500, int(card.countdown_s * 1000)) if card.countdown_s > 0 else self._auto_hide_ms
-        )
+        if should_card_stay_sticky(card):
+            return
+        if card.state is VoiceEventName.ERROR:
+            delay_ms = min(max(self._auto_hide_ms, 8000), ERROR_MAX_DWELL_MS)
+        elif card.countdown_s > 0:
+            delay_ms = max(500, int(card.countdown_s * 1000))
+        else:
+            delay_ms = self._auto_hide_ms
         self._auto_hide_after_id = self._root.after(delay_ms, self.post_hide)
 
     def _animate_step(self) -> None:

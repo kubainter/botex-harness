@@ -147,16 +147,48 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
     display: none;
     margin-top: 8px;
     padding-left: 42px;
+    padding-right: 4px;
     font-size: 12.5px;
     line-height: 1.45;
     color: var(--ink-body);
-    max-height: 56px;
-    overflow: hidden;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
+    max-height: 260px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
   }}
   .hud-body.visible {{
-    display: -webkit-box;
+    display: block;
+  }}
+  .chrome-btns {{
+    display: none;
+    align-items: center;
+    gap: 4px;
+    margin-left: 6px;
+  }}
+  .chrome-btns.visible {{
+    display: inline-flex;
+  }}
+  .chrome-btn {{
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 5px;
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    background: rgba(15, 23, 42, 0.85);
+    color: var(--ink-muted);
+    font-size: 10.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+  }}
+  .chrome-btn:hover {{
+    background: rgba(56, 189, 248, 0.14);
+    border-color: rgba(56, 189, 248, 0.45);
+    color: var(--ink);
+  }}
+  .chrome-btn.active {{
+    background: rgba(56, 189, 248, 0.2);
+    border-color: rgba(56, 189, 248, 0.6);
+    color: var(--ink);
   }}
   .hud-footer {{
     display: none;
@@ -277,6 +309,11 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
             <span id="stateDot" class="state-dot"></span>
             <span id="statePill">Słucham</span>
           </span>
+          <div id="chromeBtns" class="chrome-btns">
+            <button id="btnPin" class="chrome-btn" type="button" aria-pressed="false" title="Przypnij">Pin</button>
+            <button id="btnCopy" class="chrome-btn" type="button" title="Kopiuj">Copy</button>
+            <button id="btnDismiss" class="chrome-btn" type="button" aria-label="Zamknij" title="Zamknij">×</button>
+          </div>
           <button id="btnListen" class="btn-pill" type="button">Mów</button>
         </div>
       </div>
@@ -316,6 +353,10 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
   const metaEl = document.getElementById("hudMeta");
   const actionsEl = document.getElementById("hudActions");
   const listenBtn = document.getElementById("btnListen");
+  const chromeBtnsEl = document.getElementById("chromeBtns");
+  const pinBtn = document.getElementById("btnPin");
+  const copyBtn = document.getElementById("btnCopy");
+  const dismissBtn = document.getElementById("btnDismiss");
   const canvas = document.getElementById("orbCanvas");
   const ctx = canvas.getContext("2d");
 
@@ -372,6 +413,13 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
   document.getElementById("btnBacklog").addEventListener("click", () => callApi("backlog"));
   document.getElementById("btnCancel").addEventListener("click", () => callApi("cancel"));
   listenBtn.addEventListener("click", () => callApi("listen"));
+  pinBtn.addEventListener("click", () => callApi("toggle_pin"));
+  dismissBtn.addEventListener("click", () => callApi("dismiss"));
+  copyBtn.addEventListener("click", () => {{
+    callApi("copy_body");
+    copyBtn.textContent = "Skopiowano";
+    window.setTimeout(() => {{ copyBtn.textContent = "Copy"; }}, 1400);
+  }});
 
   function shouldExpandCard(st, bodyText, showActions) {{
     if (showActions) return true;
@@ -400,14 +448,31 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
       const titleText = String(data.title || "BoteX Assistant");
       const bodyText = String(data.body || "");
       const showActions = Boolean(data.show_actions);
-      const expand = shouldExpandCard(st, bodyText, showActions);
+      const isSticky = Boolean(data.sticky);
+      const isStreaming = Boolean(data.streaming);
+      const isDismissible = Boolean(data.dismissible);
+      const isPinned = Boolean(data.pinned);
+      const showChrome = showActions || isSticky || isDismissible || isPinned;
+      const expand = shouldExpandCard(st, bodyText, showActions || isStreaming || isSticky);
 
       surfaceEl.setAttribute("data-mode", expand ? "card" : "pill");
       titleEl.textContent = titleText;
 
+      if (showChrome) {{
+        chromeBtnsEl.classList.add("visible");
+        pinBtn.classList.toggle("active", isPinned);
+        pinBtn.setAttribute("aria-pressed", isPinned ? "true" : "false");
+      }} else {{
+        chromeBtnsEl.classList.remove("visible");
+      }}
+
       if (expand && bodyText.trim()) {{
+        const nearBottom = (bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight) < 28;
         bodyEl.textContent = bodyText;
         bodyEl.classList.add("visible");
+        if (isStreaming && nearBottom) {{
+          bodyEl.scrollTop = bodyEl.scrollHeight;
+        }}
       }} else {{
         bodyEl.textContent = "";
         bodyEl.classList.remove("visible");
@@ -456,6 +521,7 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
       footerEl.classList.remove("visible");
       actionsEl.classList.remove("visible");
       chipEl.style.display = "none";
+      chromeBtnsEl.classList.remove("visible");
       listenBtn.classList.add("visible");
       surfaceEl.classList.remove("hidden");
       reportSurface();
