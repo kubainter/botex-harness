@@ -123,15 +123,15 @@ class EarconPlayer:
                 buf: Any = np.asarray(pcm, dtype=np.float32)
             except Exception:
                 buf = pcm
-            if self._output_device is None:
-                sd.play(buf, samplerate=self.sample_rate_hz, blocking=False)
-            else:
-                sd.play(
-                    buf,
-                    samplerate=self.sample_rate_hz,
-                    blocking=False,
-                    device=self._output_device,
-                )
+            from botex.voice.audio_devices import play_with_resample_fallback
+
+            play_with_resample_fallback(
+                sd,
+                buf,
+                self.sample_rate_hz,
+                device=self._output_device,
+                blocking=False,
+            )
             return True
         except Exception:
             log.debug("earcon playback failed for %s", canonical, exc_info=True)

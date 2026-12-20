@@ -1357,6 +1357,15 @@ def run_doctor(
     return {"ok": all_ok, "probes": probes}
 
 
+def _set_windows_app_id(app_id: str = "BoteX.Ears") -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(str(app_id))
+    except Exception:
+        pass
+
+
 def cli_ears(argv: list[str]) -> int:
     """CLI entrypoint for `botex ears [--doctor] [--model tiny|base|small] [--stt-languages pl,en|auto] [--no-tts] [--osd auto|webview|tk]`."""
     if "--doctor" in argv:
@@ -1366,6 +1375,7 @@ def cli_ears(argv: list[str]) -> int:
             print(f"[{mark}] {name}: {info}")
         return 0 if report["ok"] else 1
 
+    _set_windows_app_id("BoteX.Ears")
     log_path = None
     if not os.environ.get("PYTEST_CURRENT_TEST"):
         log_path = configure_voice_logging()

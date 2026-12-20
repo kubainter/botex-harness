@@ -491,10 +491,14 @@ class PiperVoiceTTS:
             device = self._output_device
             self._active_sd = sd
             try:
-                if device is None:
-                    sd.play(samples, sample_rate)
-                else:
-                    sd.play(samples, sample_rate, device=device)
+                from botex.voice.audio_devices import play_with_resample_fallback
+
+                play_with_resample_fallback(
+                    sd,
+                    samples,
+                    sample_rate,
+                    device=device,
+                )
             except Exception:
                 if self._active_sd is sd:
                     self._active_sd = None
