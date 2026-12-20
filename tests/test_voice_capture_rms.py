@@ -337,3 +337,31 @@ def test_wasapi_samplerate_fallback_and_resampling() -> None:
     recorder.ring.push_samples([0.25] * 48)
     samples = recorder.stop()
     assert len(samples) == 16
+
+
+def test_play_with_resample_fallback_upmixes_spatial_8ch_sonar() -> None:
+    from botex.voice.audio_devices import play_with_resample_fallback
+
+    class _Sonar8ChSD:
+        def __init__(self) -> None:
+            self.calls: list[tuple[int, int, int]] = []
+
+        def query_devices(self, device=None):
+            if device == 45:
+                return {"default_samplerate": 96000.0, "max_output_channels": 8}
+            return []
+
+        def play(self, samples, samplerate, **kwargs) -> None:
+            del kwargs
+            rate = int(samplerate)
+            ch = len(samples[0]) if len(samples) > 0 and hasattr(samples[0], "__len__") else 1
+            self.calls.append((len(samples), rate, ch))
+            if ch != 8:
+                raise RuntimeError("Invalid number of channels [PaErrorCode -9998]")
+            if rate != 96000:
+                raise RuntimeError("Invalid sample rate [PaErrorCode -9997]")
+
+    sd = _Sonar8ChSD()
+    rate = play_with_resample_fallback(sd, [0.5] * 24, 24000, device=45, blocking=False)
+    assert rate == 96000
+    assert sd.calls[-1] == (96, 96000, 8)
