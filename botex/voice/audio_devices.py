@@ -199,35 +199,83 @@ def _read_raw_devices(
     return items
 
 
+def _is_wdm_ks(hostapi: str) -> bool:
+    return "wdm-ks" in clean_device_text(hostapi).lower()
+
+
+def _is_mapper_alias(name: str) -> bool:
+    lowered = clean_device_text(name).lower()
+    return any(
+        token in lowered
+        for token in (
+            "microsoft sound mapper",
+            "mapowanie dźwięku microsoft",
+            "primary sound driver",
+            "primary sound capture driver",
+            "podstawowy sterownik dźwięku",
+            "podstawowy sterownik przechwytywania dźwięku",
+        )
+    )
+
+
+def _merge_device_info(a: AudioDeviceInfo, b: AudioDeviceInfo) -> AudioDeviceInfo:
+    merged_def_in = a.is_default_input or b.is_default_input
+    merged_def_out = a.is_default_output or b.is_default_output
+    winner = b if _hostapi_rank(b.hostapi) < _hostapi_rank(a.hostapi) else a
+    return AudioDeviceInfo(
+        index=winner.index,
+        name=winner.name,
+        hostapi=winner.hostapi,
+        max_input_channels=winner.max_input_channels,
+        max_output_channels=winner.max_output_channels,
+        is_default_input=merged_def_in,
+        is_default_output=merged_def_out,
+    )
+
+
 def query_audio_devices(
     direction: str,
     sounddevice_module: Any = None,
 ) -> list[AudioDeviceInfo]:
-    """Return deduplicated input or output devices, preferring WASAPI copies."""
+    """Return deduplicated input or output devices, preferring WASAPI copies.
+
+    On Windows, WDM-KS exposes raw kernel-streaming endpoints and MME truncates
+    device names at 31 characters. When higher-level APIs are present we drop
+    WDM-KS/mapper aliases and fold truncated MME names onto matching WASAPI entries
+    while propagating default-device flags.
+    """
     raw_items = _read_raw_devices(direction, sounddevice_module=sounddevice_module)
+    has_non_wdm = any(not _is_wdm_ks(item.hostapi) for item in raw_items)
+    if has_non_wdm:
+        raw_items = [item for item in raw_items if not _is_wdm_ks(item.hostapi)]
+
+    has_wasapi = any(_hostapi_rank(item.hostapi) == 0 for item in raw_items)
+    if has_wasapi:
+        raw_items = [item for item in raw_items if not _is_mapper_alias(item.name)]
+
     by_name: dict[str, AudioDeviceInfo] = {}
     for item in raw_items:
         norm_name = item.name.lower()
         existing = by_name.get(norm_name)
         if existing is None:
             by_name[norm_name] = item
-            continue
-        merged_def_in = existing.is_default_input or item.is_default_input
-        merged_def_out = existing.is_default_output or item.is_default_output
-        # Pick lower hostapi rank (WASAPI < DirectSound < MME < other); keep earlier on tie.
-        if _hostapi_rank(item.hostapi) < _hostapi_rank(existing.hostapi):
-            winner = item
         else:
-            winner = existing
-        by_name[norm_name] = AudioDeviceInfo(
-            index=winner.index,
-            name=winner.name,
-            hostapi=winner.hostapi,
-            max_input_channels=winner.max_input_channels,
-            max_output_channels=winner.max_output_channels,
-            is_default_input=merged_def_in,
-            is_default_output=merged_def_out,
-        )
+            by_name[norm_name] = _merge_device_info(existing, item)
+
+    # Fold MME 31-char truncated names onto longer WASAPI entries when unique/unambiguous.
+    if has_wasapi:
+        wasapi_keys = [k for k, v in by_name.items() if _hostapi_rank(v.hostapi) == 0]
+        folded_keys: list[str] = []
+        for key, item in list(by_name.items()):
+            if _hostapi_rank(item.hostapi) == 0:
+                continue
+            matches = [wk for wk in wasapi_keys if wk.startswith(key) and len(key) >= 12]
+            if len(matches) == 1:
+                target_key = matches[0]
+                by_name[target_key] = _merge_device_info(by_name[target_key], item)
+                folded_keys.append(key)
+        for key in folded_keys:
+            by_name.pop(key, None)
 
     devices = list(by_name.values())
     devices.sort(key=lambda d: (_hostapi_rank(d.hostapi), d.name.lower(), d.index))

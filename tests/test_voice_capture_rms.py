@@ -219,3 +219,41 @@ def test_recorder_set_device_applies_to_next_start() -> None:
     recorder.stop()
 
     assert sd.stream_devices == [1, 3, None]
+
+
+def test_audio_devices_drops_wdm_ks_and_folds_truncated_mme() -> None:
+    from botex.voice.audio_devices import query_audio_devices
+
+    hostapis = [{"name": "MME"}, {"name": "Windows WASAPI"}, {"name": "Windows WDM-KS"}]
+    devices = [
+        {
+            "name": "Mikrofon (4 — Arctis Nova Pro W",
+            "hostapi": 0,
+            "max_input_channels": 2,
+            "max_output_channels": 0,
+        },
+        {
+            "name": "Mapowanie dźwięku Microsoft - Input",
+            "hostapi": 0,
+            "max_input_channels": 2,
+            "max_output_channels": 0,
+        },
+        {
+            "name": "Mikrofon (4 — Arctis Nova Pro Wireless)",
+            "hostapi": 1,
+            "max_input_channels": 2,
+            "max_output_channels": 0,
+        },
+        {
+            "name": "Input ()",
+            "hostapi": 2,
+            "max_input_channels": 2,
+            "max_output_channels": 0,
+        },
+    ]
+    sd = _FakeSoundDevice(devices, hostapis, default_device=(0, -1))
+    inputs = query_audio_devices("input", sounddevice_module=sd)
+    assert len(inputs) == 1
+    assert inputs[0].hostapi == "Windows WASAPI"
+    assert inputs[0].name == "Mikrofon (4 — Arctis Nova Pro Wireless)"
+    assert inputs[0].is_default_input is True

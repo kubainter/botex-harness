@@ -25,6 +25,7 @@ NIF_MESSAGE = 0x00000001
 NIF_ICON = 0x00000002
 NIF_TIP = 0x00000004
 
+MENU_ID_QUICK_SETTINGS = 1000
 MENU_ID_MODE_PTT = 1001
 MENU_ID_MODE_WAKE_SOON = 1002
 MENU_ID_MODE_MUTED = 1003
@@ -93,6 +94,7 @@ class _Win32ShellNotifyBackend:
         *,
         menu_provider: Optional[Callable[[], list[TrayMenuItem]]] = None,
         on_menu_command: Optional[Callable[[int], bool]] = None,
+        on_left_click: Optional[Callable[[], None]] = None,
     ) -> None:
         if sys.platform != "win32":
             raise RuntimeError("Win32 System Tray requires Windows")
@@ -100,6 +102,7 @@ class _Win32ShellNotifyBackend:
 
         self._menu_provider = menu_provider
         self._on_menu_command = on_menu_command
+        self._on_left_click = on_left_click
         self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self._shell32 = ctypes.WinDLL("shell32", use_last_error=True)
         self._user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -287,6 +290,10 @@ class _Win32ShellNotifyBackend:
             ]
 
         def _wnd_proc(hwnd, msg, wp, lp):
+            if msg == 0x8001 and lp == 0x0202:  # WM_TRAY + WM_LBUTTONUP
+                if self._on_left_click is not None:
+                    self._on_left_click()
+                return 0
             if msg == 0x8001 and lp == 0x0205:  # WM_TRAY + WM_RBUTTONUP
                 self._show_popup_menu(hwnd)
                 return 0
@@ -371,6 +378,7 @@ class Win32TrayController:
         on_multi_turn_toggle: Optional[Callable[[bool], None]] = None,
         on_audio_input_change: Optional[Callable[[str], None]] = None,
         on_audio_output_change: Optional[Callable[[str], None]] = None,
+        on_open_quick_settings: Optional[Callable[[], None]] = None,
         audio_input_provider: Optional[Callable[[], list[AudioDeviceInfo]]] = None,
         audio_output_provider: Optional[Callable[[], list[AudioDeviceInfo]]] = None,
         audio_input_device: str = "",
@@ -386,6 +394,7 @@ class Win32TrayController:
         self._on_multi_turn_toggle = on_multi_turn_toggle
         self._on_audio_input_change = on_audio_input_change
         self._on_audio_output_change = on_audio_output_change
+        self._on_open_quick_settings = on_open_quick_settings
         self._audio_input_provider = audio_input_provider or (lambda: query_audio_devices("input"))
         self._audio_output_provider = audio_output_provider or (
             lambda: query_audio_devices("output")
@@ -563,68 +572,79 @@ class Win32TrayController:
             self._output_command_map = out_map
         input_label = f"Audio Input: {device_label_for_selection(input_sel)}"
         output_label = f"Audio Output: {device_label_for_selection(output_sel)}"
-        return [
-            TrayMenuItem(
-                MENU_ID_MODE_PTT,
-                "Mode: Push-To-Talk (Ctrl+Alt+Space)",
-                enabled=True,
-                checked=(mode == ActivationMode.PTT),
-            ),
-            TrayMenuItem(
-                MENU_ID_MODE_WAKE_SOON,
-                "Mode: Wake-Word 'BoteX' (Opt-In)",
-                enabled=False,
-                checked=False,
-            ),
-            TrayMenuItem(
-                MENU_ID_MODE_MUTED,
-                "Mode: Muted",
-                enabled=True,
-                checked=(mode == ActivationMode.MUTED),
-            ),
-            TrayMenuItem(
-                MENU_ID_AUDIO_INPUT_SUBMENU,
-                input_label,
-                enabled=True,
-                children=in_children,
-            ),
-            TrayMenuItem(
-                MENU_ID_AUDIO_OUTPUT_SUBMENU,
-                output_label,
-                enabled=True,
-                children=out_children,
-            ),
-            TrayMenuItem(
-                MENU_ID_HEADPHONE_MODE,
-                "Duplex: Headphone Mode (Echo-Gate Bypass)",
-                enabled=True,
-                checked=headphone,
-            ),
-            TrayMenuItem(
-                MENU_ID_MULTI_TURN,
-                "Duplex: Multi-Turn Follow-Up Window",
-                enabled=True,
-                checked=multi_turn,
-            ),
-            TrayMenuItem(
-                MENU_ID_SWARM_WATCH_DND,
-                "Swarm Watch: Do Not Disturb",
-                enabled=True,
-                checked=dnd,
-            ),
-            TrayMenuItem(
-                MENU_ID_SWARM_WATCH_PRIVACY,
-                "Swarm Watch: Bystander Privacy",
-                enabled=True,
-                checked=privacy,
-            ),
-            TrayMenuItem(
-                MENU_ID_DAEMON_STATUS,
-                f"Daemon Status: {'Connected' if connected else 'Offline'}",
-                enabled=True,
-            ),
-            TrayMenuItem(MENU_ID_QUIT, "Quit", enabled=True),
-        ]
+        items: list[TrayMenuItem] = []
+        if self._on_open_quick_settings is not None:
+            items.append(TrayMenuItem(MENU_ID_QUICK_SETTINGS, "Quick Settings\u2026", enabled=True))
+            items.append(TrayMenuItem(0, "", enabled=False, separator=True))
+        items.extend(
+            [
+                TrayMenuItem(
+                    MENU_ID_MODE_PTT,
+                    "Mode: Push-To-Talk (Ctrl+Alt+Space)",
+                    enabled=True,
+                    checked=(mode == ActivationMode.PTT),
+                ),
+                TrayMenuItem(
+                    MENU_ID_MODE_WAKE_SOON,
+                    "Mode: Wake-Word 'BoteX' (Opt-In)",
+                    enabled=False,
+                    checked=False,
+                ),
+                TrayMenuItem(
+                    MENU_ID_MODE_MUTED,
+                    "Mode: Muted",
+                    enabled=True,
+                    checked=(mode == ActivationMode.MUTED),
+                ),
+                TrayMenuItem(
+                    MENU_ID_AUDIO_INPUT_SUBMENU,
+                    input_label,
+                    enabled=True,
+                    children=in_children,
+                ),
+                TrayMenuItem(
+                    MENU_ID_AUDIO_OUTPUT_SUBMENU,
+                    output_label,
+                    enabled=True,
+                    children=out_children,
+                ),
+                TrayMenuItem(
+                    MENU_ID_HEADPHONE_MODE,
+                    "Duplex: Headphone Mode (Echo-Gate Bypass)",
+                    enabled=True,
+                    checked=headphone,
+                ),
+                TrayMenuItem(
+                    MENU_ID_MULTI_TURN,
+                    "Duplex: Multi-Turn Follow-Up Window",
+                    enabled=True,
+                    checked=multi_turn,
+                ),
+                TrayMenuItem(
+                    MENU_ID_SWARM_WATCH_DND,
+                    "Swarm Watch: Do Not Disturb",
+                    enabled=True,
+                    checked=dnd,
+                ),
+                TrayMenuItem(
+                    MENU_ID_SWARM_WATCH_PRIVACY,
+                    "Swarm Watch: Bystander Privacy",
+                    enabled=True,
+                    checked=privacy,
+                ),
+                TrayMenuItem(
+                    MENU_ID_DAEMON_STATUS,
+                    f"Daemon Status: {'Connected' if connected else 'Offline'}",
+                    enabled=True,
+                ),
+                TrayMenuItem(MENU_ID_QUIT, "Quit", enabled=True),
+            ]
+        )
+        return items
+
+    def _handle_left_click(self) -> None:
+        if self._on_open_quick_settings is not None:
+            self._on_open_quick_settings()
 
     def _get_backend(self) -> TrayBackend:
         if self._backend is None:
@@ -632,6 +652,7 @@ class Win32TrayController:
                 self._backend = _Win32ShellNotifyBackend(
                     menu_provider=self.build_menu,
                     on_menu_command=self.handle_menu_command,
+                    on_left_click=self._handle_left_click,
                 )
             else:
                 self._backend = _NoopTrayBackend()
@@ -645,6 +666,11 @@ class Win32TrayController:
             self._backend.update_tooltip(tip)
 
     def handle_menu_command(self, item_id: int) -> bool:
+        if item_id == MENU_ID_QUICK_SETTINGS:
+            if self._on_open_quick_settings is not None:
+                self._on_open_quick_settings()
+                return True
+            return False
         if item_id == MENU_ID_MODE_WAKE_SOON:
             return False
         if item_id == MENU_ID_MODE_PTT:
