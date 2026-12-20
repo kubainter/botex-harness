@@ -368,9 +368,45 @@ def get_device_default_samplerate(sd: Any, device: Optional[int | str]) -> Optio
     return rate if 8000 <= rate <= 384000 else None
 
 
+def get_device_max_output_channels(sd: Any, device: Optional[int | str]) -> Optional[int]:
+    """Query a PortAudio device's output channel count when available."""
+    if device is None:
+        return None
+    try:
+        info = sd.query_devices(device)
+    except Exception:
+        return None
+    raw_ch = (
+        info.get("max_output_channels")
+        if isinstance(info, dict)
+        else getattr(info, "max_output_channels", None)
+    )
+    if raw_ch is None or isinstance(raw_ch, bool):
+        return None
+    try:
+        channels = int(raw_ch)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return channels if 1 <= channels <= 32 else None
+
+
 def _is_sample_rate_error(exc: BaseException) -> bool:
     msg = str(exc or "").lower()
     return "invalid sample rate" in msg or "-9997" in msg or "sample rate" in msg
+
+
+def _is_channel_error(exc: BaseException) -> bool:
+    msg = str(exc or "").lower()
+    return "invalid number of channels" in msg or "-9998" in msg
+
+
+def _upmix_mono_to_channels(samples: list[float], channels: int) -> list[list[float]]:
+    """Duplicate mono samples onto L/R front channels and zero remaining surround lanes."""
+    ch = max(1, int(channels))
+    if ch == 1:
+        return [[float(x)] for x in samples]
+    zeros = [0.0] * max(0, ch - 2)
+    return [[float(x), float(x), *zeros] for x in samples]
 
 
 def resample_mono_pcm(samples: Any, src_rate_hz: int, dst_rate_hz: int) -> list[float]:
@@ -444,7 +480,7 @@ def play_with_resample_fallback(
     device: Optional[int | str] = None,
     blocking: Optional[bool] = None,
 ) -> int:
-    """Call `sd.play`, resampling to native device rate on WASAPI `-9997`."""
+    """Call `sd.play`, adapting rate (`-9997`) and channel count (`-9998`) for WASAPI."""
     kwargs: dict[str, Any] = {}
     if blocking is not None:
         kwargs["blocking"] = blocking
@@ -457,23 +493,49 @@ def play_with_resample_fallback(
             sd.play(samples, sample_rate_hz)
         return int(sample_rate_hz)
     except Exception as exc:
-        native_rate = get_device_default_samplerate(sd, device)
-        if (
-            device is None
-            or not _is_sample_rate_error(exc)
-            or native_rate is None
-            or native_rate == int(sample_rate_hz)
-        ):
+        if device is None or not (_is_sample_rate_error(exc) or _is_channel_error(exc)):
             raise
-        resampled: Any = resample_mono_pcm(samples, sample_rate_hz, native_rate)
+        native_rate = get_device_default_samplerate(sd, device)
+        target_rate = native_rate if native_rate is not None else int(sample_rate_hz)
+        target_channels = (
+            get_device_max_output_channels(sd, device) if _is_channel_error(exc) else 1
+        )
+        if target_channels is None:
+            target_channels = 1
+        if target_rate == int(sample_rate_hz) and target_channels <= 1:
+            raise
+        adapted_list = resample_mono_pcm(samples, sample_rate_hz, target_rate)
+        payload: Any = (
+            _upmix_mono_to_channels(adapted_list, target_channels)
+            if target_channels > 1
+            else adapted_list
+        )
         try:
             import numpy as np
 
-            resampled = np.asarray(resampled, dtype=np.float32)
+            payload = np.asarray(payload, dtype=np.float32)
         except Exception:
             pass
-        sd.play(resampled, native_rate, **kwargs)
-        return native_rate
+        try:
+            sd.play(payload, target_rate, **kwargs)
+            return target_rate
+        except Exception as retry_exc:
+            # Some spatial devices (e.g. SteelSeries Sonar 8ch 96kHz) raise -9998 first
+            # and then -9997 when retried at the original sample rate, or vice versa.
+            if not _is_channel_error(retry_exc):
+                raise
+            retry_ch = get_device_max_output_channels(sd, device)
+            if retry_ch is None or retry_ch <= 1 or retry_ch == target_channels:
+                raise
+            payload_ch: Any = _upmix_mono_to_channels(adapted_list, retry_ch)
+            try:
+                import numpy as np
+
+                payload_ch = np.asarray(payload_ch, dtype=np.float32)
+            except Exception:
+                pass
+            sd.play(payload_ch, target_rate, **kwargs)
+            return target_rate
 
 
 __all__ = [
@@ -482,6 +544,7 @@ __all__ = [
     "device_label_for_selection",
     "format_selection_key",
     "get_device_default_samplerate",
+    "get_device_max_output_channels",
     "is_default_selection",
     "normalize_direction",
     "open_input_stream_with_fallback",
