@@ -77,17 +77,23 @@ class EarconPlayer:
         *,
         enabled: bool = True,
         sample_rate_hz: int = EARCON_SAMPLE_RATE_HZ,
+        output_device: Optional[int | str] = None,
         sounddevice_module: Any = None,
         play_fn: Optional[Callable[[list[float], int], None]] = None,
     ) -> None:
         self.enabled = bool(enabled)
         self.sample_rate_hz = max(8_000, int(sample_rate_hz))
+        self._output_device = output_device
         self._sd = sounddevice_module
         self._play_fn = play_fn
         self._cache: Dict[str, list[float]] = {
             cue: synthesize_earcon_pcm(cue, sample_rate_hz=self.sample_rate_hz)
             for cue in EARCON_NAMES
         }
+
+    def set_output_device(self, device: Optional[int | str]) -> None:
+        """Select output device for subsequent earcon playback."""
+        self._output_device = device
 
     def _get_sounddevice(self) -> Any:
         if self._sd is None:
@@ -117,7 +123,15 @@ class EarconPlayer:
                 buf: Any = np.asarray(pcm, dtype=np.float32)
             except Exception:
                 buf = pcm
-            sd.play(buf, samplerate=self.sample_rate_hz, blocking=False)
+            if self._output_device is None:
+                sd.play(buf, samplerate=self.sample_rate_hz, blocking=False)
+            else:
+                sd.play(
+                    buf,
+                    samplerate=self.sample_rate_hz,
+                    blocking=False,
+                    device=self._output_device,
+                )
             return True
         except Exception:
             log.debug("earcon playback failed for %s", canonical, exc_info=True)

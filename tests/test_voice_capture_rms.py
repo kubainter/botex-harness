@@ -129,3 +129,93 @@ def test_set_on_level_wires_and_clears_callback_dynamically() -> None:
     recorder.set_on_level(levels_b.append)
     _feed(recorder, [0.5] * 16)
     assert len(levels_b) == 1
+
+
+class _FakeSoundDevice:
+    def __init__(self, devices, hostapis, default_device=(0, 1)) -> None:
+        self._devices = devices
+        self._hostapis = hostapis
+        self.default = type("_Default", (), {"device": default_device})()
+        self.stream_devices: list[object] = []
+
+    def query_devices(self):
+        return self._devices
+
+    def query_hostapis(self):
+        return self._hostapis
+
+    def InputStream(self, **kwargs):
+        self.stream_devices.append(kwargs.get("device"))
+
+        class _Stream:
+            def start(self) -> None:
+                pass
+
+            def stop(self) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        return _Stream()
+
+
+def test_audio_devices_dedupe_prefer_wasapi_and_clean_controls() -> None:
+    from botex.voice.audio_devices import query_audio_devices, resolve_audio_device
+
+    hostapis = [{"name": "MME"}, {"name": "Windows DirectSound"}, {"name": "Windows WASAPI"}]
+    devices = [
+        {
+            "name": "SteelSeries Sonar - Mic\x00\x01",
+            "hostapi": 0,
+            "max_input_channels": 2,
+            "max_output_channels": 0,
+        },
+        {
+            "name": "SteelSeries Sonar - Mic",
+            "hostapi": 2,
+            "max_input_channels": 2,
+            "max_output_channels": 0,
+        },
+        {
+            "name": "Speakers (Realtek)",
+            "hostapi": 0,
+            "max_input_channels": 0,
+            "max_output_channels": 2,
+        },
+    ]
+    sd = _FakeSoundDevice(devices, hostapis, default_device=(0, 2))
+
+    inputs = query_audio_devices("input", sounddevice_module=sd)
+    assert len(inputs) == 1
+    assert inputs[0].name == "SteelSeries Sonar - Mic"
+    assert inputs[0].hostapi == "Windows WASAPI"
+    assert inputs[0].index == 1
+    assert inputs[0].is_default_input is True
+    assert inputs[0].selection_key == "Windows WASAPI|SteelSeries Sonar - Mic"
+
+    assert resolve_audio_device("", "input", sounddevice_module=sd) is None
+    assert resolve_audio_device("default", "input", sounddevice_module=sd) is None
+    assert resolve_audio_device(inputs[0].selection_key, "input", sounddevice_module=sd) == 1
+    assert resolve_audio_device("SteelSeries Sonar - Mic", "input", sounddevice_module=sd) == 1
+    assert resolve_audio_device("Sonar", "input", sounddevice_module=sd) == 1
+    assert resolve_audio_device(0, "input", sounddevice_module=sd) == 0
+    assert resolve_audio_device(99, "input", sounddevice_module=sd) is None
+    assert resolve_audio_device("Missing Mic", "input", sounddevice_module=sd) is None
+
+
+def test_recorder_set_device_applies_to_next_start() -> None:
+    sd = _FakeSoundDevice([], [])
+    recorder = MicrophoneRecorder(device=1, sounddevice_module=sd)
+    recorder.start()
+    recorder.stop()
+
+    recorder.set_device(3)
+    recorder.start()
+    recorder.stop()
+
+    recorder.set_device(None)
+    recorder.start()
+    recorder.stop()
+
+    assert sd.stream_devices == [1, 3, None]

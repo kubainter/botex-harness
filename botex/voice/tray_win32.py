@@ -9,6 +9,13 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, Optional, Protocol
 
+from botex.voice.audio_devices import (
+    AudioDeviceInfo,
+    clean_device_text,
+    device_label_for_selection,
+    is_default_selection,
+    query_audio_devices,
+)
 from botex.voice.types import ActivationMode
 
 NIM_ADD = 0x00000000
@@ -28,6 +35,20 @@ MENU_ID_SWARM_WATCH_PRIVACY = 1007
 MENU_ID_HEADPHONE_MODE = 1008
 MENU_ID_MULTI_TURN = 1009
 
+MENU_ID_AUDIO_INPUT_SUBMENU = 1999
+MENU_ID_AUDIO_INPUT_DEFAULT = 2000
+MENU_ID_AUDIO_INPUT_DEVICE_BASE = 2001
+MENU_ID_AUDIO_OUTPUT_SUBMENU = 3999
+MENU_ID_AUDIO_OUTPUT_DEFAULT = 4000
+MENU_ID_AUDIO_OUTPUT_DEVICE_BASE = 4001
+MENU_ID_AUDIO_OUTPUT_SAPI_NOTE = 5999
+MAX_AUDIO_MENU_DEVICES = 32
+
+_MF_GRAYED = 0x0001
+_MF_CHECKED = 0x0008
+_MF_POPUP = 0x0010
+_MF_SEPARATOR = 0x0800
+
 
 @dataclass(frozen=True)
 class TrayMenuItem:
@@ -35,6 +56,8 @@ class TrayMenuItem:
     label: str
     enabled: bool = True
     checked: bool = False
+    children: tuple["TrayMenuItem", ...] = ()
+    separator: bool = False
 
 
 class TrayBackend(Protocol):
@@ -195,6 +218,34 @@ class _Win32ShellNotifyBackend:
         nid.szTip = str(tooltip or "BoteX Ears")[:127]
         return nid
 
+    def _append_items(
+        self, menu: int, items: list[TrayMenuItem] | tuple[TrayMenuItem, ...]
+    ) -> None:
+        for item in items:
+            if item.separator:
+                self._user32.AppendMenuW(menu, _MF_SEPARATOR, 0, None)
+                continue
+            flags = 0
+            if not item.enabled:
+                flags |= _MF_GRAYED
+            if item.checked:
+                flags |= _MF_CHECKED
+            if item.children:
+                submenu = self._user32.CreatePopupMenu()
+                if not submenu:
+                    continue
+                attached = False
+                try:
+                    self._append_items(submenu, item.children)
+                    attached = bool(
+                        self._user32.AppendMenuW(menu, flags | _MF_POPUP, submenu, str(item.label))
+                    )
+                finally:
+                    if not attached:
+                        self._user32.DestroyMenu(submenu)
+                continue
+            self._user32.AppendMenuW(menu, flags, int(item.item_id), str(item.label))
+
     def _show_popup_menu(self, hwnd: int) -> None:
         from ctypes import wintypes
 
@@ -206,13 +257,7 @@ class _Win32ShellNotifyBackend:
         if not menu:
             return
         try:
-            for item in items:
-                flags = 0
-                if not item.enabled:
-                    flags |= 0x0001  # MF_GRAYED
-                if item.checked:
-                    flags |= 0x0008  # MF_CHECKED
-                self._user32.AppendMenuW(menu, flags, int(item.item_id), str(item.label))
+            self._append_items(menu, items)
             pt = wintypes.POINT()
             self._user32.GetCursorPos(ctypes.byref(pt))
             # TPM_RETURNCMD (0x0100) | TPM_NONOTIFY (0x0080)
@@ -324,6 +369,12 @@ class Win32TrayController:
         on_privacy_toggle: Optional[Callable[[bool], None]] = None,
         on_headphone_toggle: Optional[Callable[[bool], None]] = None,
         on_multi_turn_toggle: Optional[Callable[[bool], None]] = None,
+        on_audio_input_change: Optional[Callable[[str], None]] = None,
+        on_audio_output_change: Optional[Callable[[str], None]] = None,
+        audio_input_provider: Optional[Callable[[], list[AudioDeviceInfo]]] = None,
+        audio_output_provider: Optional[Callable[[], list[AudioDeviceInfo]]] = None,
+        audio_input_device: str = "",
+        audio_output_device: str = "",
         backend: Optional[TrayBackend] = None,
     ) -> None:
         self._on_mode_change = on_mode_change
@@ -333,6 +384,12 @@ class Win32TrayController:
         self._on_privacy_toggle = on_privacy_toggle
         self._on_headphone_toggle = on_headphone_toggle
         self._on_multi_turn_toggle = on_multi_turn_toggle
+        self._on_audio_input_change = on_audio_input_change
+        self._on_audio_output_change = on_audio_output_change
+        self._audio_input_provider = audio_input_provider or (lambda: query_audio_devices("input"))
+        self._audio_output_provider = audio_output_provider or (
+            lambda: query_audio_devices("output")
+        )
         self._backend = backend
         self._lock = threading.Lock()
         self._mode: ActivationMode = ActivationMode.PTT
@@ -341,6 +398,10 @@ class Win32TrayController:
         self._bystander_privacy: bool = False
         self._headphone_mode: bool = False
         self._multi_turn_enabled: bool = False
+        self._audio_input_device: str = clean_device_text(audio_input_device)
+        self._audio_output_device: str = clean_device_text(audio_output_device)
+        self._input_command_map: dict[int, str] = {}
+        self._output_command_map: dict[int, str] = {}
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -381,6 +442,83 @@ class Win32TrayController:
             self._multi_turn_enabled = bool(enabled)
 
     @property
+    def audio_input_device(self) -> str:
+        with self._lock:
+            return self._audio_input_device
+
+    @property
+    def audio_output_device(self) -> str:
+        with self._lock:
+            return self._audio_output_device
+
+    def set_audio_input_device(self, selection: str) -> None:
+        with self._lock:
+            self._audio_input_device = clean_device_text(selection)
+
+    def set_audio_output_device(self, selection: str) -> None:
+        with self._lock:
+            self._audio_output_device = clean_device_text(selection)
+
+    def _safe_query_devices(
+        self,
+        provider: Callable[[], list[AudioDeviceInfo]],
+    ) -> list[AudioDeviceInfo]:
+        try:
+            items = list(provider() or [])
+        except Exception:
+            return []
+        return items[:MAX_AUDIO_MENU_DEVICES]
+
+    @staticmethod
+    def _build_audio_submenu(
+        *,
+        direction: str,
+        devices: list[AudioDeviceInfo],
+        selected_key: str,
+    ) -> tuple[tuple[TrayMenuItem, ...], dict[int, str]]:
+        is_input = direction == "input"
+        default_id = MENU_ID_AUDIO_INPUT_DEFAULT if is_input else MENU_ID_AUDIO_OUTPUT_DEFAULT
+        base_id = MENU_ID_AUDIO_INPUT_DEVICE_BASE if is_input else MENU_ID_AUDIO_OUTPUT_DEVICE_BASE
+        cmd_map: dict[int, str] = {default_id: ""}
+        children: list[TrayMenuItem] = [
+            TrayMenuItem(
+                default_id,
+                "System default",
+                enabled=True,
+                checked=is_default_selection(selected_key),
+            )
+        ]
+        for pos, dev in enumerate(devices):
+            cmd_id = base_id + pos
+            key = dev.selection_key
+            cmd_map[cmd_id] = key
+            label = clean_device_text(dev.name, max_len=42) or key
+            is_os_default = dev.is_default_input if is_input else dev.is_default_output
+            if is_os_default:
+                label = f"{label} (default)"
+            children.append(
+                TrayMenuItem(
+                    cmd_id,
+                    label,
+                    enabled=True,
+                    checked=(
+                        not is_default_selection(selected_key)
+                        and dev.matches_selection(selected_key)
+                    ),
+                )
+            )
+        if not is_input:
+            children.append(
+                TrayMenuItem(
+                    MENU_ID_AUDIO_OUTPUT_SAPI_NOTE,
+                    "SAPI5 fallback uses Windows default",
+                    enabled=False,
+                    checked=False,
+                )
+            )
+        return tuple(children), cmd_map
+
+    @property
     def mode(self) -> ActivationMode:
         with self._lock:
             return self._mode
@@ -406,6 +544,25 @@ class Win32TrayController:
             privacy = self._bystander_privacy
             headphone = self._headphone_mode
             multi_turn = self._multi_turn_enabled
+            input_sel = self._audio_input_device
+            output_sel = self._audio_output_device
+        in_devices = self._safe_query_devices(self._audio_input_provider)
+        out_devices = self._safe_query_devices(self._audio_output_provider)
+        in_children, in_map = self._build_audio_submenu(
+            direction="input",
+            devices=in_devices,
+            selected_key=input_sel,
+        )
+        out_children, out_map = self._build_audio_submenu(
+            direction="output",
+            devices=out_devices,
+            selected_key=output_sel,
+        )
+        with self._lock:
+            self._input_command_map = in_map
+            self._output_command_map = out_map
+        input_label = f"Audio Input: {device_label_for_selection(input_sel)}"
+        output_label = f"Audio Output: {device_label_for_selection(output_sel)}"
         return [
             TrayMenuItem(
                 MENU_ID_MODE_PTT,
@@ -424,6 +581,18 @@ class Win32TrayController:
                 "Mode: Muted",
                 enabled=True,
                 checked=(mode == ActivationMode.MUTED),
+            ),
+            TrayMenuItem(
+                MENU_ID_AUDIO_INPUT_SUBMENU,
+                input_label,
+                enabled=True,
+                children=in_children,
+            ),
+            TrayMenuItem(
+                MENU_ID_AUDIO_OUTPUT_SUBMENU,
+                output_label,
+                enabled=True,
+                children=out_children,
             ),
             TrayMenuItem(
                 MENU_ID_HEADPHONE_MODE,
@@ -529,6 +698,23 @@ class Win32TrayController:
         if item_id == MENU_ID_QUIT:
             if self._on_quit is not None:
                 self._on_quit()
+            return True
+        if item_id == MENU_ID_AUDIO_OUTPUT_SAPI_NOTE:
+            return False
+        with self._lock:
+            input_sel = self._input_command_map.get(item_id)
+            output_sel = self._output_command_map.get(item_id)
+        if input_sel is not None:
+            with self._lock:
+                self._audio_input_device = input_sel
+            if self._on_audio_input_change is not None:
+                self._on_audio_input_change(input_sel)
+            return True
+        if output_sel is not None:
+            with self._lock:
+                self._audio_output_device = output_sel
+            if self._on_audio_output_change is not None:
+                self._on_audio_output_change(output_sel)
             return True
         return False
 

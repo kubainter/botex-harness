@@ -394,3 +394,32 @@ def test_hybrid_status_dict_shape() -> None:
         }
     finally:
         tts.shutdown()
+
+
+def test_piper_and_hybrid_tts_output_device_routing() -> None:
+    calls: list[dict[str, Any]] = []
+
+    class _FakeSD:
+        def play(self, samples: Any, sample_rate: int, **kwargs: Any) -> None:
+            del samples, sample_rate
+            calls.append(dict(kwargs))
+
+        def stop(self) -> None:
+            pass
+
+    sd = _FakeSD()
+    piper = PiperVoiceTTS(sounddevice_module=sd)
+    hybrid = HybridVoiceTTS(backend="piper", piper_tts=piper)
+    try:
+        assert piper._start_playback(sd, [0.0, 0.1], 22050, 0, threading.Event()) is True
+        assert "device" not in calls[-1]
+
+        hybrid.set_output_device(5)
+        assert piper._start_playback(sd, [0.0, 0.1], 22050, 0, threading.Event()) is True
+        assert calls[-1]["device"] == 5
+
+        hybrid.set_output_device(None)
+        assert piper._start_playback(sd, [0.0, 0.1], 22050, 0, threading.Event()) is True
+        assert "device" not in calls[-1]
+    finally:
+        hybrid.shutdown()

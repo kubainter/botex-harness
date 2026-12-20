@@ -719,3 +719,137 @@ def test_run_doctor_reports_osd_webview_as_informational(tmp_path: Path, monkeyp
     report = run_doctor(swarm_home=tmp_path, require_win32=False, router=_StubRouter())
     assert report["probes"]["osd_webview"]["ok"] is True
     assert report["probes"]["osd_webview"]["active_backend"] == "webview"
+
+
+def test_tray_audio_submenus_build_and_dispatch() -> None:
+    from botex.voice.audio_devices import AudioDeviceInfo
+    from botex.voice.tray_win32 import (
+        MENU_ID_AUDIO_INPUT_DEFAULT,
+        MENU_ID_AUDIO_INPUT_DEVICE_BASE,
+        MENU_ID_AUDIO_INPUT_SUBMENU,
+        MENU_ID_AUDIO_OUTPUT_SAPI_NOTE,
+        MENU_ID_AUDIO_OUTPUT_SUBMENU,
+        Win32TrayController,
+    )
+
+    in_dev = AudioDeviceInfo(
+        index=1,
+        name="SteelSeries Sonar - Mic",
+        hostapi="Windows WASAPI",
+        max_input_channels=2,
+        max_output_channels=0,
+        is_default_input=True,
+    )
+    out_dev = AudioDeviceInfo(
+        index=2,
+        name="Headphones (Realtek)",
+        hostapi="Windows WASAPI",
+        max_input_channels=0,
+        max_output_channels=2,
+        is_default_output=True,
+    )
+    picked_in: list[str] = []
+    picked_out: list[str] = []
+    tray = Win32TrayController(
+        audio_input_provider=lambda: [in_dev],
+        audio_output_provider=lambda: [out_dev],
+        on_audio_input_change=picked_in.append,
+        on_audio_output_change=picked_out.append,
+    )
+
+    items = tray.build_menu()
+    in_menu = next(i for i in items if i.item_id == MENU_ID_AUDIO_INPUT_SUBMENU)
+    out_menu = next(i for i in items if i.item_id == MENU_ID_AUDIO_OUTPUT_SUBMENU)
+    assert in_menu.label == "Audio Input: System default"
+    assert in_menu.children[0].label == "System default"
+    assert in_menu.children[0].checked is True
+    assert "(default)" in in_menu.children[1].label
+    assert any(
+        c.item_id == MENU_ID_AUDIO_OUTPUT_SAPI_NOTE and not c.enabled for c in out_menu.children
+    )
+
+    assert tray.handle_menu_command(MENU_ID_AUDIO_OUTPUT_SAPI_NOTE) is False
+    assert tray.handle_menu_command(MENU_ID_AUDIO_INPUT_DEVICE_BASE) is True
+    assert picked_in == [in_dev.selection_key]
+    assert tray.audio_input_device == in_dev.selection_key
+
+    assert tray.handle_menu_command(MENU_ID_AUDIO_INPUT_DEFAULT) is True
+    assert picked_in[-1] == ""
+    assert picked_out == []
+
+
+def test_app_wires_audio_device_selection_and_persists(tmp_path: Path, monkeypatch: Any) -> None:
+    persisted: list[tuple[str, str]] = []
+
+    class _AudioRecorder:
+        def __init__(self) -> None:
+            self.devices: list[Optional[int | str]] = []
+
+        def set_device(self, device: Optional[int | str]) -> None:
+            self.devices.append(device)
+
+    class _AudioTTS(_StubTTS):
+        def __init__(self) -> None:
+            super().__init__()
+            self.devices: list[Optional[int | str]] = []
+
+        def set_output_device(self, device: Optional[int | str]) -> None:
+            self.devices.append(device)
+
+    monkeypatch.setattr(
+        "botex.voice.app.resolve_audio_device",
+        lambda sel, direction: 3 if direction == "input" and sel else (7 if sel else None),
+    )
+    monkeypatch.setattr(
+        "botex.voice.app.set_local_config",
+        lambda key, val: persisted.append((key, val)),
+    )
+
+    recorder = _AudioRecorder()
+    tts = _AudioTTS()
+    app = BotexEarsApp(
+        trigger=_StubTrigger(),
+        recorder=recorder,  # type: ignore[arg-type]
+        stt=_StubSTT(),  # type: ignore[arg-type]
+        router=_StubRouter(),  # type: ignore[arg-type]
+        osd=WebViewOSD(auto_hide_ms=0),
+        tts=tts,
+        tray=_StubTray(),  # type: ignore[arg-type]
+        swarm_home=tmp_path,
+        audio_input_device="Windows WASAPI|Mic",
+        audio_output_device="Windows WASAPI|Headphones",
+    )
+    assert recorder.devices == [3]
+    assert tts.devices == [7]
+
+    app.set_audio_input_device("")
+    app.set_audio_output_device("")
+    assert recorder.devices[-1] is None
+    assert tts.devices[-1] is None
+    assert persisted == [
+        ("voice.audio_input_device", ""),
+        ("voice.audio_output_device", ""),
+    ]
+
+
+def test_run_doctor_reports_audio_devices_as_informational(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr("botex.voice.app.query_audio_devices", lambda _dir: [])
+    monkeypatch.setattr("botex.voice.app.resolve_audio_device", lambda _sel, _dir: None)
+    monkeypatch.setattr(
+        "botex.voice.app._voice_audio_settings",
+        lambda: {
+            "audio_input_device": "Windows WASAPI|Unplugged Mic",
+            "audio_output_device": "",
+            "stt_languages": ["pl", "en"],
+        },
+    )
+
+    report = run_doctor(swarm_home=tmp_path, require_win32=False, router=_StubRouter())
+    audio = report["probes"]["audio_devices"]
+    assert audio["ok"] is True
+    assert audio["input_configured"] is True
+    assert audio["output_configured"] is False
+    assert audio["input_resolved_index"] is None
+    assert audio["stt_languages"] == ["pl", "en"]
