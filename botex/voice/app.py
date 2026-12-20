@@ -15,8 +15,14 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from botex.edge.runner import default_swarm_home
-from botex.server.config import load_config
+from botex.server.config import load_config, set_local_config
 from botex.voice import check_voice_environment, require_voice_environment
+from botex.voice.audio_devices import (
+    clean_device_text,
+    is_default_selection,
+    query_audio_devices,
+    resolve_audio_device,
+)
 from botex.voice.capture import MicrophoneRecorder, compute_rms_level, preprocess_audio_for_stt
 from botex.voice.earcons import EarconPlayer, earcons_enabled_from_env
 from botex.voice.intent_router import (
@@ -124,12 +130,21 @@ def get_foreground_window_title() -> str:
 
 
 def _build_default_tts(
-    *, backend: str, voice: str, model_path: Optional[str]
+    *,
+    backend: str,
+    voice: str,
+    model_path: Optional[str],
+    output_device: Optional[int | str] = None,
 ) -> Optional[TTSProtocol]:
     """Prefer local-only piper when importable; SAPI5 remains the offline fallback."""
     if HybridVoiceTTS is not None:
         try:
-            return HybridVoiceTTS(backend=backend, voice=voice, model_path=model_path)
+            return HybridVoiceTTS(
+                backend=backend,
+                voice=voice,
+                model_path=model_path,
+                output_device=output_device,
+            )
         except Exception:
             pass
     return Win32SapiTTS()
@@ -163,6 +178,8 @@ class BotexEarsApp:
         tts_backend: str = "auto",
         tts_voice: str = DEFAULT_PIPER_VOICE,
         piper_model_path: Optional[str] = None,
+        audio_input_device: str = "",
+        audio_output_device: str = "",
         osd_backend: Optional[str] = None,
         earcons: Optional[EarconPlayer] = None,
         swarm_watch_policy: Optional[Any] = None,
@@ -204,13 +221,24 @@ class BotexEarsApp:
         self._pwa_base_url = str(pwa_base_url or os.environ.get("BOTEX_PWA_URL") or "").strip()
         self._open_url_fn = open_url_fn
         self._watch_thread: Optional[threading.Thread] = None
+        self._audio_input_device = clean_device_text(audio_input_device)
+        self._audio_output_device = clean_device_text(audio_output_device)
+        resolved_input = self._resolve_device_or_warn(self._audio_input_device, "input")
+        resolved_output = self._resolve_device_or_warn(self._audio_output_device, "output")
         self.trigger: TriggerSource = trigger or HotkeyTrigger()
-        self.recorder = recorder or MicrophoneRecorder()
+        self.recorder = recorder or MicrophoneRecorder(device=resolved_input)
+        if recorder is not None and hasattr(self.recorder, "set_device"):
+            self.recorder.set_device(resolved_input)
         self.stt = stt or WhisperSTT(bot_slugs=_read_local_bot_slugs(self.swarm_home))
         self.router = router or VoiceIntentRouter(swarm_home=self.swarm_home)
         self.tts: Optional[TTSProtocol] = tts or _build_default_tts(
-            backend=tts_backend, voice=tts_voice, model_path=piper_model_path
+            backend=tts_backend,
+            voice=tts_voice,
+            model_path=piper_model_path,
+            output_device=resolved_output,
         )
+        if tts is not None and hasattr(self.tts, "set_output_device"):
+            self.tts.set_output_device(resolved_output)
         self.tts_queue: Optional[TTSQueuePlayer] = (
             TTSQueuePlayer(
                 self.tts,
@@ -231,9 +259,14 @@ class BotexEarsApp:
             default_earcons_on = earcons_enabled_from_env() and not os.environ.get(
                 "PYTEST_CURRENT_TEST"
             )
-            self.earcons = EarconPlayer(enabled=default_earcons_on)
+            self.earcons = EarconPlayer(
+                enabled=default_earcons_on,
+                output_device=resolved_output,
+            )
         else:
             self.earcons = earcons
+            if hasattr(self.earcons, "set_output_device"):
+                self.earcons.set_output_device(resolved_output)
         active_tts = (
             str(self.tts.active_backend)
             if self.tts is not None and hasattr(self.tts, "active_backend")
@@ -264,7 +297,15 @@ class BotexEarsApp:
             on_privacy_toggle=self.set_swarm_watch_privacy,
             on_headphone_toggle=self.set_headphone_mode,
             on_multi_turn_toggle=self.set_multi_turn_enabled,
+            on_audio_input_change=self.set_audio_input_device,
+            on_audio_output_change=self.set_audio_output_device,
+            audio_input_device=self._audio_input_device,
+            audio_output_device=self._audio_output_device,
         )
+        if hasattr(self.tray, "set_audio_input_device"):
+            self.tray.set_audio_input_device(self._audio_input_device)
+        if hasattr(self.tray, "set_audio_output_device"):
+            self.tray.set_audio_output_device(self._audio_output_device)
         if hasattr(self.tray, "set_headphone_mode"):
             self.tray.set_headphone_mode(self.duplex_policy.headphone_mode)
         if hasattr(self.tray, "set_multi_turn_enabled"):
@@ -310,6 +351,50 @@ class BotexEarsApp:
         self.multi_turn.set_enabled(bool(enabled))
         if hasattr(self.tray, "set_multi_turn_enabled"):
             self.tray.set_multi_turn_enabled(bool(enabled))
+
+    @staticmethod
+    def _resolve_device_or_warn(selection: str, direction: str) -> Optional[int]:
+        if is_default_selection(selection):
+            return None
+        try:
+            resolved = resolve_audio_device(selection, direction)
+        except Exception:
+            resolved = None
+        if resolved is None:
+            log.warning(
+                "Configured audio %s device is unavailable; falling back to system default",
+                direction,
+            )
+        return resolved
+
+    @staticmethod
+    def _persist_audio_setting(dotted_key: str, selection: str) -> None:
+        try:
+            set_local_config(dotted_key, selection)
+        except Exception:
+            log.warning("Failed to persist %s in local config", dotted_key, exc_info=True)
+
+    def set_audio_input_device(self, selection: str) -> None:
+        cleaned = clean_device_text(selection)
+        self._audio_input_device = cleaned
+        resolved = self._resolve_device_or_warn(cleaned, "input")
+        if hasattr(self.recorder, "set_device"):
+            self.recorder.set_device(resolved)
+        if hasattr(self.tray, "set_audio_input_device"):
+            self.tray.set_audio_input_device(cleaned)
+        self._persist_audio_setting("voice.audio_input_device", cleaned)
+
+    def set_audio_output_device(self, selection: str) -> None:
+        cleaned = clean_device_text(selection)
+        self._audio_output_device = cleaned
+        resolved = self._resolve_device_or_warn(cleaned, "output")
+        if self.tts is not None and hasattr(self.tts, "set_output_device"):
+            self.tts.set_output_device(resolved)
+        if self.earcons is not None and hasattr(self.earcons, "set_output_device"):
+            self.earcons.set_output_device(resolved)
+        if hasattr(self.tray, "set_audio_output_device"):
+            self.tray.set_audio_output_device(cleaned)
+        self._persist_audio_setting("voice.audio_output_device", cleaned)
 
     def _set_osd_speaking(self, active: bool) -> None:
         if hasattr(self.osd, "post_speaking"):
@@ -1050,6 +1135,50 @@ def _voice_stt_settings() -> Dict[str, Any]:
     return {"stt_languages": normalize_stt_languages(voice_cfg.get("stt_languages"))}
 
 
+def _voice_audio_settings() -> Dict[str, Any]:
+    try:
+        voice_cfg = load_config().get("voice", {}) or {}
+    except Exception:
+        voice_cfg = {}
+    return {
+        "audio_input_device": clean_device_text(voice_cfg.get("audio_input_device") or ""),
+        "audio_output_device": clean_device_text(voice_cfg.get("audio_output_device") or ""),
+        "stt_languages": normalize_stt_languages(voice_cfg.get("stt_languages")),
+    }
+
+
+def _audio_devices_doctor_report() -> Dict[str, Any]:
+    settings = _voice_audio_settings()
+    in_sel = settings["audio_input_device"]
+    out_sel = settings["audio_output_device"]
+    try:
+        input_devices = query_audio_devices("input")
+    except Exception:
+        input_devices = []
+    try:
+        output_devices = query_audio_devices("output")
+    except Exception:
+        output_devices = []
+    try:
+        resolved_in = resolve_audio_device(in_sel, "input")
+    except Exception:
+        resolved_in = None
+    try:
+        resolved_out = resolve_audio_device(out_sel, "output")
+    except Exception:
+        resolved_out = None
+    return {
+        "ok": True,
+        "input_count": len(input_devices),
+        "output_count": len(output_devices),
+        "input_configured": not is_default_selection(in_sel),
+        "output_configured": not is_default_selection(out_sel),
+        "input_resolved_index": resolved_in,
+        "output_resolved_index": resolved_out,
+        "stt_languages": list(settings["stt_languages"]) or ["auto"],
+    }
+
+
 def _stt_doctor_report() -> Dict[str, Any]:
     languages = _voice_stt_settings()["stt_languages"]
     return {"ok": True, "languages": list(languages) or ["auto"]}
@@ -1152,6 +1281,7 @@ def run_doctor(
         "bot_briefs_cached": {"ok": True, "count": len(bot_slugs)},
         "tts": {"ok": True, **_tts_doctor_report()},
         "stt": _stt_doctor_report(),
+        "audio_devices": _audio_devices_doctor_report(),
         "osd_webview": {
             "ok": True,
             "available": bool(webview_probe["available"]),
@@ -1203,11 +1333,19 @@ def cli_ears(argv: list[str]) -> int:
 
     require_voice_environment(require_win32=True)
     tts_settings = _voice_tts_settings()
+    audio_settings = _voice_audio_settings()
+    resolved_output = None
+    if not is_default_selection(audio_settings["audio_output_device"]):
+        try:
+            resolved_output = resolve_audio_device(audio_settings["audio_output_device"], "output")
+        except Exception:
+            resolved_output = None
     tts = (
         _build_default_tts(
             backend=tts_settings["configured_backend"],
             voice=tts_settings["tts_voice"],
             model_path=tts_settings["piper_model_path"],
+            output_device=resolved_output,
         )
         if use_tts
         else None
@@ -1225,8 +1363,13 @@ def cli_ears(argv: list[str]) -> int:
         tts_backend=tts_settings["configured_backend"],
         tts_voice=tts_settings["tts_voice"],
         piper_model_path=tts_settings["piper_model_path"],
+        audio_input_device=audio_settings["audio_input_device"],
+        audio_output_device=audio_settings["audio_output_device"],
         osd_backend=osd_backend,
-        earcons=EarconPlayer(enabled=use_earcons and earcons_enabled_from_env()),
+        earcons=EarconPlayer(
+            enabled=use_earcons and earcons_enabled_from_env(),
+            output_device=resolved_output,
+        ),
     )
     app.run()
     return 0

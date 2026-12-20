@@ -910,6 +910,8 @@ DEFAULTS: Dict[str, Any] = {
     },
     "voice": {
         "stt_languages": ["pl", "en"],
+        "audio_input_device": "",
+        "audio_output_device": "",
     },
     # Secrets belong ONLY in botex.config.local.json (gitignored) — never in
     # the committed botex.config.json. Environment variables take precedence.

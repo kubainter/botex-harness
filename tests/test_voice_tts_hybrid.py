@@ -394,3 +394,43 @@ def test_hybrid_status_dict_shape() -> None:
         }
     finally:
         tts.shutdown()
+
+
+def test_piper_and_hybrid_tts_output_device_routing() -> None:
+    import numpy as np
+
+    calls: list[dict] = []
+
+    class _FakeSD:
+        def play(self, samples, sample_rate, **kwargs) -> None:
+            del samples, sample_rate
+            calls.append(dict(kwargs))
+
+        def stop(self) -> None:
+            pass
+
+    class _FakeVoice:
+        config = type("_Cfg", (), {"sample_rate": 22050})()
+
+        def synthesize(self, text: str):
+            del text
+            return [np.zeros(220, dtype=np.float32)]
+
+    piper = PiperVoiceTTS(
+        piper_voice_factory=lambda _path: _FakeVoice(),
+        sounddevice_module=_FakeSD(),
+    )
+    hybrid = HybridVoiceTTS(backend="piper", piper_tts=piper)
+    try:
+        assert piper.speak_sync("Cześć") is True
+        assert "device" not in calls[-1]
+
+        hybrid.set_output_device(5)
+        assert piper.speak_sync("Test") is True
+        assert calls[-1]["device"] == 5
+
+        hybrid.set_output_device(None)
+        assert piper.speak_sync("Domyślne") is True
+        assert "device" not in calls[-1]
+    finally:
+        hybrid.shutdown()

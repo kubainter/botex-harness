@@ -137,6 +137,10 @@ class MicrophoneRecorder:
     def set_on_level(self, callback: Optional[Callable[[float], None]]) -> None:
         self._on_level = callback
 
+    def set_device(self, device: Optional[int | str]) -> None:
+        """Select input device for subsequent `start()` calls without touching an active stream."""
+        self._device = device
+
     def _emit_level(self, level: float) -> None:
         callback = self._on_level
         if callback is None:

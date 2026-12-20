@@ -119,6 +119,7 @@ class PiperVoiceTTS:
         *,
         voice: str = DEFAULT_PIPER_VOICE,
         model_path: Optional[str] = None,
+        output_device: Optional[int | str] = None,
         piper_voice_factory: Optional[Callable[[str], Any]] = None,
         sounddevice_module: Any = None,
         synthesis_timeout_s: float = 4.0,
@@ -127,6 +128,7 @@ class PiperVoiceTTS:
         self.model_path = (
             Path(model_path).expanduser() if model_path else default_piper_model_path(self.voice)
         )
+        self._output_device = output_device
         self.synthesis_timeout_s = max(0.01, float(synthesis_timeout_s))
         self._piper_voice_factory = piper_voice_factory
         self._sounddevice_module = sounddevice_module
@@ -139,6 +141,11 @@ class PiperVoiceTTS:
         self._active_sd: Any = None
         self._threads: set[threading.Thread] = set()
         self._last_error: Optional[str] = None
+
+    def set_output_device(self, device: Optional[int | str]) -> None:
+        """Select output device for subsequent Piper playback calls."""
+        with self._state_lock:
+            self._output_device = device
 
     @property
     def last_error(self) -> Optional[str]:
@@ -481,9 +488,13 @@ class PiperVoiceTTS:
         with self._state_lock:
             if self._shutdown or generation != self._generation or abort.is_set():
                 return False
+            device = self._output_device
             self._active_sd = sd
             try:
-                sd.play(samples, sample_rate)
+                if device is None:
+                    sd.play(samples, sample_rate)
+                else:
+                    sd.play(samples, sample_rate, device=device)
             except Exception:
                 if self._active_sd is sd:
                     self._active_sd = None
@@ -549,6 +560,7 @@ class HybridVoiceTTS:
         backend: str = "auto",
         voice: str = DEFAULT_PIPER_VOICE,
         model_path: Optional[str] = None,
+        output_device: Optional[int | str] = None,
         piper_tts: Optional[Any] = None,
         sapi_tts: Optional[Any] = None,
         failure_threshold: int = 3,
@@ -563,9 +575,14 @@ class HybridVoiceTTS:
             if model_path
             else str(default_piper_model_path(self._voice))
         )
+        self._output_device = output_device
         self._piper_tts = piper_tts
         if self._piper_tts is None and self._configured_backend != "sapi5":
-            self._piper_tts = PiperVoiceTTS(voice=self._voice, model_path=self._model_path)
+            self._piper_tts = PiperVoiceTTS(
+                voice=self._voice,
+                model_path=self._model_path,
+                output_device=output_device,
+            )
         self._sapi_tts = sapi_tts
         self._failure_threshold = max(1, int(failure_threshold))
         self._cooldown_s = max(0.0, float(cooldown_s))
@@ -576,6 +593,13 @@ class HybridVoiceTTS:
         self._consecutive_failures = 0
         self._circuit_opened_at: Optional[float] = None
         self._last_error: Optional[str] = None
+
+    def set_output_device(self, device: Optional[int | str]) -> None:
+        """Delegate output selection to Piper when supported; SAPI5 uses Windows default."""
+        self._output_device = device
+        setter = getattr(self._piper_tts, "set_output_device", None)
+        if callable(setter):
+            setter(device)
 
     @property
     def configured_backend(self) -> str:

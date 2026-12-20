@@ -188,3 +188,23 @@ def test_app_wires_earcons_and_stop_local_action(tmp_path):
     assert cues == ["listen_start", "processing"]
     assert osd.hidden is True
     assert tts.cancelled >= 2
+
+
+def test_earcon_player_passes_device_only_when_selected() -> None:
+    calls: list[tuple[tuple, dict]] = []
+
+    class _FakeSD:
+        def play(self, *args, **kwargs) -> None:
+            calls.append((args, kwargs))
+
+    player = EarconPlayer(enabled=True, sample_rate_hz=16_000, sounddevice_module=_FakeSD())
+    assert player.play("listen_start") is True
+    assert "device" not in calls[-1][1]
+
+    player.set_output_device(4)
+    assert player.play("success") is True
+    assert calls[-1][1]["device"] == 4
+
+    player.set_output_device(None)
+    assert player.play("processing") is True
+    assert "device" not in calls[-1][1]

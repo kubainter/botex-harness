@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 107 Python modules (`server.py` + `botex/`), 159 test files (`tests/`).
+- **Codebase footprint:** 108 Python modules (`server.py` + `botex/`), 159 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -196,6 +196,7 @@ targeted + integration tests.
 |---|---|---|
 | `botex/voice/__init__.py` | `VoiceEnvironmentError`, `check_voice_environment`, `require_voice_environment` | `test_botex_ears_stt.py` |
 | `botex/voice/app.py` | `BotexEarsApp`, `configure_voice_logging`, `get_foreground_window_title`, `run_doctor`, `cli_ears` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_duplex_voice.py`, `test_swarm_watch.py`, +3 more |
+| `botex/voice/audio_devices.py` | `AudioDeviceInfo`, `normalize_direction`, `clean_device_text`, `format_selection_key`, `is_default_selection`, `query_audio_devices`, `+2 more` | `test_botex_ears_ui.py`, `test_voice_capture_rms.py` |
 | `botex/voice/capture.py` | `AudioCaptureRing`, `MicrophoneRecorder`, `compute_rms_level`, `preprocess_audio_for_stt` | `test_botex_ears_stt.py`, `test_voice_capture_rms.py`, `test_voice_earcons.py` |
 | `botex/voice/duplex.py` | `DuplexPolicy`, `SentenceStreamBuffer`, `EchoGate`, `TTSQueuePlayer`, `MultiTurnWindow`, `VADDecision`, `+2 more` | `test_duplex_voice.py` |
 | `botex/voice/earcons.py` | `EarconPlayer`, `normalize_earcon_name`, `synthesize_earcon_pcm`, `earcons_enabled_from_env` | `test_voice_earcons.py` |
