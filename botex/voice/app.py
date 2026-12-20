@@ -41,6 +41,7 @@ from botex.voice.osd_webview import (
     normalize_osd_backend,
     probe_webview2_environment,
 )
+from botex.voice.quick_settings_webview import QuickSettingsPopover
 from botex.voice.stt import STTConfig, WhisperSTT, normalize_stt_languages
 from botex.voice.tray_win32 import Win32TrayController
 from botex.voice.triggers import HotkeyRegistrationError, HotkeyTrigger
@@ -289,6 +290,18 @@ class BotexEarsApp:
             self.osd.set_on_open_link(self.open_swarm_watch_link)
         if hasattr(self.recorder, "set_on_level") and hasattr(self.osd, "post_level"):
             self.recorder.set_on_level(self.osd.post_level)
+        self.quick_settings: Optional[QuickSettingsPopover] = None
+        if tray is None and probe_webview2_environment().get("available"):
+            self.quick_settings = QuickSettingsPopover(
+                get_state=self.get_quick_settings_state,
+                on_set_input=self.set_audio_input_device,
+                on_set_output=self.set_audio_output_device,
+                on_test_output=self.test_audio_output,
+                on_set_mode=self._on_quick_settings_mode,
+                on_set_toggle=self._on_quick_settings_toggle,
+                on_quit=self.stop,
+                is_capture_active=lambda: bool(getattr(self.recorder, "is_recording", False)),
+            )
         self.tray = tray or Win32TrayController(
             on_mode_change=self.set_mode,
             on_daemon_status=self.refresh_daemon_status,
@@ -299,6 +312,9 @@ class BotexEarsApp:
             on_multi_turn_toggle=self.set_multi_turn_enabled,
             on_audio_input_change=self.set_audio_input_device,
             on_audio_output_change=self.set_audio_output_device,
+            on_open_quick_settings=(
+                self.open_quick_settings if self.quick_settings is not None else None
+            ),
             audio_input_device=self._audio_input_device,
             audio_output_device=self._audio_output_device,
         )
@@ -395,6 +411,41 @@ class BotexEarsApp:
         if hasattr(self.tray, "set_audio_output_device"):
             self.tray.set_audio_output_device(cleaned)
         self._persist_audio_setting("voice.audio_output_device", cleaned)
+
+    def get_quick_settings_state(self) -> Dict[str, Any]:
+        return {
+            "input_device": self._audio_input_device,
+            "output_device": self._audio_output_device,
+            "daemon_connected": bool(getattr(self.tray, "daemon_connected", False)),
+            "mode": "muted" if self._mode == ActivationMode.MUTED else "ptt",
+            "toggles": {
+                "multi_turn": bool(getattr(self.multi_turn, "enabled", False)),
+                "dnd": bool(getattr(self.tray, "dnd", False)),
+                "privacy": bool(getattr(self.tray, "bystander_privacy", False)),
+                "headphone": bool(getattr(self.tray, "headphone_mode", False)),
+            },
+        }
+
+    def open_quick_settings(self) -> None:
+        if self.quick_settings is not None:
+            self.quick_settings.toggle()
+
+    def test_audio_output(self) -> None:
+        if self.earcons is not None:
+            self.earcons.play("success")
+
+    def _on_quick_settings_mode(self, mode: str) -> None:
+        self.set_mode(ActivationMode.MUTED if mode == "muted" else ActivationMode.PTT)
+
+    def _on_quick_settings_toggle(self, name: str, enabled: bool) -> None:
+        if name == "multi_turn":
+            self.set_multi_turn_enabled(enabled)
+        elif name == "dnd":
+            self.set_swarm_watch_dnd(enabled)
+        elif name == "privacy":
+            self.set_swarm_watch_privacy(enabled)
+        elif name == "headphone":
+            self.set_headphone_mode(enabled)
 
     def _set_osd_speaking(self, active: bool) -> None:
         if hasattr(self.osd, "post_speaking"):
@@ -1096,6 +1147,11 @@ class BotexEarsApp:
         if self.wake_word_trigger is not None:
             try:
                 self.wake_word_trigger.stop()
+            except Exception:
+                pass
+        if self.quick_settings is not None:
+            try:
+                self.quick_settings.stop()
             except Exception:
                 pass
         try:
