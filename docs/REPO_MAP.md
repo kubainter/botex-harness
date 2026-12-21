@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 114 Python modules (`server.py` + `botex/`), 166 test files (`tests/`).
+- **Codebase footprint:** 116 Python modules (`server.py` + `botex/`), 168 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -25,9 +25,9 @@ targeted + integration tests.
 
 | Module | File | Imported By (modules) | Direct Tests |
 |---|---|---:|---:|
-| `botex.tools.security` | `botex/tools/security.py` | 53 | 12 |
+| `botex.tools.security` | `botex/tools/security.py` | 55 | 12 |
 | `botex.server.config` | `botex/server/config.py` | 33 | 35 |
-| `botex.memory` | `botex/memory/__init__.py` | 14 | 30 |
+| `botex.memory` | `botex/memory/__init__.py` | 15 | 30 |
 | `botex.memory.memory` | `botex/memory/memory.py` | 12 | 7 |
 | `botex.providers.analytics` | `botex/providers/analytics.py` | 12 | 10 |
 | `botex.providers` | `botex/providers/__init__.py` | 10 | 21 |
@@ -70,6 +70,7 @@ targeted + integration tests.
 | `botex/core/context_guard.py` | `guard_settings`, `smart_slice_output`, `sanitize_and_vault_output`, `read_scratchpad`, `compact_verification_summary` | `test_context_guard.py` |
 | `botex/core/context_inclusion.py` | `OutputNormalizer`, `DeterministicSignalGate`, `ContextKnapsack` | `test_context_inclusion.py` |
 | `botex/core/contracts.py` | `TaskContract`, `classify_api_error`, `should_fallback`, `resolve_task_contract`, `parse_structured_completion`, `format_handoff_response` | `test_approval.py`, `test_botex.py`, `test_circuit_breaker.py`, `test_google_provider_wire.py`, +3 more |
+| `botex/core/deep_research.py` | `ResearchCitation`, `DeepResearchResult`, `run_deep_research` | `test_deep_research_preset.py` |
 | `botex/core/device_tokens.py` | `DeviceTokenRecord`, `DeviceTokenStore`, `default_device_token_store` | `test_device_tokens.py`, `test_edge_delegation_api.py`, `test_edge_integration.py`, `test_edge_qos_daemon.py`, +5 more |
 | `botex/core/engine.py` | `TwoTierLifoStack`, `resolve_deliverable_summary`, `prune_tool_history`, `run_botex_task` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +25 more |
 | `botex/core/events.py` | `EventKind`, `TaskEventEmitter`, `get_emitter`, `emitter_or_none`, `drop_emitter` | `test_analytics.py`, `test_containment_recall_gate.py`, `test_events.py`, `test_security_hardening.py`, +2 more |
@@ -91,6 +92,7 @@ targeted + integration tests.
 | `botex/edge/credentials.py` | `get_edge_credentials_dir`, `validate_credential_id`, `edge_token_path`, `extract_token_jti`, `save_edge_token`, `load_edge_token`, `+3 more` | `test_edge_cli_daemon.py`, `test_edge_credentials.py`, `test_edge_integration.py`, `test_edge_qos_daemon.py`, +1 more |
 | `botex/edge/delegation.py` | `DelegationError`, `EdgeSkillSpec`, `EdgeDelegationPolicy`, `EdgeDelegationHandler`, `validate_params`, `verify_skill_digest` | `test_edge_delegation.py` |
 | `botex/edge/host_os_driver.py` | `SingleInstanceLockError`, `SingleInstanceLock`, `WindowsJobGuard`, `HostOSDriver`, `default_swarm_home`, `kill_posix_process_group`, `+7 more` | `test_edge_runner.py`, `test_host_os_driver.py` |
+| `botex/edge/mcp_assistant.py` | `MCPToolPolicy`, `MCPToolOutcome`, `MCPAssistantService` | `test_edge_mcp_assistant.py` |
 | `botex/edge/runner.py` | `EdgeActiveOrdersStore`, `EdgeOutboxBuffer`, `EdgeCapabilities`, `EdgeRunner`, `EdgeWorkspaceAgent`, `EdgeHostDaemon`, `+10 more` | `test_duplex_voice.py`, `test_edge_brief_sync.py`, `test_edge_cli_daemon.py`, `test_edge_integration.py`, +7 more |
 | `botex/edge/verify_gate.py` | `default_supervisor_ledger_path`, `build_clean_verify_env`, `scan_test_taint`, `append_supervisor_ledger`, `run_external_verify` | `test_verify_gate.py` |
 | `botex/edge/voice_context.py` | `VoiceContextEnvelope`, `normalize_egress_policy`, `load_workspace_briefing`, `build_lane_preamble`, `submit_voice_memory_proposal` | `test_voice_memory_grounding.py` |

@@ -289,11 +289,13 @@ class AssistantLaneRouter:
         probe_cache: Optional[HealthProbeCache] = None,
         local_stream_fn: Optional[LocalStreamFn] = None,
         span_recorder: Callable[..., Dict[str, Any]] = record_voice_span,
+        mcp_assistant: Any = None,
     ) -> None:
         self.config = config or LocalLaneConfig()
         self.probe = probe_cache or HealthProbeCache(ttl_s=self.config.probe_ttl_s)
         self._local_stream_fn = local_stream_fn or _default_local_sse_stream
         self._record_span = span_recorder
+        self.mcp_assistant = mcp_assistant
         self._shadow_tasks: set[asyncio.Task[Any]] = set()
 
     @classmethod
