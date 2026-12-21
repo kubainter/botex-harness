@@ -3095,7 +3095,7 @@ async def create_task(
     review_pf = preflight_review_scope(
         recipe=req.recipe,
         files=req.files,
-        workspace_dir=req.workspace_dir,
+        workspace_dir=freeze_target_ws,
         allow_git_read=bool(getattr(req, "allow_git_read", False)),
         allow_exec=bool(req.allow_exec),
     )
@@ -3106,11 +3106,10 @@ async def create_task(
         )
     if review_pf.warnings:
         logger.warning(
-            "review_preflight warning recipe=%s files=%d shards=%s warnings=%s",
-            req.recipe,
+            "review_preflight warning files=%d shards=%d diff_first_hint=%s",
             review_pf.file_count,
-            [list(s) for s in review_pf.suggested_shards],
-            list(review_pf.warnings),
+            len(review_pf.suggested_shards),
+            review_pf.diff_first_hint,
         )
 
     task_id = uuid.uuid4().hex[:12]

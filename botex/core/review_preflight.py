@@ -4,15 +4,17 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 try:
     from botex.server.config import load_config
+    from botex.tools.security import SecurityError, resolve_safe_path
 except (ImportError, ValueError):
     from config import load_config
+    from security import SecurityError, resolve_safe_path
 
 REVIEW_RECIPES: frozenset[str] = frozenset({"reviewer", "security-reviewer"})
 DEFAULT_MAX_REVIEW_FILES = 4
@@ -72,21 +74,25 @@ def _measure_local_files(files: Sequence[str], workspace_dir: str) -> dict[str, 
     if not ws or ws.lower().startswith("edge://"):
         return None
     try:
-        root = Path(ws).resolve()
-        if not root.is_dir():
+        root_real = os.path.realpath(ws)
+        if not os.path.isdir(root_real):
             return None
     except OSError:
         return None
 
+    root_s = os.path.normcase(root_real).rstrip("/\\")
     sizes: dict[str, int] = {}
     for rel in files:
+        if "\x00" in rel:
+            continue
         try:
-            candidate = (root / rel).resolve()
-            if not candidate.is_relative_to(root):
+            candidate = resolve_safe_path(root_real, rel)
+            cand_s = os.path.normcase(str(candidate))
+            if cand_s != root_s and not cand_s.startswith(root_s + os.sep):
                 continue
             if candidate.is_file():
                 sizes[rel] = candidate.stat().st_size
-        except (OSError, ValueError):
+        except (OSError, ValueError, SecurityError):
             continue
     return sizes or None
 

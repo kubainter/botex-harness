@@ -1092,10 +1092,11 @@ async def start_task(
             "preflight": "ingress",
             "origin": effective_origin,
         }
+    resolved_ws = workspace_dir if edge_exec is not None else resolve_workspace(workspace_dir)
     review_pf = preflight_review_scope(
         recipe=recipe,
         files=files,
-        workspace_dir=workspace_dir,
+        workspace_dir=resolved_ws,
         allow_git_read=bool(allow_git_read),
         allow_exec=bool(allow_exec),
     )
@@ -1108,11 +1109,10 @@ async def start_task(
         }
     if review_pf.warnings:
         logger.warning(
-            "review_preflight warning recipe=%s files=%d shards=%s warnings=%s",
-            recipe,
+            "review_preflight warning files=%d shards=%d diff_first_hint=%s",
             review_pf.file_count,
-            [list(s) for s in review_pf.suggested_shards],
-            list(review_pf.warnings),
+            len(review_pf.suggested_shards),
+            review_pf.diff_first_hint,
         )
     kwargs = {
         "task": task,
@@ -1471,10 +1471,11 @@ async def run_subagent(
             content=[TextContent(type="text", text=_format_result_text(err_res))],
             structured_content=err_res,
         )
+    resolved_ws = workspace_dir if edge_exec is not None else resolve_workspace(workspace_dir)
     review_pf = preflight_review_scope(
         recipe=recipe,
         files=files,
-        workspace_dir=workspace_dir,
+        workspace_dir=resolved_ws,
         allow_git_read=bool(allow_git_read),
         allow_exec=bool(allow_exec),
     )
@@ -1491,11 +1492,10 @@ async def run_subagent(
         )
     if review_pf.warnings:
         logger.warning(
-            "review_preflight warning recipe=%s files=%d shards=%s warnings=%s",
-            recipe,
+            "review_preflight warning files=%d shards=%d diff_first_hint=%s",
             review_pf.file_count,
-            [list(s) for s in review_pf.suggested_shards],
-            list(review_pf.warnings),
+            len(review_pf.suggested_shards),
+            review_pf.diff_first_hint,
         )
     # Edge workspaces are logical IDs — local checkpoints/offloads still need
     # a real dir, so fall back to the default workspace as local scratch.
