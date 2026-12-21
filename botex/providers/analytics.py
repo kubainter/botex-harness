@@ -152,6 +152,57 @@ def _read_discount_for(model: str) -> float:
     return CACHE_READ_DISCOUNT
 
 
+# Normalized slug -> {prompt, completion} index built from `.model_pricing.json`,
+# swapped atomically as a single (key, map) tuple so a catalog sync (mtime/size
+# change) invalidates immediately and threads never observe a mismatched pair.
+_PRICING_CACHE: Optional[tuple[tuple[str, int, int], Dict[str, Dict[str, float]]]] = None
+
+
+def _load_pricing_cache_map(cache_path: Path, catalog_mod: Any) -> Dict[str, Dict[str, float]]:
+    """Parse ``.model_pricing.json`` into a normalized slug->price map, reusing
+    the cached map while ``(path, st_mtime_ns, st_size)`` is unchanged."""
+    global _PRICING_CACHE
+    st = cache_path.stat()
+    key = (str(cache_path), st.st_mtime_ns, st.st_size)
+    if _PRICING_CACHE is not None and _PRICING_CACHE[0] == key:
+        return _PRICING_CACHE[1]
+    pricing: Dict[str, Dict[str, float]] = {}
+    payload = json.loads(cache_path.read_text(encoding="utf-8"))
+    if isinstance(payload, dict):
+        entries: List[Any] = []
+        catalogs = payload.get("catalogs")
+        if isinstance(catalogs, dict):
+            entries.extend(v for v in catalogs.values() if isinstance(v, dict))
+        # Legacy single-catalog layouts keyed under "catalog"/"models".
+        for legacy_key in ("catalog", "models"):
+            if isinstance(payload.get(legacy_key), dict):
+                entries.append({legacy_key: payload[legacy_key]})
+        for entry in entries:
+            raw_catalog = entry.get("catalog") or entry.get("models")
+            if not isinstance(raw_catalog, dict):
+                continue
+            for mid, data in raw_catalog.items():
+                if not isinstance(mid, str):
+                    continue
+                meta = catalog_mod.ModelMetadata.from_dict(
+                    data if isinstance(data, dict) else {}, default_id=mid
+                )
+                if meta.prompt_price_per_m is None or meta.completion_price_per_m is None:
+                    continue
+                norm_mid = mid.strip().removeprefix("models/").lower()
+                # setdefault keeps first-match precedence identical to the
+                # previous early-return scan across the merged entries list.
+                pricing.setdefault(
+                    norm_mid,
+                    {
+                        "prompt": float(meta.prompt_price_per_m),
+                        "completion": float(meta.completion_price_per_m),
+                    },
+                )
+    _PRICING_CACHE = (key, pricing)
+    return pricing
+
+
 def _catalog_cache_pricing(model: str) -> Optional[Dict[str, float]]:
     """Resolve per-1M pricing for ``model`` from the on-disk catalog cache.
 
@@ -177,41 +228,15 @@ def _catalog_cache_pricing(model: str) -> Optional[Dict[str, float]]:
         cache_path = Path(catalog_cache_file())
         if not cache_path.is_file():
             return None
-        payload = json.loads(cache_path.read_text(encoding="utf-8"))
-        if not isinstance(payload, dict):
+        pricing = _load_pricing_cache_map(cache_path, _catalog_mod)
+        found = pricing.get(slug)
+        if found is None and slug.startswith("gemini-"):
+            found = pricing.get(f"google/{slug}")
+        if found is None:
             return None
-        entries: List[Any] = []
-        catalogs = payload.get("catalogs")
-        if isinstance(catalogs, dict):
-            entries.extend(v for v in catalogs.values() if isinstance(v, dict))
-        # Legacy single-catalog layouts keyed under "catalog"/"models".
-        for legacy_key in ("catalog", "models"):
-            if isinstance(payload.get(legacy_key), dict):
-                entries.append({legacy_key: payload[legacy_key]})
-        candidate_slugs = {slug}
-        if slug.startswith("gemini-"):
-            candidate_slugs.add(f"google/{slug}")
-        for entry in entries:
-            raw_catalog = entry.get("catalog") or entry.get("models")
-            if not isinstance(raw_catalog, dict):
-                continue
-            for mid, data in raw_catalog.items():
-                if (
-                    not isinstance(mid, str)
-                    or mid.strip().removeprefix("models/").lower() not in candidate_slugs
-                ):
-                    continue
-                meta = _catalog_mod.ModelMetadata.from_dict(
-                    data if isinstance(data, dict) else {}, default_id=mid
-                )
-                if meta.prompt_price_per_m is not None and meta.completion_price_per_m is not None:
-                    return {
-                        "prompt": float(meta.prompt_price_per_m),
-                        "completion": float(meta.completion_price_per_m),
-                    }
+        return dict(found)
     except Exception:
         return None
-    return None
 
 
 def _lookup_pricing_per_m(model: str, provider_name: str = "") -> tuple[Dict[str, float], bool]:

@@ -2215,3 +2215,30 @@ def test_loopback_hold_paid_ceiling_offline_spool_and_replay(tmp_path: Path) -> 
             await daemon.stop(drain_timeout_s=1.0)
 
     asyncio.run(_run())
+
+
+def test_edge_outbox_compacts_with_hysteresis_not_every_append(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saturated appends amortize compaction: ``os.replace`` runs only when the
+    in-memory count crosses the 20% hysteresis margin, keeping the newest tail."""
+    import botex.edge.runner as runner_mod
+
+    buf = EdgeOutboxBuffer(tmp_path / "outbox.jsonl", max_lines=100)
+    replace_calls: list = []
+    real_replace = runner_mod.os.replace
+
+    def counting_replace(src, dst, *a, **kw):
+        if str(dst) == str(buf.path):
+            replace_calls.append(dst)
+        return real_replace(src, dst, *a, **kw)
+
+    monkeypatch.setattr(runner_mod.os, "replace", counting_replace)
+
+    for i in range(150):
+        buf.append({"type": "work_order_event", "seq": i})
+
+    # threshold = max(101, int(100*1.2)) = 120 -> compactions at appends 121, 141.
+    assert len(replace_calls) <= 3
+    seqs = [f["seq"] for f in buf.pending()]
+    assert seqs == list(range(50, 150))

@@ -1072,6 +1072,14 @@ class EdgeOutboxBuffer:
     def __init__(self, path: Optional[Path], max_lines: int = _OUTBOX_MAX_LINES) -> None:
         self.path = Path(path) if path is not None else None
         self.max_lines = max(1, int(max_lines))
+        self._line_count: Optional[int] = None
+        # Hysteresis: tiny caps (e.g. tests) compact as soon as they overflow;
+        # production-sized caps absorb a 20% margin before rewriting the file.
+        self._compact_threshold = (
+            self.max_lines + 1
+            if self.max_lines < 50
+            else max(self.max_lines + 1, int(self.max_lines * 1.2))
+        )
 
     def pending(self) -> List[Dict[str, Any]]:
         if self.path is None or not self.path.is_file():
@@ -1101,9 +1109,21 @@ class EdgeOutboxBuffer:
             line = json.dumps(frame, ensure_ascii=False)
             with open(self.path, "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
-            self._enforce_bound()
+            if self._line_count is None:
+                self._line_count = self._count_lines()
+            self._line_count += 1
+            if self._line_count > self._compact_threshold:
+                self._enforce_bound()
         except OSError as exc:
+            self._line_count = None
             _LOG.debug("edge_outbox append failed (%s)", type(exc).__name__)
+
+    def _count_lines(self) -> int:
+        """Physical line count on disk; ``0`` when the file is absent."""
+        if self.path is None or not self.path.is_file():
+            return 0
+        with open(self.path, "rb") as fh:
+            return sum(1 for _ in fh)
 
     def _enforce_bound(self) -> None:
         try:
@@ -1111,6 +1131,7 @@ class EdgeOutboxBuffer:
                 return
             with open(self.path, "rb") as fh:
                 data = fh.readlines()
+            self._line_count = len(data)
             if len(data) <= self.max_lines:
                 return
             keep = data[-self.max_lines :]
@@ -1127,13 +1148,14 @@ class EdgeOutboxBuffer:
                     except OSError:
                         pass
                 os.replace(tmp_path, self.path)
+                self._line_count = len(keep)
             finally:
                 try:
                     tmp_path.unlink(missing_ok=True)
                 except OSError:
                     pass
         except OSError:
-            pass
+            self._line_count = None
 
     def rewrite(self, frames: List[Dict[str, Any]]) -> None:
         if self.path is None:
@@ -1155,12 +1177,14 @@ class EdgeOutboxBuffer:
                     except OSError:
                         pass
                 os.replace(tmp_path, self.path)
+                self._line_count = min(len(lines), self.max_lines)
             finally:
                 try:
                     tmp_path.unlink(missing_ok=True)
                 except OSError:
                     pass
         except OSError as exc:
+            self._line_count = None
             _LOG.debug("edge_outbox rewrite failed (%s)", type(exc).__name__)
 
     def clear(self) -> None:

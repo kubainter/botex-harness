@@ -223,6 +223,121 @@ def test_implicit_linker_and_multi_token_search(memory_dirs):
     assert any(m["id"] == "mem_base_arch01" for m in s_res["memories"])
 
 
+def test_spreading_activation_scopes_edges_in_sql(memory_dirs):
+    """Activation queries carry a WHERE filter; edges disjoint from FTS hits
+    never reach Python and their nodes are never activated."""
+    ws_dir, _ = memory_dirs
+    token = "zephyrtoken42"
+
+    memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_act_a",
+        title="Alpha",
+        content=f"{token} spec. See [[mem_act_b]] and [[mem_act_c]].",
+    )
+    memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_act_b",
+        title="Beta",
+        content=f"{token} addendum.",
+    )
+    memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_act_c",
+        title="Gamma",
+        content="Neutral body without the query token.",
+    )
+    # Disconnected component: its edges must not even be SELECTed.
+    memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_iso_d",
+        title="Delta",
+        content="Noise note linking [[mem_iso_e]] only.",
+    )
+    memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_iso_e",
+        title="Epsilon",
+        content="Noise note linking back to [[mem_iso_d]].",
+    )
+
+    edge_selects: list[str] = []
+    real_execute = memory._PooledConnection.execute
+
+    def _spy(self, sql, parameters=(), /):
+        text = str(sql)
+        if "FROM memories_edges" in text and text.lstrip().upper().startswith("SELECT"):
+            edge_selects.append(text)
+        return real_execute(self, sql, parameters)
+
+    with patch.object(memory._PooledConnection, "execute", _spy):
+        res = memory.search_memory(workspace_dir=str(ws_dir), query=token)
+
+    assert res["ok"] is True
+    by_id = {m["id"]: m for m in res["memories"]}
+    assert edge_selects, "expected at least one edge lookup query"
+    for sql in edge_selects:
+        assert "FROM memories_edges;" not in sql
+        assert "WHERE source_id IN" in sql
+
+    assert by_id["mem_act_a"]["activated"] is True
+    assert by_id["mem_act_b"]["activated"] is True
+    # 1-hop neighbour of an FTS hit: activated despite no token match.
+    assert by_id["mem_act_c"]["activated"] is True
+    # Disjoint component nodes never activated nor returned.
+    assert "mem_iso_d" not in by_id
+    assert "mem_iso_e" not in by_id
+
+
+def test_spreading_activation_dedupes_edges_across_chunks(memory_dirs, monkeypatch):
+    """An edge between two FTS hits is returned once per endpoint chunk; the
+    (source_id, target_id) dedup keeps activation counts exact."""
+    ws_dir, _ = memory_dirs
+    token = "zephyrtoken43"
+
+    monkeypatch.setattr(memory, "_SPREAD_EDGE_CHUNK_SIZE", 1)
+    monkeypatch.setattr(memory, "MAX_SPREAD_ACTIVATION", 2)
+
+    neighbour_links = " ".join(f"[[mem_act_n{i}]]" for i in range(4))
+    memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_act_a",
+        title="Alpha",
+        content=f"{token} spec. Links [[mem_act_b]] {neighbour_links}.",
+    )
+    memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_act_b",
+        title="Beta",
+        content=f"{token} addendum. Links {neighbour_links}.",
+    )
+    for i in range(4):
+        memory.save_memory(
+            workspace_dir=str(ws_dir),
+            memory_id=f"mem_act_n{i}",
+            title=f"Neighbour {i}",
+            content="Neutral neighbour body.",
+        )
+
+    res = memory.search_memory(workspace_dir=str(ws_dir), query=token)
+    assert res["ok"] is True
+    by_id = {m["id"]: m for m in res["memories"]}
+
+    # Exact dedup accounting: every neighbour gains +2 strength (one edge per
+    # hit), while a/b gain only +1 from their shared edge — with
+    # MAX_SPREAD_ACTIVATION=2 the neighbours take both slots. Had the (a, b)
+    # edge counted twice, a/b would tie at 2 and stay activated.
+    assert "mem_act_a" in by_id
+    assert "mem_act_b" in by_id
+    assert by_id["mem_act_a"]["activated"] is False
+    assert by_id["mem_act_b"]["activated"] is False
+    assert by_id["mem_act_n0"]["activated"] is True
+    assert by_id["mem_act_n1"]["activated"] is True
+    # n2/n3 fall outside the activation cap and match no token -> excluded.
+    assert "mem_act_n2" not in by_id
+    assert "mem_act_n3" not in by_id
+
+
 # ---------------------------------------------------------------------------
 # Project Partitioning (Memory Vault v2)
 # ---------------------------------------------------------------------------

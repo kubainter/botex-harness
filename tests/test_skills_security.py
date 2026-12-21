@@ -540,6 +540,58 @@ def test_write_skill_proposal_draft_no_scanner_marks_unverified(tmp_path, monkey
     asyncio.run(_run())
 
 
+def test_skill_parse_cache_reuses_and_invalidates(tmp_path, monkeypatch):
+    """list_skills + triage share one parse per (path, mtime_ns, size); edits
+    re-parse via the key, deletes drop the entry, and copies stay isolated."""
+    from importlib import import_module
+
+    skills_mod = import_module("botex.skills.skills")
+
+    skill_dir = tmp_path / "cache-skill"
+    skill_dir.mkdir()
+    skill_md = skill_dir / "SKILL.md"
+    skill_md.write_text(
+        "---\nname: cache-skill\ndescription: first version\nversion: 1.0.0\n---\n# Cache Skill\n",
+        encoding="utf-8",
+    )
+
+    parse_calls: list[str] = []
+    real_parse = skills_mod._parse_skill_file
+
+    def counting_parse(skill_file, root):
+        parse_calls.append(str(skill_file))
+        return real_parse(skill_file, root)
+
+    skills_mod._SKILL_PARSE_CACHE.clear()
+    monkeypatch.setattr(skills_mod, "_parse_skill_file", counting_parse)
+
+    first = skills_mod.list_skills(skills_dir=tmp_path)
+    assert first["ok"] is True and first["count"] == 1
+    skills_mod.triage_skills_for_task("audit the vault", skills_dir=tmp_path)
+    skills_mod.list_skills(skills_dir=tmp_path)
+    assert len(parse_calls) == 1
+
+    skill_md.write_text(
+        "---\nname: cache-skill\ndescription: second draft\nversion: 1.0.0\n---\n# Cache Skill\n",
+        encoding="utf-8",
+    )
+    st = skill_md.stat()
+    os.utime(skill_md, (st.st_atime, st.st_mtime + 2))
+
+    second = skills_mod.list_skills(skills_dir=tmp_path)
+    assert len(parse_calls) == 2
+    assert second["skills"][0]["description"] == "second draft"
+
+    second["skills"][0]["description"] = "mutated"
+    third = skills_mod.list_skills(skills_dir=tmp_path)
+    assert third["skills"][0]["description"] == "second draft"
+    assert len(parse_calls) == 2
+
+    res = skills_mod.delete_skill("cache-skill", skills_dir=tmp_path)
+    assert res["ok"] is True
+    assert str(skill_md) not in skills_mod._SKILL_PARSE_CACHE
+
+
 def test_write_skill_proposal_draft_human_and_unchanged_skip(tmp_path, monkeypatch):
     """Human-authored drafts are protected; identical re-runs report unchanged."""
 

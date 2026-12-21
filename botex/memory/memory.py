@@ -174,6 +174,9 @@ SCHEMA_VERSION = "ecc.memory.v2"
 MAX_MEMORY_BYTES = 1_048_576  # 1 MB cap
 # Cap for 1-hop spreading-activation neighbours surfaced alongside FTS5 hits.
 MAX_SPREAD_ACTIVATION = 25
+# Chunk size for spreading-activation edge lookups; each chunk binds
+# 2 * chunk_size parameters, staying well under SQLite's 999-param limit.
+_SPREAD_EDGE_CHUNK_SIZE = 400
 
 
 def _coerce_confidence(value: Any, default: float = 1.0) -> float:
@@ -1286,21 +1289,31 @@ def search_memory(
             hit_ids = set(fts_candidates.keys())
             strength: Dict[str, int] = {}
             for mem_dir, _ in search_dirs:
-                if not mem_dir.exists():
+                if not mem_dir.exists() or not hit_ids:
                     continue
+                # Dedup (source_id, target_id) per mem_dir: an edge whose
+                # endpoints land in different chunks is returned twice.
+                seen_edges: set[tuple[str, str]] = set()
                 try:
                     conn = _get_index_db(mem_dir)
                     try:
-                        edge_rows = conn.execute(
-                            "SELECT source_id, target_id FROM memories_edges;"
-                        ).fetchall()
+                        ids_list = sorted(hit_ids)
+                        for i in range(0, len(ids_list), _SPREAD_EDGE_CHUNK_SIZE):
+                            chunk = ids_list[i : i + _SPREAD_EDGE_CHUNK_SIZE]
+                            placeholders = ",".join("?" for _ in chunk)
+                            rows = conn.execute(
+                                "SELECT source_id, target_id FROM memories_edges "
+                                f"WHERE source_id IN ({placeholders}) "
+                                f"OR target_id IN ({placeholders});",
+                                (*chunk, *chunk),
+                            ).fetchall()
+                            for er in rows:
+                                seen_edges.add((er["source_id"], er["target_id"]))
                     finally:
                         conn.close()
                 except Exception:
                     continue
-                for er in edge_rows:
-                    s_id = er["source_id"]
-                    t_id = er["target_id"]
+                for s_id, t_id in seen_edges:
                     if s_id in hit_ids:
                         strength[t_id] = strength.get(t_id, 0) + 1
                     if t_id in hit_ids:
