@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 112 Python modules (`server.py` + `botex/`), 164 test files (`tests/`).
+- **Codebase footprint:** 113 Python modules (`server.py` + `botex/`), 165 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -26,7 +26,7 @@ targeted + integration tests.
 | Module | File | Imported By (modules) | Direct Tests |
 |---|---|---:|---:|
 | `botex.tools.security` | `botex/tools/security.py` | 51 | 12 |
-| `botex.server.config` | `botex/server/config.py` | 32 | 35 |
+| `botex.server.config` | `botex/server/config.py` | 33 | 35 |
 | `botex.memory` | `botex/memory/__init__.py` | 14 | 30 |
 | `botex.memory.memory` | `botex/memory/memory.py` | 12 | 7 |
 | `botex.providers.analytics` | `botex/providers/analytics.py` | 12 | 10 |
@@ -74,6 +74,7 @@ targeted + integration tests.
 | `botex/core/engine.py` | `TwoTierLifoStack`, `resolve_deliverable_summary`, `prune_tool_history`, `run_botex_task` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +25 more |
 | `botex/core/events.py` | `EventKind`, `TaskEventEmitter`, `get_emitter`, `emitter_or_none`, `drop_emitter` | `test_analytics.py`, `test_containment_recall_gate.py`, `test_events.py`, `test_security_hardening.py`, +2 more |
 | `botex/core/meta_harness.py` | `SpiralTracker`, `classify_task_taxonomy`, `is_infra_failure`, `get_relevant_meta_lessons`, `extract_meta_lesson`, `pack_lessons_within_budget`, `+4 more` | `test_meta_harness.py` |
+| `botex/core/review_preflight.py` | `ReviewPreflightResult`, `plan_review_shards`, `preflight_review_scope`, `review_preflight_payload` | `test_review_preflight.py` |
 | `botex/core/state.py` | `CanonicalAgentTurn`, `InFlightTaskState`, `save_inflight_checkpoint`, `load_inflight_checkpoints`, `clear_inflight_checkpoint` | `test_context_inclusion.py`, `test_edge_ws_gateway.py`, `test_state_checkpoint.py` |
 | `botex/core/swarm_store.py` | `migrate_swarm_store`, `get_swarm_store_conn`, `close_swarm_store_dbs`, `register_bot`, `get_bot`, `list_bots`, `+45 more` | `test_brief_curator.py`, `test_candidate_skip.py`, `test_catalog_drift_integration.py`, `test_channel_synthesis_timeout.py`, +18 more |
 | `botex/core/tool_executor.py` | `ToolExecutor`, `LocalToolExecutor`, `register_edge_executor_resolver`, `register_edge_workspace_registry`, `is_edge_workspace_reference`, `edge_executor_identity`, `+3 more` | `test_capability_preflight.py`, `test_edge_ws_gateway.py`, `test_engine_memory_handoff.py`, `test_tool_executor.py`, +1 more |

@@ -113,6 +113,7 @@ from botex.core.device_tokens import (
     DeviceTokenStore,
     default_device_token_store,
 )
+from botex.core.review_preflight import preflight_review_scope, review_preflight_payload
 from botex.core.swarm_store import (
     _SWARM_LOCK,
     SWARM_SCHEMA_VERSION,
@@ -3090,6 +3091,26 @@ async def create_task(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=preflight_result_payload(preflight, task_id=""),
+        )
+    review_pf = preflight_review_scope(
+        recipe=req.recipe,
+        files=req.files,
+        workspace_dir=req.workspace_dir,
+        allow_git_read=bool(getattr(req, "allow_git_read", False)),
+        allow_exec=bool(req.allow_exec),
+    )
+    if not review_pf.ok:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=review_preflight_payload(review_pf, task_id=""),
+        )
+    if review_pf.warnings:
+        logger.warning(
+            "review_preflight warning recipe=%s files=%d shards=%s warnings=%s",
+            req.recipe,
+            review_pf.file_count,
+            [list(s) for s in review_pf.suggested_shards],
+            list(review_pf.warnings),
         )
 
     task_id = uuid.uuid4().hex[:12]

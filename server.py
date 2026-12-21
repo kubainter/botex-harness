@@ -102,6 +102,7 @@ from botex.core.blackbox import (
 )
 from botex.core.capability_preflight import preflight_result_payload, preflight_task_capabilities
 from botex.core.events import EventKind, drop_emitter, get_emitter
+from botex.core.review_preflight import preflight_review_scope, review_preflight_payload
 from botex.core.swarm_store import (
     create_channel as _create_channel,
 )
@@ -1091,6 +1092,28 @@ async def start_task(
             "preflight": "ingress",
             "origin": effective_origin,
         }
+    review_pf = preflight_review_scope(
+        recipe=recipe,
+        files=files,
+        workspace_dir=workspace_dir,
+        allow_git_read=bool(allow_git_read),
+        allow_exec=bool(allow_exec),
+    )
+    if not review_pf.ok:
+        return {
+            **review_preflight_payload(review_pf, task_id=""),
+            "queued": False,
+            "preflight": "review_scope",
+            "origin": effective_origin,
+        }
+    if review_pf.warnings:
+        logger.warning(
+            "review_preflight warning recipe=%s files=%d shards=%s warnings=%s",
+            recipe,
+            review_pf.file_count,
+            [list(s) for s in review_pf.suggested_shards],
+            list(review_pf.warnings),
+        )
     kwargs = {
         "task": task,
         "files": files,
@@ -1447,6 +1470,32 @@ async def run_subagent(
         return CallToolResult(
             content=[TextContent(type="text", text=_format_result_text(err_res))],
             structured_content=err_res,
+        )
+    review_pf = preflight_review_scope(
+        recipe=recipe,
+        files=files,
+        workspace_dir=workspace_dir,
+        allow_git_read=bool(allow_git_read),
+        allow_exec=bool(allow_exec),
+    )
+    if not review_pf.ok:
+        err_res = {
+            **_err_base,
+            **review_preflight_payload(review_pf, task_id=edge_reject_id),
+        }
+        if execution_host_metadata is not None:
+            err_res["execution_host"] = execution_host_metadata(edge_exec, host_kind="cloud")
+        return CallToolResult(
+            content=[TextContent(type="text", text=_format_result_text(err_res))],
+            structured_content=err_res,
+        )
+    if review_pf.warnings:
+        logger.warning(
+            "review_preflight warning recipe=%s files=%d shards=%s warnings=%s",
+            recipe,
+            review_pf.file_count,
+            [list(s) for s in review_pf.suggested_shards],
+            list(review_pf.warnings),
         )
     # Edge workspaces are logical IDs — local checkpoints/offloads still need
     # a real dir, so fall back to the default workspace as local scratch.
