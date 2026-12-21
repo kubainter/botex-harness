@@ -144,6 +144,10 @@ LOCAL_VOICE_COMMANDS: Dict[str, str] = {
     "resetuj rozmowe": "reset_conversation",
     "wyczyść rozmowę": "reset_conversation",
     "wyczysc rozmowe": "reset_conversation",
+    "poranny briefing": "morning_digest",
+    "poranne podsumowanie": "morning_digest",
+    "morning digest": "morning_digest",
+    "morning briefing": "morning_digest",
 }
 
 ResourceProbe = Callable[[], "ResourceCheck"]
@@ -1381,6 +1385,11 @@ class VoiceIntentRouter:
                 return (
                     replace(intent, reply_text="Rozpoczynam nową rozmowę."),
                     DispatchOutcome("answered", detail="reset_conversation"),
+                )
+            if intent.local_action == "morning_digest":
+                return (
+                    replace(intent, reply_text=""),
+                    DispatchOutcome("answered", detail="morning_digest"),
                 )
             return (
                 replace(intent, reply_text="Zatrzymano."),

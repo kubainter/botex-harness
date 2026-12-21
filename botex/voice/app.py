@@ -10,6 +10,7 @@ import shutil
 import sys
 import threading
 import time
+from datetime import date, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -33,6 +34,11 @@ from botex.voice.intent_router import (
     check_host_resources,
     discover_edge_daemon,
     localize_status_pl,
+)
+from botex.voice.morning_digest import (
+    MorningDigestResult,
+    compile_morning_digest,
+    should_fire_scheduled_digest,
 )
 from botex.voice.osd_tk import TransientOSD, sticky_char_threshold_from_env
 from botex.voice.osd_webview import (
@@ -222,6 +228,11 @@ class BotexEarsApp:
         self._pwa_base_url = str(pwa_base_url or os.environ.get("BOTEX_PWA_URL") or "").strip()
         self._open_url_fn = open_url_fn
         self._watch_thread: Optional[threading.Thread] = None
+        self._morning_digest_hhmm = str(
+            os.environ.get("BOTEX_EARS_MORNING_DIGEST_HHMM", "") or ""
+        ).strip()
+        self._morning_digest_last_date: Optional[date] = None
+        self._digest_thread: Optional[threading.Thread] = None
         self._audio_input_device = clean_device_text(audio_input_device)
         self._audio_output_device = clean_device_text(audio_output_device)
         resolved_input = self._resolve_device_or_warn(self._audio_input_device, "input")
@@ -899,6 +910,9 @@ class BotexEarsApp:
             if intent.local_action in ("cancel_tts", "cancel"):
                 self.cancel_active()
                 return
+            if intent.local_action == "morning_digest":
+                self.trigger_morning_digest()
+                return
             reply = intent.reply_text or "Gotowe."
             self.earcons.play("success")
             self.osd.post_card(
@@ -1230,6 +1244,71 @@ class BotexEarsApp:
             self.tts.speak(decision.tts_text)
         return decision
 
+    def trigger_morning_digest(
+        self,
+        *,
+        sentinel_brief_path: Optional[Path] = None,
+        recall_brief_text: Optional[str] = None,
+        pending_hitl_count: Optional[int] = None,
+        locale: str = "pl-PL",
+    ) -> MorningDigestResult:
+        brief_path = (
+            Path(sentinel_brief_path)
+            if sentinel_brief_path is not None
+            else self.swarm_home / "bot_briefs" / "ops-sentinel.md"
+        )
+        briefing_text = recall_brief_text
+        if briefing_text is None:
+            try:
+                from botex.edge.voice_context import load_workspace_briefing
+
+                briefing_text = load_workspace_briefing(Path.cwd())
+            except Exception:
+                briefing_text = ""
+        hitl_count = pending_hitl_count if pending_hitl_count is not None else 0
+        digest = compile_morning_digest(
+            sentinel_brief_path=brief_path,
+            recall_brief_text=briefing_text or "",
+            pending_hitl_count=hitl_count,
+            locale=locale,
+        )
+        self.earcons.play("success")
+        self.osd.post_card(
+            OSDContractCard(
+                state=VoiceEventName.DISPATCHED,
+                title=digest.title,
+                body=digest.markdown_body,
+                mode_label="local",
+                sticky=True,
+                dismissible=True,
+            )
+        )
+        self._speak_reply(digest.spoken_summary)
+        return digest
+
+    def _check_scheduled_morning_digest(self, now_local: Optional[datetime] = None) -> bool:
+        if not self._morning_digest_hhmm:
+            return False
+        current = now_local if now_local is not None else datetime.now()
+        if not should_fire_scheduled_digest(
+            now_local=current,
+            target_hhmm=self._morning_digest_hhmm,
+            last_fired_date=self._morning_digest_last_date,
+            watch_policy=self.swarm_watch.policy,
+        ):
+            return False
+        self._morning_digest_last_date = current.date()
+        self.trigger_morning_digest()
+        return True
+
+    def _morning_digest_loop(self) -> None:
+        while not self._stopped.is_set():
+            try:
+                self._check_scheduled_morning_digest()
+            except Exception:
+                log.debug("scheduled morning_digest tick failed", exc_info=True)
+            self._stopped.wait(60.0)
+
     def _swarm_watch_sse_loop(self) -> None:
         """Background SSE subscriber to Edge Daemon ``GET /assistant/events`` with backoff."""
         import urllib.request
@@ -1284,6 +1363,13 @@ class BotexEarsApp:
             daemon=True,
         )
         self._watch_thread.start()
+        if self._morning_digest_hhmm:
+            self._digest_thread = threading.Thread(
+                target=self._morning_digest_loop,
+                name="botex-ears-morning-digest",
+                daemon=True,
+            )
+            self._digest_thread.start()
         try:
             self.trigger.start()
         except HotkeyRegistrationError as exc:
