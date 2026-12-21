@@ -26,7 +26,7 @@ targeted + integration tests.
 | Module | File | Imported By (modules) | Direct Tests |
 |---|---|---:|---:|
 | `botex.tools.security` | `botex/tools/security.py` | 55 | 12 |
-| `botex.server.config` | `botex/server/config.py` | 33 | 35 |
+| `botex.server.config` | `botex/server/config.py` | 33 | 36 |
 | `botex.memory` | `botex/memory/__init__.py` | 15 | 30 |
 | `botex.memory.memory` | `botex/memory/memory.py` | 12 | 7 |
 | `botex.providers.analytics` | `botex/providers/analytics.py` | 12 | 10 |
@@ -148,7 +148,7 @@ targeted + integration tests.
 | `botex/providers/analytics.py` | `is_free_model`, `calculate_cost_usd`, `load_analytics`, `save_analytics`, `log_run`, `record_voice_span`, `+7 more` | `test_analytics.py`, `test_botex.py`, `test_catalog.py`, `test_edge_assistant_lane.py`, +6 more |
 | `botex/providers/attribution.py` | `normalize_record`, `normalize_records`, `reconstruct_fallback_chains`, `summarize_attribution` | `test_provider_attribution.py` |
 | `botex/providers/benchmarks.py` | `fetch_openrouter_benchmarks`, `get_recommended_models`, `estimate_task_tier`, `normalize_task_tier`, `resolve_tier_profile` | `test_challenger_m5_empiric.py`, `test_integration.py`, `test_nvidia_streaming.py`, `test_recommend_models_multiprovider.py`, +3 more |
-| `botex/providers/catalog.py` | `ModelMetadata`, `ModelCatalog`, `get_consolidated_models`, `get_free_tier_failover_candidates`, `sync_provider_catalogs`, `compute_config_drift` | `test_catalog.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_catalog_sync.py`, +12 more |
+| `botex/providers/catalog.py` | `ModelMetadata`, `ModelCatalog`, `get_consolidated_models`, `get_free_tier_failover_candidates`, `sync_provider_catalogs`, `compute_config_drift` | `test_analytics.py`, `test_catalog.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, +13 more |
 | `botex/providers/denylist.py` | `DenialRecord`, `DenylistFilter`, `matches_pattern`, `get_default_denylist_filter`, `check_model_denylist`, `filter_model_candidates` | `test_challenger_m4_3.py`, `test_challenger_m5_empiric.py`, `test_denylist.py`, `test_groq_cloudflare_providers.py`, +2 more |
 | `botex/providers/dynamic_candidates.py` | `normalize_dynamic_mode`, `normalize_model_key`, `is_infra_failure_row`, `is_quality_failure_row`, `evaluate_candidate_gates`, `build_dynamic_candidates_snapshot`, `+3 more` | `test_dynamic_candidates.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py` |
 | `botex/providers/http_pool.py` | `NonClosingAsyncClient`, `get_async_client`, `get_sync_client`, `close_http_pool`, `reset_http_pool` | `test_challenger_m7_concurrency.py`, `test_challenger_m7_empirical.py`, `test_cloudflare_catalog_probe.py`, `test_credits_stress.py`, +8 more |
@@ -166,7 +166,7 @@ targeted + integration tests.
 |---|---|---|
 | `botex/server/__init__.py` | — | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_chat_compaction.py`, +21 more |
 | `botex/server/chat.py` | `ChatMessage`, `ChatSession`, `ChatManager`, `build_chat_system_prompt`, `detect_system_prompt_leak`, `should_auto_compact_session`, `+7 more` | `test_chat.py`, `test_chat_compaction.py`, `test_chat_error_observability.py`, `test_chat_security.py`, +5 more |
-| `botex/server/config.py` | `WorkspaceOutOfBounds`, `is_cross_host_windows_path`, `get_mcp_client_origin`, `load_config`, `set_local_config`, `normalize_provider_name`, `+29 more` | `test_botex.py`, `test_brief_curator.py`, `test_challenger_m4_3.py`, `test_challenger_m5_empiric.py`, +31 more |
+| `botex/server/config.py` | `WorkspaceOutOfBounds`, `is_cross_host_windows_path`, `get_mcp_client_origin`, `load_config`, `set_local_config`, `normalize_provider_name`, `+29 more` | `test_analytics.py`, `test_botex.py`, `test_brief_curator.py`, `test_challenger_m4_3.py`, +32 more |
 | `botex/server/i18n.py` | `detect_language`, `init_language`, `set_language`, `get_language`, `t` | — |
 | `botex/server/plugins.py` | `PluginError`, `PluginValidationError`, `PluginExecutionError`, `PluginExecutionTimeout`, `PluginPermissionError`, `BoteXPluginDefinition`, `+5 more` | `test_approval.py`, `test_plugins_creator.py` |
 | `botex/server/pwa_gate.py` | `issue_gate_cookie`, `verify_gate_cookie`, `gate_cookie_from_headers` | — |

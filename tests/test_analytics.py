@@ -14,6 +14,7 @@ import asyncio
 import itertools
 import json
 import math
+import os
 import tempfile
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -527,6 +528,106 @@ def test_effective_record_cost_usd_malformed_and_free():
     assert math.isfinite(out["score"])
     cand = out["candidates"][0]
     assert math.isfinite(cand["avg_cost_usd"]) and cand["avg_cost_usd"] >= 0.0
+
+
+def _write_pricing_cache(pricing_file, prompt_price: float) -> None:
+    payload = {
+        "catalogs": {
+            "openrouter": {
+                "catalog": {
+                    "model-a": {
+                        "prompt_price_per_m": prompt_price,
+                        "completion_price_per_m": 2.0,
+                    }
+                }
+            }
+        }
+    }
+    pricing_file.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_catalog_cache_pricing_reuses_parsed_file_until_mtime_changes(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+):
+    """`.model_pricing.json` is parsed once per (path, mtime_ns, size), not per
+    ledger record; a touched file re-parses and serves the new price."""
+    import botex.config as botex_config
+    import botex.providers.analytics as analytics_mod
+    from botex.providers import catalog as catalog_mod
+
+    pricing_file = tmp_path / ".model_pricing.json"
+    _write_pricing_cache(pricing_file, 1.0)
+    monkeypatch.setattr(analytics_mod, "_PRICING_CACHE", None)
+    monkeypatch.setattr(botex_config, "catalog_cache_file", lambda: pricing_file)
+
+    parse_events: list[str] = []
+    real_from_dict = catalog_mod.ModelMetadata.from_dict
+
+    def counting_from_dict(cls, data, default_id=""):
+        parse_events.append(str(default_id))
+        return real_from_dict(data, default_id=default_id)
+
+    monkeypatch.setattr(catalog_mod.ModelMetadata, "from_dict", classmethod(counting_from_dict))
+
+    first = analytics_mod._catalog_cache_pricing("model-a")
+    assert first == {"prompt": 1.0, "completion": 2.0}
+    assert len(parse_events) == 1
+
+    records = [
+        {
+            "task_id": f"t-{i}",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "model": "model-a",
+            "provider": "openrouter",
+            "status": "DONE",
+            "prompt_tokens": 100,
+            "completion_tokens": 50,
+            "cached_tokens": 10,
+            "cost_usd": 0.01,
+        }
+        for i in range(20)
+    ]
+    stats = aggregate_stats(records)
+    assert stats["runs"] == 20
+    assert len(parse_events) == 1
+
+    _write_pricing_cache(pricing_file, 9.0)
+    st = pricing_file.stat()
+    os.utime(pricing_file, (st.st_atime, st.st_mtime + 2))
+    second = analytics_mod._catalog_cache_pricing("model-a")
+    assert second == {"prompt": 9.0, "completion": 2.0}
+    assert len(parse_events) == 2
+
+
+def test_catalog_cache_pricing_gemini_prefix_fallback(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """gemini-* slugs resolve google/gemini-* entries, and returned dicts are
+    defensive copies that cannot poison the shared cache map."""
+    import botex.config as botex_config
+    import botex.providers.analytics as analytics_mod
+
+    pricing_file = tmp_path / ".model_pricing.json"
+    payload = {
+        "catalogs": {
+            "google": {
+                "catalog": {
+                    "google/gemini-2.5-flash": {
+                        "prompt_price_per_m": 0.5,
+                        "completion_price_per_m": 1.5,
+                    }
+                }
+            }
+        }
+    }
+    pricing_file.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(analytics_mod, "_PRICING_CACHE", None)
+    monkeypatch.setattr(botex_config, "catalog_cache_file", lambda: pricing_file)
+
+    found = analytics_mod._catalog_cache_pricing("gemini-2.5-flash")
+    assert found == {"prompt": 0.5, "completion": 1.5}
+
+    found["prompt"] = 999.0
+    again = analytics_mod._catalog_cache_pricing("gemini-2.5-flash")
+    assert again == {"prompt": 0.5, "completion": 1.5}
 
 
 def test_within_days_and_aggregate_mixed_timestamps():

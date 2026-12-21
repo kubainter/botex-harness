@@ -19,6 +19,7 @@ Capabilities:
 
 from __future__ import annotations
 
+import copy
 import importlib.resources as importlib_resources
 import os
 import re
@@ -383,6 +384,46 @@ def _parse_skill_file(skill_file: Path, skills_root: Path) -> Dict[str, Any]:
     }
 
 
+# Parsed SKILL.md metadata keyed str(skill_file) -> ((root, mtime_ns, size), dict).
+# Bounded: a single vault has a handful of skills; the cap only guards pathological reuse.
+_SKILL_PARSE_CACHE: Dict[str, tuple[tuple[str, int, int], Dict[str, Any]]] = {}
+_SKILL_PARSE_CACHE_MAX = 256
+
+
+def _iter_skill_files(root: Path) -> List[Path]:
+    """Enumerate ``<skill>/SKILL.md`` under ``root`` in stable name order."""
+    files: List[Path] = []
+    for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+        if entry.name.lower() in _CALLER_ONLY_SKILLS:
+            continue
+        skill_file = entry / "SKILL.md"
+        if skill_file.is_file():
+            files.append(skill_file)
+    return files
+
+
+def _parse_skill_file_cached(skill_file: Path, root: Path) -> Dict[str, Any]:
+    """`_parse_skill_file` cached by ``(str(root), mtime_ns, size)``.
+
+    ``str(root)`` is part of the key because ``path``/``rel_path`` metadata is
+    root-relative; callers get a deep copy so mutating nested lists (e.g.
+    ``taxonomy``) can never poison the cached metadata.
+    """
+    st = skill_file.stat()
+    key = (str(root), st.st_mtime_ns, st.st_size)
+    cache_key = str(skill_file)
+    entry = _SKILL_PARSE_CACHE.get(cache_key)
+    if entry is not None and entry[0] == key:
+        return copy.deepcopy(entry[1])
+    parsed = _parse_skill_file(skill_file, root)
+    if cache_key not in _SKILL_PARSE_CACHE and len(_SKILL_PARSE_CACHE) >= _SKILL_PARSE_CACHE_MAX:
+        _SKILL_PARSE_CACHE.pop(next(iter(_SKILL_PARSE_CACHE)))
+    _SKILL_PARSE_CACHE[cache_key] = (key, parsed)
+    return copy.deepcopy(parsed)
+
+
 def list_skills(skills_dir: Optional[Path] = None) -> Dict[str, Any]:
     """List all installed skills in the BoteX Skill Vault."""
     try:
@@ -391,16 +432,9 @@ def list_skills(skills_dir: Optional[Path] = None) -> Dict[str, Any]:
             return {"ok": True, "count": 0, "skills": [], "skills_dir": str(root)}
 
         skills: List[Dict[str, Any]] = []
-        for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
-            if not entry.is_dir() or entry.name.startswith("."):
-                continue
-            if entry.name.lower() in _CALLER_ONLY_SKILLS:
-                continue
-            skill_file = entry / "SKILL.md"
-            if not skill_file.is_file():
-                continue
+        for skill_file in _iter_skill_files(root):
             try:
-                parsed = _parse_skill_file(skill_file, root)
+                parsed = _parse_skill_file_cached(skill_file, root)
                 if str(parsed.get("name") or "").strip().lower() in _CALLER_ONLY_SKILLS:
                     continue
                 # Omit full markdown body in summary list to keep payloads compact
@@ -597,8 +631,9 @@ def _validate_and_write_skill(
     target_dir.mkdir(parents=True, exist_ok=True)
     target_file = target_dir / "SKILL.md"
     target_file.write_text(full_doc, encoding="utf-8")
+    _SKILL_PARSE_CACHE.pop(str(target_file), None)
 
-    parsed = _parse_skill_file(target_file, root)
+    parsed = _parse_skill_file_cached(target_file, root)
     return {
         "ok": True,
         "name": clean_name,
@@ -797,6 +832,7 @@ def delete_skill(name: str, skills_dir: Optional[Path] = None) -> Dict[str, Any]
             return {"ok": False, "error": f"Skill '{clean_name}' not found."}
 
         shutil.rmtree(target_dir)
+        _SKILL_PARSE_CACHE.pop(str(skill_file), None)
         return {"ok": True, "name": clean_name, "deleted": True}
     except SecurityError as se:
         return {
@@ -836,16 +872,9 @@ def triage_skills_for_task(
         norm_tax = (taxonomy or "general").strip().lower()
 
         scored: List[tuple[int, Dict[str, Any]]] = []
-        for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
-            if not entry.is_dir() or entry.name.startswith("."):
-                continue
-            if entry.name.lower() in _CALLER_ONLY_SKILLS:
-                continue
-            skill_file = entry / "SKILL.md"
-            if not skill_file.is_file():
-                continue
+        for skill_file in _iter_skill_files(root):
             try:
-                parsed = _parse_skill_file(skill_file, root)
+                parsed = _parse_skill_file_cached(skill_file, root)
             except Exception:
                 continue
 
@@ -1082,6 +1111,7 @@ async def write_skill_proposal_draft(
 
         skill_dir.mkdir(parents=True, exist_ok=True)
         skill_file.write_text(final_skill_doc, encoding="utf-8", newline="\n")
+        _SKILL_PARSE_CACHE.pop(str(skill_file), None)
 
         recipe_path_str = ""
         if raw_recipe and recipe_file is not None and recipes_root is not None:
