@@ -25,7 +25,7 @@ targeted + integration tests.
 
 | Module | File | Imported By (modules) | Direct Tests |
 |---|---|---:|---:|
-| `botex.tools.security` | `botex/tools/security.py` | 51 | 12 |
+| `botex.tools.security` | `botex/tools/security.py` | 52 | 12 |
 | `botex.server.config` | `botex/server/config.py` | 33 | 35 |
 | `botex.memory` | `botex/memory/__init__.py` | 14 | 30 |
 | `botex.memory.memory` | `botex/memory/memory.py` | 12 | 7 |
