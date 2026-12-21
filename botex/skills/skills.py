@@ -19,6 +19,7 @@ Capabilities:
 
 from __future__ import annotations
 
+import copy
 import importlib.resources as importlib_resources
 import os
 import re
@@ -407,19 +408,20 @@ def _parse_skill_file_cached(skill_file: Path, root: Path) -> Dict[str, Any]:
     """`_parse_skill_file` cached by ``(str(root), mtime_ns, size)``.
 
     ``str(root)`` is part of the key because ``path``/``rel_path`` metadata is
-    root-relative; callers get a shallow copy so cached metadata stays pristine.
+    root-relative; callers get a deep copy so mutating nested lists (e.g.
+    ``taxonomy``) can never poison the cached metadata.
     """
     st = skill_file.stat()
     key = (str(root), st.st_mtime_ns, st.st_size)
     cache_key = str(skill_file)
     entry = _SKILL_PARSE_CACHE.get(cache_key)
     if entry is not None and entry[0] == key:
-        return dict(entry[1])
+        return copy.deepcopy(entry[1])
     parsed = _parse_skill_file(skill_file, root)
     if cache_key not in _SKILL_PARSE_CACHE and len(_SKILL_PARSE_CACHE) >= _SKILL_PARSE_CACHE_MAX:
         _SKILL_PARSE_CACHE.pop(next(iter(_SKILL_PARSE_CACHE)))
     _SKILL_PARSE_CACHE[cache_key] = (key, parsed)
-    return dict(parsed)
+    return copy.deepcopy(parsed)
 
 
 def list_skills(skills_dir: Optional[Path] = None) -> Dict[str, Any]:

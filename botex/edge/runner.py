@@ -1156,6 +1156,11 @@ class EdgeOutboxBuffer:
                     pass
         except OSError:
             self._line_count = None
+        except Exception:
+            # Non-OSError failure mid-compaction: force a recount rather than
+            # leaving a stale pre-compaction count behind.
+            self._line_count = None
+            raise
 
     def rewrite(self, frames: List[Dict[str, Any]]) -> None:
         if self.path is None:

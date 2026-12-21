@@ -583,8 +583,10 @@ def test_skill_parse_cache_reuses_and_invalidates(tmp_path, monkeypatch):
     assert second["skills"][0]["description"] == "second draft"
 
     second["skills"][0]["description"] = "mutated"
+    second["skills"][0]["taxonomy"].append("poison")
     third = skills_mod.list_skills(skills_dir=tmp_path)
     assert third["skills"][0]["description"] == "second draft"
+    assert "poison" not in third["skills"][0]["taxonomy"]
     assert len(parse_calls) == 2
 
     res = skills_mod.delete_skill("cache-skill", skills_dir=tmp_path)
