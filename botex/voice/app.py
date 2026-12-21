@@ -489,6 +489,13 @@ class BotexEarsApp:
 
     def _on_tts_playback_done(self, cancelled: bool) -> None:
         self._set_osd_speaking(False)
+        if cancelled:
+            self._last_barge_in = True
+            self._emit_voice_telemetry(
+                intent_kind=getattr(getattr(self, "last_intent", None), "kind", "CONVERSATION"),
+                barge_in=True,
+                feedback="cancel",
+            )
         if cancelled or self.mode == ActivationMode.MUTED:
             self.multi_turn.close()
             return
@@ -669,7 +676,9 @@ class BotexEarsApp:
                 compute_rms_level(samples),
                 compute_rms_level(prepared),
             )
+            stt_t0 = time.monotonic()
             stt_res = self.stt.transcribe(prepared)
+            self._last_stt_ms = (time.monotonic() - stt_t0) * 1000.0
             return self.process_stt_result(stt_res, _already_processing=True)
 
         return None
@@ -723,6 +732,49 @@ class BotexEarsApp:
         self._present_outcome(intent, outcome)
         return outcome
 
+    def submit_text_followup(self, text: str) -> Optional[DispatchOutcome]:
+        """Route a silent typed HUD follow-up through IntentRouter without invoking STT (Plan 129)."""
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return None
+        push_hist = getattr(self.osd, "push_history_turn", None)
+        if callable(push_hist):
+            push_hist("user", cleaned)
+        synth_stt = STTResult(
+            text=cleaned,
+            language="pl",
+            duration_s=0.0,
+            confidence=1.0,
+            avg_logprob=0.0,
+            no_speech_prob=0.0,
+            compression_ratio=1.0,
+            language_probability=1.0,
+        )
+        fg_title = self._foreground_title_fn()
+        intent, outcome = self.router.process(
+            synth_stt,
+            foreground_window_title=fg_title,
+            workspace_id=self._workspace_id,
+            workspace_is_git=self._workspace_is_git,
+        )
+        self.last_intent = intent
+        self.last_outcome = outcome
+        reply_text = intent.reply_text or intent.status_answer or outcome.detail or ""
+        if callable(push_hist) and reply_text:
+            push_hist("assistant", reply_text)
+        self.osd.post_card(
+            OSDContractCard(
+                state=VoiceEventName.DISPATCHED,
+                title="BoteX Assistant",
+                body=reply_text,
+                sticky=len(reply_text) >= 120,
+                dismissible=True,
+            )
+        )
+        if os.environ.get("BOTEX_EARS_TEXT_TTS", "0") == "1" and reply_text:
+            self._speak_reply(reply_text)
+        return outcome
+
     def _speak_reply(self, text: str) -> None:
         if self.tts is None:
             return
@@ -731,11 +783,25 @@ class BotexEarsApp:
             return
         self.echo_gate.set_speaking(True)
         self._set_osd_speaking(True)
+        tts_t0 = time.monotonic()
         try:
             self.tts.speak(cleaned)
         finally:
+            self._last_tts_ms = (time.monotonic() - tts_t0) * 1000.0
             self.echo_gate.set_speaking(False)
             self._set_osd_speaking(False)
+        now = time.monotonic()
+        prev_ts = float(getattr(self, "_last_turn_ts", 0.0) or 0.0)
+        self._last_turn_ts = now
+        feedback = "retry" if (prev_ts > 0.0 and (now - prev_ts) <= 10.0) else "accept"
+        last_intent = getattr(self, "last_intent", None)
+        kind_val = getattr(getattr(last_intent, "kind", None), "value", None) or "CONVERSATION"
+        self._emit_voice_telemetry(
+            intent_kind=str(kind_val),
+            barge_in=bool(getattr(self, "_last_barge_in", False)),
+            feedback=feedback,
+        )
+        self._last_barge_in = False
         self._on_tts_playback_done(False)
 
     def stream_conversation_turn(
@@ -988,6 +1054,46 @@ class BotexEarsApp:
         opener = self._open_url_fn or webbrowser.open
         opener(url)
         return True
+
+    def _emit_voice_telemetry(
+        self,
+        *,
+        intent_kind: Any = "CONVERSATION",
+        barge_in: bool = False,
+        feedback: str = "accept",
+    ) -> None:
+        """Best-effort loopback POST ``/assistant/telemetry`` (numeric/enum only, zero transcripts)."""
+        import urllib.request
+
+        home = getattr(self, "swarm_home", None)
+        if home is None:
+            return
+        info = discover_edge_daemon(home)
+        if info is None:
+            return
+        kind_str = getattr(intent_kind, "value", intent_kind)
+        payload = {
+            "intent_kind": str(kind_str or "CONVERSATION").upper(),
+            "stt_ms": getattr(self, "_last_stt_ms", None),
+            "tts_ms": getattr(self, "_last_tts_ms", None),
+            "barge_in": bool(barge_in),
+            "feedback": str(feedback or ""),
+        }
+        try:
+            data = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{info.port}/assistant/telemetry",
+                data=data,
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Botex-Loopback-Token": info.token,
+                },
+            )
+            with urllib.request.urlopen(req, timeout=1.5):
+                pass
+        except Exception:
+            pass
 
     def _sync_swarm_watch_policy_to_daemon(self, patch: Dict[str, Any]) -> None:
         """Best-effort loopback PUT ``/assistant/watch-policy`` (zero Cloud creds)."""

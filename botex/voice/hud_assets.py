@@ -88,6 +88,74 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
     border-radius: 8px;
     padding: 12px 16px;
   }}
+  .hud-surface[data-mode="drawer"] {{
+    border-radius: 8px;
+    padding: 12px 16px;
+  }}
+  .history-drawer {{
+    display: none;
+    margin-top: 10px;
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+    max-height: 320px;
+    flex-direction: column;
+    gap: 8px;
+  }}
+  .history-drawer.open {{
+    display: flex;
+  }}
+  .history-list {{
+    overflow-y: auto;
+    max-height: 220px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    user-select: text;
+    -webkit-user-select: text;
+  }}
+  .history-item {{
+    background: var(--surface-elevated);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--ink-body);
+  }}
+  .history-item.user {{
+    border-color: rgba(56, 189, 248, 0.35);
+    color: var(--ink);
+  }}
+  .history-item pre {{
+    background: #020617;
+    padding: 6px;
+    border-radius: 4px;
+    overflow-x: auto;
+    margin: 4px 0;
+  }}
+  .history-item code {{
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+  }}
+  .followup-row {{
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }}
+  .followup-input {{
+    flex: 1;
+    min-width: 0;
+    background: #020617;
+    color: var(--ink);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-size: 12px;
+    outline: none;
+  }}
+  .followup-input:focus {{
+    border-color: var(--accent);
+  }}
   .hud-row {{
     display: flex;
     align-items: center;
@@ -310,6 +378,7 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
             <span id="statePill">Słucham</span>
           </span>
           <div id="chromeBtns" class="chrome-btns">
+            <button id="btnHistory" class="chrome-btn" type="button" aria-expanded="false" title="Historia">Historia</button>
             <button id="btnPin" class="chrome-btn" type="button" aria-pressed="false" title="Przypnij">Pin</button>
             <button id="btnCopy" class="chrome-btn" type="button" title="Kopiuj">Copy</button>
             <button id="btnDismiss" class="chrome-btn" type="button" aria-label="Zamknij" title="Zamknij">×</button>
@@ -319,6 +388,14 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
       </div>
     </div>
     <div id="hudBody" class="hud-body"></div>
+    <div id="historyDrawer" class="history-drawer" aria-hidden="true">
+      <div id="historyList" class="history-list"></div>
+      <div class="followup-row">
+        <input id="followUpInput" class="followup-input" type="text" placeholder="Napisz follow-up..." />
+        <button id="btnSendText" class="btn btn-primary" type="button">Wyślij</button>
+        <button id="btnOpenPwa" class="btn" type="button">Otwórz w PWA</button>
+      </div>
+    </div>
     <div id="hudFooter" class="hud-footer">
       <div id="hudMeta" class="meta-line"></div>
       <div id="hudActions" class="actions">
@@ -357,6 +434,12 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
   const pinBtn = document.getElementById("btnPin");
   const copyBtn = document.getElementById("btnCopy");
   const dismissBtn = document.getElementById("btnDismiss");
+  const historyBtn = document.getElementById("btnHistory");
+  const drawerEl = document.getElementById("historyDrawer");
+  const historyListEl = document.getElementById("historyList");
+  const followUpInput = document.getElementById("followUpInput");
+  const sendTextBtn = document.getElementById("btnSendText");
+  const openPwaBtn = document.getElementById("btnOpenPwa");
   const canvas = document.getElementById("orbCanvas");
   const ctx = canvas.getContext("2d");
 
@@ -413,8 +496,102 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
   document.getElementById("btnBacklog").addEventListener("click", () => callApi("backlog"));
   document.getElementById("btnCancel").addEventListener("click", () => callApi("cancel"));
   listenBtn.addEventListener("click", () => callApi("listen"));
+  function appendInlineMarkdown(parent, text) {{
+    // Pure DOM node construction: safe against DOM XSS on untrusted output.
+    const tokenRe = /(`[^`\\n]+`|\\*\\*[^\\*\\n]+\\*\\*)/g;
+    let lastIdx = 0;
+    let match;
+    while ((match = tokenRe.exec(text)) !== null) {{
+      if (match.index > lastIdx) {{
+        parent.appendChild(document.createTextNode(text.slice(lastIdx, match.index)));
+      }}
+      const tok = match[0];
+      if (tok.startsWith("`") && tok.endsWith("`")) {{
+        const codeEl = document.createElement("code");
+        codeEl.textContent = tok.slice(1, -1);
+        parent.appendChild(codeEl);
+      }} else if (tok.startsWith("**") && tok.endsWith("**")) {{
+        const strongEl = document.createElement("strong");
+        strongEl.textContent = tok.slice(2, -2);
+        parent.appendChild(strongEl);
+      }}
+      lastIdx = tokenRe.lastIndex;
+    }}
+    if (lastIdx < text.length) {{
+      parent.appendChild(document.createTextNode(text.slice(lastIdx)));
+    }}
+  }}
+
+  function renderSafeMarkdown(container, rawText) {{
+    // Uses pure DOM nodes and textContent for DOM XSS safety.
+    const raw = String(rawText || "");
+    const fenceRe = /```([\\s\\S]*?)```/g;
+    let lastIdx = 0;
+    let match;
+    while ((match = fenceRe.exec(raw)) !== null) {{
+      if (match.index > lastIdx) {{
+        appendPlainLines(container, raw.slice(lastIdx, match.index));
+      }}
+      const pre = document.createElement("pre");
+      const code = document.createElement("code");
+      code.textContent = match[1].replace(/^\\n/, "");
+      pre.appendChild(code);
+      container.appendChild(pre);
+      lastIdx = fenceRe.lastIndex;
+    }}
+    if (lastIdx < raw.length) {{
+      appendPlainLines(container, raw.slice(lastIdx));
+    }}
+  }}
+
+  function appendPlainLines(container, chunk) {{
+    const lines = chunk.split("\\n");
+    for (let i = 0; i < lines.length; i++) {{
+      if (i > 0) container.appendChild(document.createElement("br"));
+      const line = lines[i].startsWith("- ") ? "• " + lines[i].slice(2) : lines[i];
+      appendInlineMarkdown(container, line);
+    }}
+  }}
+
+  function renderHistoryItems(items) {{
+    historyListEl.textContent = "";
+    const list = Array.isArray(items) ? items : [];
+    for (const item of list) {{
+      const row = document.createElement("div");
+      row.className = "history-item " + (item && item.role === "user" ? "user" : "assistant");
+      const content = document.createElement("div");
+      renderSafeMarkdown(content, item && item.text ? item.text : "");
+      row.appendChild(content);
+      historyListEl.appendChild(row);
+    }}
+    historyListEl.scrollTop = historyListEl.scrollHeight;
+  }}
+
+  function submitFollowUp() {{
+    const val = (followUpInput.value || "").trim();
+    if (!val) return;
+    followUpInput.value = "";
+    callApi("request_input_focus", false);
+    callApi("submit_text", val);
+  }}
+
   pinBtn.addEventListener("click", () => callApi("toggle_pin"));
-  dismissBtn.addEventListener("click", () => callApi("dismiss"));
+  dismissBtn.addEventListener("click", () => {{
+    callApi("request_input_focus", false);
+    callApi("dismiss");
+  }});
+  historyBtn.addEventListener("click", () => callApi("toggle_drawer"));
+  followUpInput.addEventListener("focus", () => callApi("request_input_focus", true));
+  followUpInput.addEventListener("click", () => callApi("request_input_focus", true));
+  followUpInput.addEventListener("blur", () => callApi("request_input_focus", false));
+  followUpInput.addEventListener("keydown", (ev) => {{
+    if (ev.key === "Enter") {{
+      ev.preventDefault();
+      submitFollowUp();
+    }}
+  }});
+  sendTextBtn.addEventListener("click", submitFollowUp);
+  openPwaBtn.addEventListener("click", () => callApi("open_pwa"));
   copyBtn.addEventListener("click", () => {{
     callApi("copy_body");
     copyBtn.textContent = "Skopiowano";
@@ -530,7 +707,30 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
       const val = Number(rms);
       targetRms = Number.isFinite(val) ? Math.max(0, Math.min(1, val)) : 0;
     }},
+    setDrawerOpen: function(open, items) {{
+      const isOpen = Boolean(open);
+      drawerEl.classList.toggle("open", isOpen);
+      drawerEl.setAttribute("aria-hidden", isOpen ? "false" : "true");
+      historyBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+      if (isOpen) {{
+        surfaceEl.setAttribute("data-mode", "drawer");
+        chromeBtnsEl.classList.add("visible");
+        surfaceEl.classList.remove("hidden");
+        renderHistoryItems(items || []);
+      }} else {{
+        callApi("request_input_focus", false);
+        surfaceEl.setAttribute("data-mode", "card");
+      }}
+      reportSurface();
+    }},
+    setHistory: function(items) {{
+      renderHistoryItems(items || []);
+    }},
     hide: function() {{
+      drawerEl.classList.remove("open");
+      drawerEl.setAttribute("aria-hidden", "true");
+      historyBtn.setAttribute("aria-expanded", "false");
+      callApi("request_input_focus", false);
       surfaceEl.classList.add("hidden");
       targetRms = 0;
       isSpeaking = false;
