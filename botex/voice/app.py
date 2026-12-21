@@ -564,6 +564,36 @@ class BotexEarsApp:
         self._pending_draft = None
         if draft is None:
             return
+        mcp_approval_id = str(draft.get("mcp_approval_id") or "").strip()
+        if mcp_approval_id:
+            outcome = self.router.confirm_mcp_tool(mcp_approval_id)
+            if outcome.status == "executed":
+                self.earcons.play("success")
+                self.osd.post_card(
+                    OSDContractCard(
+                        state=VoiceEventName.DISPATCHED,
+                        title="MCP Tool Executed",
+                        body=outcome.detail or "Zatwierdzone narzędzie MCP wykonane.",
+                        mode_label="mcp",
+                        order_id=mcp_approval_id,
+                        dismissible=True,
+                        sticky=True,
+                    )
+                )
+                self._speak_reply("Zatwierdzone narzędzie MCP zostało wykonane.")
+            else:
+                self.earcons.play("error")
+                self.osd.post_card(
+                    OSDContractCard(
+                        state=VoiceEventName.ERROR,
+                        title="MCP Confirm Failed",
+                        body=outcome.detail or outcome.status,
+                        mode_label="mcp",
+                        order_id=mcp_approval_id,
+                    )
+                )
+                self._speak_reply("Nie udało się wykonać narzędzia MCP.")
+            return
         work_order_draft = draft.get("draft")
         if isinstance(work_order_draft, WorkOrderDraft):
             outcome = self.router.confirm_draft(work_order_draft)
@@ -638,6 +668,11 @@ class BotexEarsApp:
         draft = self._pending_draft
         self._pending_draft = None
         if draft is None:
+            return
+        mcp_approval_id = str(draft.get("mcp_approval_id") or "").strip()
+        if mcp_approval_id:
+            self.router.confirm_mcp_tool(mcp_approval_id, cancel=True)
+            self.osd.post_hide()
             return
         LocalDeferredQueue(self.swarm_home / DEFERRED_QUEUE_FILENAME).append(
             {
@@ -926,6 +961,44 @@ class BotexEarsApp:
             self._speak_reply(reply)
             return
 
+        if intent.kind == IntentKind.WORK_ORDER and intent.local_action == "deep_research":
+            reply = intent.reply_text or outcome.detail or "Deep research zakończony."
+            if outcome.status == "answered":
+                self.earcons.play("success")
+                self.osd.post_card(
+                    OSDContractCard(
+                        state=VoiceEventName.DISPATCHED,
+                        title="Deep Research",
+                        body=reply,
+                        target_label=outcome.detail or "proposal",
+                        mode_label="research",
+                        sticky=True,
+                        dismissible=True,
+                    )
+                )
+                self._speak_reply(reply)
+            elif outcome.status == "offline":
+                self.earcons.play("offline")
+                self.osd.post_card(
+                    OSDContractCard(
+                        state=VoiceEventName.BUFFERED_OFFLINE,
+                        title="Deep Research — Offline",
+                        body=reply,
+                    )
+                )
+                self._speak_reply(reply)
+            else:
+                self.earcons.play("error")
+                self.osd.post_card(
+                    OSDContractCard(
+                        state=VoiceEventName.ERROR,
+                        title="Deep Research — Error",
+                        body=reply,
+                    )
+                )
+                self._speak_reply(reply)
+            return
+
         if intent.kind == IntentKind.STATUS_QUERY:
             answer = intent.status_answer or outcome.detail or "Status ready"
             spoken = (
@@ -976,6 +1049,24 @@ class BotexEarsApp:
                 self._speak_reply(
                     reply or f"Przygotowałem propozycję zlecenia dla {draft.target_harness}."
                 )
+            elif outcome.status == "mcp_proposal" and outcome.order_id:
+                self._pending_draft = {
+                    "mcp_approval_id": outcome.order_id,
+                    "goal": reply or outcome.detail,
+                }
+                self.earcons.play("success")
+                self.osd.post_card(
+                    OSDContractCard(
+                        state=VoiceEventName.CONTRACT,
+                        title="Potwierdzenie narzędzia MCP",
+                        body=reply or outcome.detail or outcome.order_id,
+                        target_label="mcp",
+                        mode_label="confirm",
+                        show_actions=True,
+                        order_id=outcome.order_id,
+                    )
+                )
+                self._speak_reply("Wymagane potwierdzenie narzędzia MCP.")
             elif outcome.status == "answered":
                 self.earcons.play("success")
                 threshold = sticky_char_threshold_from_env()

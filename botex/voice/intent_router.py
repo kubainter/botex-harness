@@ -429,6 +429,10 @@ _MEMORY_PROPOSAL_PREFIX_RE = re.compile(
     r"^\s*(?:zapami[eę]taj(?:\s*,?\s*[żz]e)?|remember(?:\s+that)?)\s+(.+)$",
     re.IGNORECASE,
 )
+_DEEP_RESEARCH_PREFIX_RE = re.compile(
+    r"^\s*(?:zr[oó]b\s+research|przeanalizuj\s+temat|deep\s+research)\s*(?:na\s+temat|o|:)?\s+(.+)$",
+    re.IGNORECASE,
+)
 
 
 def parse_voice_intent(
@@ -485,6 +489,26 @@ def parse_voice_intent(
                 raw_transcript_masked=masked,
                 language=language,
                 reply_text=proposal_text,
+            )
+
+    research_match = _DEEP_RESEARCH_PREFIX_RE.match(masked)
+    if research_match:
+        topic = mask_secrets(research_match.group(1).strip(" .,!?"))[:_GOAL_MAX_CHARS]
+        if topic:
+            return Intent(
+                kind=IntentKind.WORK_ORDER,
+                raw_transcript_masked=masked,
+                language=language,
+                local_action="deep_research",
+                reply_text=topic,
+                draft=WorkOrderDraft(
+                    order_id=_new_voice_order_id(),
+                    target_harness="botex",
+                    mode_request="readonly",
+                    goal=topic,
+                    workspace_id=workspace_id,
+                    repo_hint=workspace_id,
+                ),
             )
 
     if any(phrase in lowered for phrase in _STATUS_QUERY_PHRASES):
@@ -869,6 +893,83 @@ class VoiceIntentRouter:
         return DispatchOutcome(
             "error",
             detail=str(body.get("error") or "proposal_failed"),
+            http_status=status,
+        )
+
+    def submit_deep_research(
+        self,
+        topic: str,
+        *,
+        workspace_id: str = "",
+    ) -> Tuple[str, DispatchOutcome]:
+        """Dispatch a proposal-gated deep_research run over Edge loopback."""
+        masked = mask_secrets((topic or "").strip())
+        if not masked:
+            return "", DispatchOutcome("rejected", detail="empty_topic")
+        info = discover_edge_daemon(self._swarm_home)
+        if info is None:
+            return (
+                "Demon Edge jest offline — nie można uruchomić deep research.",
+                DispatchOutcome("offline", detail="edge_daemon_offline", http_status=503),
+            )
+        payload: Dict[str, Any] = {"topic": masked}
+        if workspace_id:
+            payload["workspace_id"] = workspace_id
+        try:
+            status, body = self._assistant_transport(info)(
+                "POST", "/assistant/deep-research", payload, {}
+            )
+        except Exception:
+            return (
+                "Demon Edge jest nieosiągalny.",
+                DispatchOutcome("offline", detail="loopback_unreachable", http_status=503),
+            )
+        if 200 <= status < 300 and body.get("ok"):
+            osd_summary = mask_secrets(str(body.get("osd_summary") or ""))[:400]
+            detail = str(body.get("artifact_ref") or "deep_research")
+            return osd_summary, DispatchOutcome("answered", detail=detail, http_status=status)
+        return (
+            "Nie udało się ukończyć deep research.",
+            DispatchOutcome(
+                "error",
+                detail=str(body.get("error") or "deep_research_failed"),
+                http_status=status,
+            ),
+        )
+
+    def confirm_mcp_tool(
+        self,
+        approval_id: str,
+        *,
+        cancel: bool = False,
+    ) -> DispatchOutcome:
+        """Confirm or cancel a pending mutating MCP tool proposal via Edge loopback."""
+        clean_id = (approval_id or "").strip()
+        if not clean_id:
+            return DispatchOutcome("rejected", detail="missing_approval_id")
+        info = discover_edge_daemon(self._swarm_home)
+        if info is None:
+            return DispatchOutcome("offline", detail="edge_daemon_offline", http_status=503)
+        payload: Dict[str, Any] = {"approval_id": clean_id}
+        if cancel:
+            payload["action"] = "cancel"
+        try:
+            status, body = self._assistant_transport(info)(
+                "POST", "/assistant/mcp-confirm", payload, {}
+            )
+        except Exception:
+            return DispatchOutcome("offline", detail="loopback_unreachable", http_status=503)
+        if 200 <= status < 300 and body.get("ok"):
+            return DispatchOutcome(
+                "cancelled" if cancel else "executed",
+                detail=mask_secrets(str(body.get("result_text") or body.get("status") or "")),
+                order_id=clean_id,
+                http_status=status,
+            )
+        return DispatchOutcome(
+            "rejected" if status == 409 else "error",
+            detail=str(body.get("error") or body.get("status") or "mcp_confirm_failed"),
+            order_id=clean_id,
             http_status=status,
         )
 
@@ -1433,6 +1534,12 @@ class VoiceIntentRouter:
                 return replace(intent, reply_text=reply, draft=outcome.proposed_draft), outcome
             return replace(intent, reply_text=reply), outcome
         draft = intent.draft
+        if intent.local_action == "deep_research":
+            reply, outcome = self.submit_deep_research(
+                intent.reply_text or intent.raw_transcript_masked,
+                workspace_id=ws_id,
+            )
+            return replace(intent, reply_text=reply), outcome
         if draft is None:  # defensive: WORK_ORDER/BACKLOG always carry a draft
             return intent, DispatchOutcome("error", detail="missing_draft")
         outcome = self.dispatch_draft(draft)

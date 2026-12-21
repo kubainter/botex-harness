@@ -3583,12 +3583,23 @@ class EdgeHostDaemon:
 
         self._assistant_lane = AssistantLaneRouter.from_env()
         self._voice_egress_policy = "local_only"
+        self._mcp_assistant: Any = None
         self._watch_subscribers: set[asyncio.Queue[Dict[str, Any]]] = set()
         self._watch_queue_max = _SWARM_WATCH_QUEUE_MAX
         self._watch_policy_cache: Optional[Dict[str, Any]] = None
         self._pending_watch_policy_reqs: Dict[str, asyncio.Future[Dict[str, Any]]] = {}
 
     # -- registry ------------------------------------------------------------
+
+    def _get_mcp_assistant(self) -> Any:
+        if self._mcp_assistant is None:
+            from botex.edge.mcp_assistant import MCPAssistantService
+
+            self._mcp_assistant = MCPAssistantService()
+            lane = getattr(self, "_assistant_lane", None)
+            if lane is not None:
+                lane.mcp_assistant = self._mcp_assistant
+        return self._mcp_assistant
 
     def load_registry(self) -> Dict[str, Any]:
         from botex.edge.workspaces import load_workspaces_registry
@@ -5016,6 +5027,107 @@ class EdgeHostDaemon:
                 )
                 code = 200 if res.get("ok") else 400
                 await _write_loopback_http_response(writer, code, res)
+                return
+
+            if method == "POST" and path_only.startswith("/assistant/deep-research"):
+                from botex.core.deep_research import run_deep_research
+
+                topic = str(body_obj.get("topic") or "").strip()
+                if not topic:
+                    await _write_loopback_http_response(
+                        writer, 400, {"ok": False, "error": "empty_topic"}
+                    )
+                    return
+                ws_id = str(body_obj.get("workspace_id") or "").strip() or (
+                    self.agents[0].workspace_id if self.agents else ""
+                )
+                agent = self._ws_agent_index.get(ws_id)
+                ws_root_str = str(getattr(agent, "workspace_root", "") or "")
+                if not ws_root_str:
+                    await _write_loopback_http_response(
+                        writer, 400, {"ok": False, "error": "workspace_not_found"}
+                    )
+                    return
+                ws_root_path = Path(ws_root_str)
+                proposal_db = ws_root_path / ".botex" / "memory" / ".truth_proposals.db"
+                raw_urls = body_obj.get("urls")
+                urls = (
+                    [str(u).strip() for u in raw_urls if str(u).strip()]
+                    if isinstance(raw_urls, list)
+                    else None
+                )
+                try:
+                    research_res = await asyncio.to_thread(
+                        run_deep_research,
+                        topic,
+                        workspace_root=ws_root_path,
+                        urls=urls,
+                        proposal_db_path=proposal_db,
+                    )
+                    await _write_loopback_http_response(
+                        writer,
+                        200,
+                        {
+                            "ok": True,
+                            "topic": research_res.topic,
+                            "slug": research_res.slug,
+                            "osd_summary": research_res.osd_summary,
+                            "spoken_summary": research_res.spoken_summary,
+                            "artifact_ref": research_res.artifact_ref,
+                            "proposal_id": research_res.proposal_id,
+                            "status": research_res.status,
+                            "citations": [
+                                {"title": c.title, "source": c.source, "snippet": c.snippet}
+                                for c in research_res.citations
+                            ],
+                        },
+                    )
+                except Exception as exc:
+                    await _write_loopback_http_response(
+                        writer, 500, {"ok": False, "error": type(exc).__name__}
+                    )
+                return
+
+            if method == "GET" and path_only.startswith("/assistant/mcp-pending"):
+                svc = self._get_mcp_assistant()
+                await _write_loopback_http_response(
+                    writer, 200, {"ok": True, "pending": svc.list_pending_proposals()}
+                )
+                return
+
+            if method == "POST" and path_only.startswith("/assistant/mcp-confirm"):
+                svc = self._get_mcp_assistant()
+                approval_id = str(body_obj.get("approval_id") or "").strip()
+                if not approval_id:
+                    await _write_loopback_http_response(
+                        writer, 400, {"ok": False, "error": "missing_approval_id"}
+                    )
+                    return
+                if str(body_obj.get("action") or "").strip().lower() == "cancel":
+                    cancelled = svc.cancel_proposal(approval_id)
+                    await _write_loopback_http_response(
+                        writer,
+                        200 if cancelled else 409,
+                        {"ok": cancelled, "status": "cancelled" if cancelled else "rejected"},
+                    )
+                    return
+                outcome = await svc.confirm_tool(approval_id)
+                code = (
+                    200
+                    if outcome.status == "executed"
+                    else (409 if outcome.status == "rejected" else 502)
+                )
+                await _write_loopback_http_response(
+                    writer,
+                    code,
+                    {
+                        "ok": outcome.status == "executed",
+                        "status": outcome.status,
+                        "tool_name": outcome.tool_name,
+                        "result_text": outcome.result_text,
+                        "error": outcome.error,
+                    },
+                )
                 return
 
             if method == "GET" and path_only.startswith("/assistant/events"):
