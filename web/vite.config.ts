@@ -24,7 +24,7 @@ export default defineConfig({
         start_url: '/',
         scope: '/',
         // @ts-ignore
-        version: '2.2.6',
+        version: '2.3.0',
         icons: [
           {
             src: '/icon-192.png',
