@@ -11,6 +11,7 @@ Implements the thread-safe `TransientOSD` contract (`post_card`, `post_hide`,
 
 from __future__ import annotations
 
+import collections
 import importlib.util
 import json
 import logging
@@ -20,17 +21,21 @@ import queue
 import sys
 import threading
 import time
-from typing import Any, Callable, Dict, Optional
+import webbrowser
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional
 
 from botex.voice.hud_assets import build_hud_html
 from botex.voice.osd_tk import (
     DEFAULT_AUTO_HIDE_MS,
     ERROR_MAX_DWELL_MS,
+    WS_EX_NOACTIVATE,
     OSDStateMachine,
     TransientOSD,
     apply_noactivate_exstyle,
     should_card_stay_sticky,
 )
+from botex.voice.swarm_watch import build_safe_pwa_url
 from botex.voice.types import OSDContractCard, VoiceEventName
 
 log = logging.getLogger(__name__)
@@ -68,6 +73,8 @@ PILL_WIDTH = 280
 PILL_HEIGHT = 48
 CARD_WIDTH = 432
 CARD_HEIGHT = 216
+DRAWER_WIDTH = CARD_WIDTH
+DRAWER_MAX_HEIGHT = 520
 OSD_WINDOW_BG_HEX = "#0b1120"  # matches the in-page HUD surface color
 
 HUD_WIDTH = CARD_WIDTH
@@ -79,8 +86,11 @@ DWMWA_WINDOW_CORNER_PREFERENCE = 33
 DWMWCP_ROUND = 2
 DWMWA_BORDER_COLOR = 34
 DWMWA_COLOR_NONE = 0xFFFFFFFE
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
 _SWP_NOZORDER = 0x0004
 _SWP_NOACTIVATE = 0x0010
+_SWP_FRAMECHANGED = 0x0020
 _DEFAULT_LEVEL_PUSH_INTERVAL_S = 1.0 / 30.0
 
 DEFAULT_HOVER_DWELL_MS = 180
@@ -189,6 +199,83 @@ def apply_click_through_exstyle(hwnd: int, *, click_through: bool, user32: Any =
     return updated
 
 
+class TurnHistoryRing:
+    """Thread-safe RAM-only ring buffer of the latest conversation turns (Plan 129)."""
+
+    def __init__(self, maxlen: int = 20) -> None:
+        self._maxlen = max(1, int(maxlen))
+        self._lock = threading.Lock()
+        self._items: "collections.deque[Dict[str, str]]" = collections.deque(maxlen=self._maxlen)
+
+    def append(
+        self,
+        role: str,
+        text: str,
+        *,
+        tier: str = "",
+        ts_iso: Optional[str] = None,
+    ) -> Dict[str, str]:
+        norm_role = "user" if str(role or "").strip().lower() == "user" else "assistant"
+        entry = {
+            "role": norm_role,
+            "text": str(text or ""),
+            "ts_iso": ts_iso or datetime.now(timezone.utc).isoformat(),
+            "tier": str(tier or "").strip().lower()[:16],
+        }
+        with self._lock:
+            self._items.append(entry)
+        return dict(entry)
+
+    def snapshot(self) -> List[Dict[str, str]]:
+        with self._lock:
+            return [dict(item) for item in self._items]
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+
+
+def apply_interactive_focus_exstyle(
+    hwnd: int,
+    *,
+    interactive: bool,
+    user32: Any = None,
+) -> int:
+    """Two-mode Win32 focus controller for the WebView2 HUD (Plan 129 / Arena R1).
+
+    - ``interactive=True`` clears ``WS_EX_NOACTIVATE`` and ``WS_EX_TRANSPARENT``
+      so the text follow-up input can receive keyboard focus, then calls
+      ``SetForegroundWindow(hwnd)``.
+    - ``interactive=False`` immediately restores ``WS_EX_NOACTIVATE`` so passive
+      notifications never steal focus.
+    """
+    if user32 is None:
+        if sys.platform != "win32":
+            return 0
+        import ctypes
+
+        user32 = ctypes.windll.user32
+    current = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE))
+    if interactive:
+        updated = (current | WS_EX_LAYERED) & ~(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)
+    else:
+        updated = current | WS_EX_NOACTIVATE
+    user32.SetWindowLongW(hwnd, GWL_EXSTYLE, updated)
+    if hasattr(user32, "SetWindowPos"):
+        user32.SetWindowPos(
+            hwnd,
+            0,
+            0,
+            0,
+            0,
+            0,
+            _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOZORDER | _SWP_FRAMECHANGED | _SWP_NOACTIVATE,
+        )
+    if interactive and hasattr(user32, "SetForegroundWindow"):
+        user32.SetForegroundWindow(hwnd)
+    return updated
+
+
 def compute_hud_geometry(
     mode: str,
     *,
@@ -201,10 +288,13 @@ def compute_hud_geometry(
     """Compute `(x, y, w, h)` for the physical HUD window in `mode`.
 
     `pill` maps to the floating pill (280x48); `card` maps to the morphing
-    card (432 x measured surface height). `screen_w`/`position` only matter
-    when no explicit anchor is provided.
+    card (432 x measured surface height); `drawer` expands up to
+    `DRAWER_MAX_HEIGHT` (520px).
     """
-    if mode == "card":
+    if mode == "drawer":
+        w = DRAWER_WIDTH
+        h = max(CARD_HEIGHT, min(DRAWER_MAX_HEIGHT, int(surface_height or DRAWER_MAX_HEIGHT)))
+    elif mode == "card":
         w = CARD_WIDTH
         h = max(PILL_HEIGHT, int(surface_height or CARD_HEIGHT))
     else:
@@ -463,6 +553,10 @@ class _HudJsApi:
         on_dismiss: Optional[Callable[[], None]] = None,
         on_toggle_pin: Optional[Callable[[], bool]] = None,
         on_copy_body: Optional[Callable[[], bool]] = None,
+        on_toggle_drawer: Optional[Callable[[], bool]] = None,
+        on_request_input_focus: Optional[Callable[[bool], None]] = None,
+        on_submit_text: Optional[Callable[[str], None]] = None,
+        on_open_pwa: Optional[Callable[[], bool]] = None,
     ) -> None:
         self._on_confirm = on_confirm
         self._on_backlog = on_backlog
@@ -472,6 +566,10 @@ class _HudJsApi:
         self._on_dismiss = on_dismiss
         self._on_toggle_pin = on_toggle_pin
         self._on_copy_body = on_copy_body
+        self._on_toggle_drawer = on_toggle_drawer
+        self._on_request_input_focus = on_request_input_focus
+        self._on_submit_text = on_submit_text
+        self._on_open_pwa = on_open_pwa
 
     def confirm(self) -> None:
         if self._on_confirm is not None:
@@ -507,6 +605,27 @@ class _HudJsApi:
             return bool(self._on_copy_body())
         return False
 
+    def toggle_drawer(self) -> bool:
+        if self._on_toggle_drawer is not None:
+            return bool(self._on_toggle_drawer())
+        return False
+
+    def request_input_focus(self, active: bool) -> None:
+        if self._on_request_input_focus is not None:
+            self._on_request_input_focus(bool(active))
+
+    def submit_text(self, text: str) -> None:
+        if self._on_request_input_focus is not None:
+            self._on_request_input_focus(False)
+        cleaned = str(text or "").strip()
+        if cleaned and self._on_submit_text is not None:
+            self._on_submit_text(cleaned)
+
+    def open_pwa(self) -> bool:
+        if self._on_open_pwa is not None:
+            return bool(self._on_open_pwa())
+        return False
+
 
 class WebViewOSD:
     """Thread-safe Windows 11 WebView2 Voice OSD implementing the `TransientOSD` contract."""
@@ -527,6 +646,9 @@ class WebViewOSD:
         webview_module: Any = None,
         level_interval_s: float = _DEFAULT_LEVEL_PUSH_INTERVAL_S,
         monotonic: Callable[[], float] = time.monotonic,
+        on_submit_text: Optional[Callable[[str], None]] = None,
+        pwa_base_url: str = "",
+        history_maxlen: int = 20,
     ) -> None:
         self.sm = OSDStateMachine()
         self.auto_hide_ms = max(0, int(auto_hide_ms))
@@ -534,6 +656,11 @@ class WebViewOSD:
         self._on_backlog = on_backlog
         self._on_cancel = on_cancel
         self._on_trigger_listen = on_trigger_listen
+        self._on_submit_text = on_submit_text
+        self._pwa_base_url = str(pwa_base_url or "").strip()
+        self.history_ring = TurnHistoryRing(maxlen=history_maxlen)
+        self._drawer_open: bool = False
+        self._input_focused: bool = False
         self._tts_badge = (
             "PIPER" if tts_badge is None else (str(tts_badge).strip().upper()[:16] or "MUTE")
         )
@@ -605,7 +732,42 @@ class WebViewOSD:
         self._queue.put(("speaking", bool(active)))
 
     def post_hide(self) -> None:
+        self._drawer_open = False
+        self.set_interactive_focus(False)
         self._queue.put(("hide", None))
+
+    def set_interactive_focus(self, active: bool, *, user32: Any = None) -> None:
+        """Toggle Win32 ``WS_EX_NOACTIVATE`` safely for drawer text input."""
+        want = bool(active)
+        self._input_focused = want
+        if not self._hwnd:
+            return
+        try:
+            apply_interactive_focus_exstyle(self._hwnd, interactive=want, user32=user32)
+        except Exception:
+            log.debug("interactive focus toggle failed", exc_info=True)
+
+    def toggle_drawer(self, *, force_open: Optional[bool] = None) -> bool:
+        self._drawer_open = (not self._drawer_open) if force_open is None else bool(force_open)
+        if not self._drawer_open:
+            self.set_interactive_focus(False)
+        self._queue.put(("drawer", self._drawer_open))
+        return self._drawer_open
+
+    def push_history_turn(self, role: str, text: str, *, tier: str = "") -> Dict[str, str]:
+        entry = self.history_ring.append(role, text, tier=tier)
+        self._queue.put(("history", self.history_ring.snapshot()))
+        return entry
+
+    def open_pwa(self) -> bool:
+        base = self._pwa_base_url or os.environ.get("BOTEX_PWA_URL", "")
+        url = build_safe_pwa_url(base, "#/chat")
+        if not url or not (url.startswith("https://") or url.startswith("http://")):
+            return False
+        try:
+            return bool(webbrowser.open(url))
+        except Exception:
+            return False
 
     def post_shutdown(self) -> None:
         self._stop_event.set()
@@ -781,9 +943,35 @@ class WebViewOSD:
                 surface_height = max(0, int(float(height_raw)))
             except (TypeError, ValueError):
                 return
-            mode = "card" if str(mode_raw) == "card" else "pill"
+            mode_s = str(mode_raw)
+            mode = mode_s if mode_s in ("pill", "card", "drawer") else "pill"
             self._queue_surface_resize(mode, surface_height=surface_height)
+        elif kind == "drawer":
+            is_open = bool(payload)
+            if is_open:
+                self._set_click_through(False)
+                self._cancel_hide_timer()
+                try:
+                    win.show()
+                except Exception:
+                    pass
+                self._queue_surface_resize("drawer", surface_height=DRAWER_MAX_HEIGHT)
+            hist_json = json.dumps(self.history_ring.snapshot(), ensure_ascii=False)
+            flag = "true" if is_open else "false"
+            try:
+                win.evaluate_js(
+                    f"window.botexHud && window.botexHud.setDrawerOpen({flag}, {hist_json})"
+                )
+            except Exception:
+                log.debug("webview evaluate_js(setDrawerOpen) failed", exc_info=True)
+        elif kind == "history":
+            hist_json = json.dumps(payload or [], ensure_ascii=False)
+            try:
+                win.evaluate_js(f"window.botexHud && window.botexHud.setHistory({hist_json})")
+            except Exception:
+                log.debug("webview evaluate_js(setHistory) failed", exc_info=True)
         elif kind == "hide":
+            self.set_interactive_focus(False)
             self._set_click_through(True)
             try:
                 win.evaluate_js("window.botexHud && window.botexHud.hide()")
@@ -937,6 +1125,10 @@ class WebViewOSD:
             on_dismiss=self.post_hide,
             on_toggle_pin=self.toggle_pin,
             on_copy_body=self.copy_active_body,
+            on_toggle_drawer=self.toggle_drawer,
+            on_request_input_focus=self.set_interactive_focus,
+            on_submit_text=self._on_submit_text,
+            on_open_pwa=self.open_pwa,
         )
         html_doc = build_hud_html(tts_badge=self._tts_badge)
         self._window = wv.create_window(

@@ -534,6 +534,95 @@ def log_run(
     return entry
 
 
+_VALID_VOICE_INTENTS_MAP: Dict[str, str] = {
+    "CONVERSATION": "CONVERSATION",
+    "STATUS_QUERY": "STATUS_QUERY",
+    "BACKLOG": "BACKLOG",
+    "WORK_ORDER": "WORK_ORDER",
+    "LOCAL_ACTION": "LOCAL_ACTION",
+    "REJECTED": "REJECTED",
+}
+
+_VALID_VOICE_TIERS_MAP: Dict[str, str] = {
+    "local": "local",
+    "cloud": "cloud",
+    "offline": "offline",
+}
+
+_VALID_VOICE_ESCALATED_MAP: Dict[str, str] = {
+    "": "",
+    "ineligible": "ineligible",
+    "probe_unhealthy": "probe_unhealthy",
+    "pre_delta_timeout": "pre_delta_timeout",
+    "pre_delta_error": "pre_delta_error",
+    "explicit_cloud": "explicit_cloud",
+}
+
+_VALID_VOICE_FEEDBACK_MAP: Dict[str, str] = {
+    "": "",
+    "accept": "accept",
+    "retry": "retry",
+    "cancel": "cancel",
+}
+
+
+def _safe_ms(val: Any) -> Optional[int]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = int(round(float(val)))
+    except (TypeError, ValueError):
+        return None
+    return num if num >= 0 else None
+
+
+def record_voice_span(
+    *,
+    intent_kind: str = "CONVERSATION",
+    tier: str = "cloud",
+    local_model: str = "",
+    stt_ms: Optional[float] = None,
+    ttfb_ms: Optional[float] = None,
+    tts_ms: Optional[float] = None,
+    barge_in: bool = False,
+    escalated_reason: str = "",
+    shadow_local_ttfb_ms: Optional[float] = None,
+    shadow_local_ok: Optional[bool] = None,
+    feedback: str = "",
+    ts: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Append a privacy-safe Layer A voice telemetry row to ``.agent_analytics.jsonl``.
+
+    Strictly allowlists numeric/enum fields — raw transcripts, prompts, and
+    model replies are intentionally unsupported and never persisted.
+    """
+    model_id = str(local_model or "").strip().replace("\\", "/").split("/")[-1][:120]
+    flat_model = re.sub(r"[\r\n]+", " ", model_id)
+    entry: Dict[str, Any] = {
+        "event": "voice_turn",
+        "ts": ts or datetime.now(timezone.utc).isoformat(),
+        "intent_kind": _VALID_VOICE_INTENTS_MAP.get(
+            str(intent_kind or "").strip().upper(), "CONVERSATION"
+        ),
+        "tier": _VALID_VOICE_TIERS_MAP.get(str(tier or "").strip().lower(), "cloud"),
+        "local_model": coerce_text(mask_secrets(flat_model))[:64] if flat_model else "",
+        "stt_ms": _safe_ms(stt_ms),
+        "ttfb_ms": _safe_ms(ttfb_ms),
+        "tts_ms": _safe_ms(tts_ms),
+        "barge_in": bool(barge_in),
+        "escalated_reason": _VALID_VOICE_ESCALATED_MAP.get(
+            str(escalated_reason or "").strip().lower(), ""
+        ),
+        "feedback": _VALID_VOICE_FEEDBACK_MAP.get(str(feedback or "").strip().lower(), ""),
+    }
+    if shadow_local_ttfb_ms is not None:
+        entry["shadow_local_ttfb_ms"] = _safe_ms(shadow_local_ttfb_ms)
+    if shadow_local_ok is not None:
+        entry["shadow_local_ok"] = bool(shadow_local_ok)
+    _append_ledger(entry)
+    return entry
+
+
 def _effective_record_cost_usd(
     record: Dict[str, Any],
     prov_cfgs: Optional[Dict[str, Dict[str, Any]]] = None,

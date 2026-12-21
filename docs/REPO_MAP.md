@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 110 Python modules (`server.py` + `botex/`), 161 test files (`tests/`).
+- **Codebase footprint:** 111 Python modules (`server.py` + `botex/`), 163 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -29,10 +29,10 @@ targeted + integration tests.
 | `botex.server.config` | `botex/server/config.py` | 32 | 35 |
 | `botex.memory` | `botex/memory/__init__.py` | 13 | 30 |
 | `botex.memory.memory` | `botex/memory/memory.py` | 12 | 7 |
+| `botex.providers.analytics` | `botex/providers/analytics.py` | 12 | 10 |
 | `botex.providers` | `botex/providers/__init__.py` | 10 | 21 |
-| `botex.providers.analytics` | `botex/providers/analytics.py` | 10 | 9 |
+| `botex.providers.providers` | `botex/providers/providers.py` | 10 | 14 |
 | `botex.skills.skills` | `botex/skills/skills.py` | 10 | 2 |
-| `botex.providers.providers` | `botex/providers/providers.py` | 9 | 14 |
 | `botex.providers.denylist` | `botex/providers/denylist.py` | 8 | 6 |
 | `botex.providers.rate_limiter` | `botex/providers/rate_limiter.py` | 8 | 3 |
 | `botex.voice.types` | `botex/voice/types.py` | 8 | 10 |
@@ -43,7 +43,7 @@ targeted + integration tests.
 | Domain | Depends On |
 |---|---|
 | `botex.core` | `botex.edge`, `botex.memory`, `botex.ops`, `botex.providers`, `botex.server`, `botex.skills`, `botex.tools` |
-| `botex.edge` | `botex.core`, `botex.ops`, `botex.server`, `botex.skills`, `botex.tools`, `botex.voice`, `root` |
+| `botex.edge` | `botex.core`, `botex.ops`, `botex.providers`, `botex.server`, `botex.skills`, `botex.tools`, `botex.voice`, `root` |
 | `botex.mcp_bridge` | `root` |
 | `botex.memory` | `botex.ops`, `botex.server`, `botex.tools`, `root` |
 | `botex.ops` | `botex.core`, `botex.memory`, `botex.providers`, `botex.server`, `botex.skills`, `botex.tools`, `root` |
@@ -86,6 +86,7 @@ targeted + integration tests.
 |---|---|---|
 | `botex/edge/__init__.py` | — | `test_edge_brief_sync.py`, `test_edge_cli_daemon.py`, `test_edge_credentials.py`, `test_edge_delegation.py`, +4 more |
 | `botex/edge/adapters.py` | `HarnessLimitsCollector`, `HarnessInventoryService`, `EpochCheckpointManager`, `normalize_limits_payload`, `discover_local_harnesses`, `check_harness_eligible`, `+6 more` | `test_edge_argv_dispatch.py`, `test_edge_harness_limits.py`, `test_edge_persona_injection.py`, `test_groq_cloudflare_providers.py`, +2 more |
+| `botex/edge/assistant_lane.py` | `LocalLaneConfig`, `HealthProbeCache`, `AssistantLaneRouter` | `test_edge_assistant_lane.py` |
 | `botex/edge/credentials.py` | `get_edge_credentials_dir`, `validate_credential_id`, `edge_token_path`, `extract_token_jti`, `save_edge_token`, `load_edge_token`, `+3 more` | `test_edge_cli_daemon.py`, `test_edge_credentials.py`, `test_edge_integration.py`, `test_edge_qos_daemon.py`, +1 more |
 | `botex/edge/delegation.py` | `DelegationError`, `EdgeSkillSpec`, `EdgeDelegationPolicy`, `EdgeDelegationHandler`, `validate_params`, `verify_skill_digest` | `test_edge_delegation.py` |
 | `botex/edge/host_os_driver.py` | `SingleInstanceLockError`, `SingleInstanceLock`, `WindowsJobGuard`, `HostOSDriver`, `default_swarm_home`, `kill_posix_process_group`, `+7 more` | `test_edge_runner.py`, `test_host_os_driver.py` |
@@ -140,7 +141,7 @@ targeted + integration tests.
 |---|---|---|
 | `botex/providers/__init__.py` | — | `test_analytics.py`, `test_botex.py`, `test_catalog.py`, `test_catalog_drift_integration.py`, +17 more |
 | `botex/providers/adapters/__init__.py` | — | — |
-| `botex/providers/analytics.py` | `is_free_model`, `calculate_cost_usd`, `load_analytics`, `save_analytics`, `log_run`, `check_budget_limit`, `+6 more` | `test_analytics.py`, `test_botex.py`, `test_catalog.py`, `test_groq_cloudflare_providers.py`, +5 more |
+| `botex/providers/analytics.py` | `is_free_model`, `calculate_cost_usd`, `load_analytics`, `save_analytics`, `log_run`, `record_voice_span`, `+7 more` | `test_analytics.py`, `test_botex.py`, `test_catalog.py`, `test_edge_assistant_lane.py`, +6 more |
 | `botex/providers/attribution.py` | `normalize_record`, `normalize_records`, `reconstruct_fallback_chains`, `summarize_attribution` | `test_provider_attribution.py` |
 | `botex/providers/benchmarks.py` | `fetch_openrouter_benchmarks`, `get_recommended_models`, `estimate_task_tier`, `normalize_task_tier`, `resolve_tier_profile` | `test_challenger_m5_empiric.py`, `test_integration.py`, `test_nvidia_streaming.py`, `test_recommend_models_multiprovider.py`, +3 more |
 | `botex/providers/catalog.py` | `ModelMetadata`, `ModelCatalog`, `get_consolidated_models`, `get_free_tier_failover_candidates`, `sync_provider_catalogs`, `compute_config_drift` | `test_catalog.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_catalog_sync.py`, +12 more |
@@ -195,21 +196,21 @@ targeted + integration tests.
 | File | Key Public Symbols | Tests |
 |---|---|---|
 | `botex/voice/__init__.py` | `VoiceEnvironmentError`, `check_voice_environment`, `require_voice_environment` | `test_botex_ears_stt.py` |
-| `botex/voice/app.py` | `BotexEarsApp`, `configure_voice_logging`, `get_foreground_window_title`, `run_doctor`, `cli_ears` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_duplex_voice.py`, `test_swarm_watch.py`, +3 more |
+| `botex/voice/app.py` | `BotexEarsApp`, `configure_voice_logging`, `get_foreground_window_title`, `run_doctor`, `cli_ears` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_duplex_voice.py`, `test_hud_history_drawer.py`, +4 more |
 | `botex/voice/audio_devices.py` | `AudioDeviceInfo`, `normalize_direction`, `clean_device_text`, `format_selection_key`, `is_default_selection`, `query_audio_devices`, `+7 more` | `test_botex_ears_ui.py`, `test_voice_capture_rms.py`, `test_voice_quick_settings.py` |
 | `botex/voice/capture.py` | `AudioCaptureRing`, `MicrophoneRecorder`, `compute_rms_level`, `preprocess_audio_for_stt` | `test_botex_ears_stt.py`, `test_voice_capture_rms.py`, `test_voice_earcons.py` |
 | `botex/voice/duplex.py` | `DuplexPolicy`, `SentenceStreamBuffer`, `EchoGate`, `TTSQueuePlayer`, `MultiTurnWindow`, `VADDecision`, `+2 more` | `test_duplex_voice.py` |
 | `botex/voice/earcons.py` | `EarconPlayer`, `normalize_earcon_name`, `synthesize_earcon_pcm`, `earcons_enabled_from_env` | `test_voice_earcons.py` |
-| `botex/voice/hud_assets.py` | `build_hud_html` | `test_voice_osd_webview.py` |
-| `botex/voice/intent_router.py` | `LoopbackDaemonInfo`, `DaemonProbe`, `DispatchOutcome`, `ResourceCheck`, `LocalDeferredQueue`, `VoiceIntentRouter`, `+4 more` | `test_botex_ears.py`, `test_botex_ears_router.py`, `test_duplex_voice.py`, `test_swarm_watch.py`, +3 more |
-| `botex/voice/osd_tk.py` | `OSDStateMachine`, `TransientOSD`, `sticky_char_threshold_from_env`, `should_card_stay_sticky`, `hex_to_colorref`, `resolve_toplevel_hwnd`, `+2 more` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_swarm_watch.py`, `test_voice_osd_webview.py` |
-| `botex/voice/osd_webview.py` | `WindowRegionController`, `HoverPeekController`, `WebViewOSD`, `normalize_osd_backend`, `normalize_osd_position`, `probe_webview2_environment`, `+5 more` | `test_botex_ears_ui.py`, `test_voice_osd_webview.py` |
+| `botex/voice/hud_assets.py` | `build_hud_html` | `test_hud_history_drawer.py`, `test_voice_osd_webview.py` |
+| `botex/voice/intent_router.py` | `LoopbackDaemonInfo`, `DaemonProbe`, `DispatchOutcome`, `ResourceCheck`, `LocalDeferredQueue`, `VoiceIntentRouter`, `+4 more` | `test_botex_ears.py`, `test_botex_ears_router.py`, `test_duplex_voice.py`, `test_hud_history_drawer.py`, +4 more |
+| `botex/voice/osd_tk.py` | `OSDStateMachine`, `TransientOSD`, `sticky_char_threshold_from_env`, `should_card_stay_sticky`, `hex_to_colorref`, `resolve_toplevel_hwnd`, `+2 more` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_hud_history_drawer.py`, `test_swarm_watch.py`, +1 more |
+| `botex/voice/osd_webview.py` | `TurnHistoryRing`, `WindowRegionController`, `HoverPeekController`, `WebViewOSD`, `normalize_osd_backend`, `normalize_osd_position`, `+7 more` | `test_botex_ears_ui.py`, `test_hud_history_drawer.py`, `test_voice_osd_webview.py` |
 | `botex/voice/quick_settings_assets.py` | `build_quick_settings_html` | `test_voice_quick_settings.py` |
 | `botex/voice/quick_settings_webview.py` | `QuickSettingsPopover`, `compute_popover_geometry`, `serialize_devices_for_ui` | `test_voice_quick_settings.py` |
 | `botex/voice/stt.py` | `STTModelUnavailableError`, `STTConfig`, `WhisperSTT`, `normalize_stt_languages`, `build_initial_prompt`, `evaluate_hallucination_gates` | `test_botex_ears_stt.py` |
 | `botex/voice/swarm_watch.py` | `SwarmWatchPolicy`, `SwarmWatchEvent`, `SwarmWatchDecision`, `SwarmWatchFilter`, `is_in_quiet_hours`, `sanitize_deep_link_hash`, `+1 more` | `test_swarm_watch.py` |
 | `botex/voice/tray_win32.py` | `TrayMenuItem`, `TrayBackend`, `Win32TrayController` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_duplex_voice.py`, `test_swarm_watch.py`, +1 more |
-| `botex/voice/triggers.py` | `HotkeyRegistrationError`, `HotkeyBinding`, `Win32HotkeyAPI`, `HotkeyTrigger`, `WakeWordDetectorProtocol`, `OpenWakeWordAdapter`, `+2 more` | `test_botex_ears.py`, `test_botex_ears_stt.py`, `test_duplex_voice.py`, `test_voice_osd_webview.py` |
+| `botex/voice/triggers.py` | `HotkeyRegistrationError`, `HotkeyBinding`, `Win32HotkeyAPI`, `HotkeyTrigger`, `WakeWordDetectorProtocol`, `OpenWakeWordAdapter`, `+3 more` | `test_botex_ears.py`, `test_botex_ears_stt.py`, `test_duplex_voice.py`, `test_hud_history_drawer.py`, +1 more |
 | `botex/voice/tts_piper.py` | `PiperVoiceTTS`, `HybridVoiceTTS`, `normalize_tts_backend`, `default_piper_model_path`, `probe_piper_environment` | `test_voice_tts_hybrid.py` |
 | `botex/voice/tts_win32.py` | `Win32SapiTTS` | `test_botex_ears_ui.py` |
 | `botex/voice/types.py` | `ActivationMode`, `TriggerKind`, `VoiceEventName`, `IntentKind`, `TriggerEvent`, `STTResult`, `+5 more` | `test_botex_ears.py`, `test_botex_ears_router.py`, `test_botex_ears_stt.py`, `test_botex_ears_ui.py`, +6 more |

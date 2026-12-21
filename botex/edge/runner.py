@@ -3579,6 +3579,9 @@ class EdgeHostDaemon:
         self._orders_idem_locks: Dict[str, asyncio.Lock] = {}
         self._pending_assistant_chats: Dict[str, Dict[str, Any]] = {}
         self._assistant_chat_timeout_s = _ASSISTANT_CHAT_TIMEOUT_S
+        from botex.edge.assistant_lane import AssistantLaneRouter
+
+        self._assistant_lane = AssistantLaneRouter.from_env()
         self._watch_subscribers: set[asyncio.Queue[Dict[str, Any]]] = set()
         self._watch_queue_max = _SWARM_WATCH_QUEUE_MAX
         self._watch_policy_cache: Optional[Dict[str, Any]] = None
@@ -4447,9 +4450,20 @@ class EdgeHostDaemon:
             self.agents[0].workspace_id if self.agents else ""
         )
         agent = self._ws_agent_index.get(ws_id)
+        cloud_online = (
+            not self._draining
+            and agent is not None
+            and agent._ws is not None
+            and bool(agent._session_established)
+        )
+        stream_requested = bool(body_obj.get("stream")) or bool(accept_sse)
+        lane_active = (
+            getattr(getattr(self, "_assistant_lane", None), "config", None) is not None
+            and self._assistant_lane.config.mode == "active"
+        )
         # Voice turns are never spooled: without a hand-shaked live session the
-        # caller gets an immediate offline answer instead of a queued replay.
-        if self._draining or agent is None or agent._ws is None or not agent._session_established:
+        # caller gets an immediate offline answer unless local Tier-0 lane is active.
+        if not cloud_online and not (stream_requested and lane_active):
             self._record_voice_turn_audit(
                 "",
                 dict(_ASSISTANT_OFFLINE_REPLY),
@@ -4460,7 +4474,7 @@ class EdgeHostDaemon:
             )
             await _write_loopback_http_response(writer, 503, dict(_ASSISTANT_OFFLINE_REPLY))
             return
-        ws = agent._ws
+        ws = agent._ws if agent is not None else None
         raw_sid = body_obj.get("session_id")
         session_id = sanitize_identifier(raw_sid) if isinstance(raw_sid, str) else ""
         raw_locale = body_obj.get("locale")
@@ -4469,7 +4483,7 @@ class EdgeHostDaemon:
             if isinstance(raw_locale, str) and _ASSISTANT_LOCALE_RE.fullmatch(raw_locale.strip())
             else _ASSISTANT_DEFAULT_LOCALE
         )
-        stream_requested = bool(body_obj.get("stream")) or bool(accept_sse)
+        intent_kind = str(body_obj.get("intent_kind") or "CONVERSATION").strip().upper()
         request_id = str(uuid.uuid4())
         fut: asyncio.Future[Dict[str, Any]] = asyncio.get_running_loop().create_future()
         stream_q: Optional[asyncio.Queue[Optional[Dict[str, Any]]]] = (
@@ -4498,7 +4512,16 @@ class EdgeHostDaemon:
         if stream_requested and stream_q is not None:
             try:
                 await self._stream_loopback_assistant_chat(
-                    writer, agent, ws, frame, entry, stream_q, session_id, t0
+                    writer,
+                    agent,
+                    ws,
+                    frame,
+                    entry,
+                    stream_q,
+                    session_id,
+                    t0,
+                    intent_kind=intent_kind,
+                    cloud_online=cloud_online,
                 )
             finally:
                 self._pending_assistant_chats.pop(request_id, None)
@@ -4532,18 +4555,31 @@ class EdgeHostDaemon:
         stream_q: "asyncio.Queue[Optional[Dict[str, Any]]]",
         session_id: str,
         t0: float,
+        *,
+        intent_kind: str = "CONVERSATION",
+        cloud_online: bool = True,
     ) -> None:
-        """Stream ``assistant_chat_delta`` / ``done`` / ``error`` frames over loopback SSE."""
-        try:
-            await agent._send_json(ws, frame, priority=QOS_PRIORITY_CONTROL)
-        except Exception:
-            self._record_voice_turn_audit(
-                str(frame.get("request_id") or ""),
-                dict(_ASSISTANT_OFFLINE_REPLY),
-                entry,
-            )
-            await _write_loopback_http_response(writer, 503, dict(_ASSISTANT_OFFLINE_REPLY))
-            return
+        """Stream assistant chat deltas/done/error over loopback SSE via AssistantLaneRouter."""
+        lane = getattr(self, "_assistant_lane", None)
+        use_lane = lane is not None and getattr(getattr(lane, "config", None), "mode", "off") in (
+            "shadow",
+            "active",
+        )
+
+        if not use_lane:
+            if not cloud_online or agent is None or ws is None:
+                await _write_loopback_http_response(writer, 503, dict(_ASSISTANT_OFFLINE_REPLY))
+                return
+            try:
+                await agent._send_json(ws, frame, priority=QOS_PRIORITY_CONTROL)
+            except Exception:
+                self._record_voice_turn_audit(
+                    str(frame.get("request_id") or ""),
+                    dict(_ASSISTANT_OFFLINE_REPLY),
+                    entry,
+                )
+                await _write_loopback_http_response(writer, 503, dict(_ASSISTANT_OFFLINE_REPLY))
+                return
 
         sse_headers = (
             "HTTP/1.1 200 OK\r\n"
@@ -4555,75 +4591,103 @@ class EdgeHostDaemon:
         writer.write(sse_headers.encode("ascii"))
         await writer.drain()
 
-        deadline = t0 + self._assistant_chat_timeout_s
-        audit_timeout = {"ok": False, "error": "assistant_timeout"}
-        while True:
-            rem = deadline - time.monotonic()
-            if rem <= 0.0:
-                self._record_voice_turn_audit(
-                    str(frame.get("request_id") or ""), audit_timeout, entry
-                )
-                err_data = json.dumps({"ok": False, "error": "assistant_timeout"})
-                writer.write(f"event: error\ndata: {err_data}\n\n".encode("utf-8"))
-                await writer.drain()
+        async def _cloud_stream():
+            if not cloud_online or agent is None or ws is None:
+                yield {"event": "error", "data": dict(_ASSISTANT_OFFLINE_REPLY)}
                 return
-            try:
-                item = await asyncio.wait_for(stream_q.get(), timeout=rem)
-            except asyncio.TimeoutError:
-                self._record_voice_turn_audit(
-                    str(frame.get("request_id") or ""), audit_timeout, entry
-                )
-                err_data = json.dumps({"ok": False, "error": "assistant_timeout"})
-                writer.write(f"event: error\ndata: {err_data}\n\n".encode("utf-8"))
-                await writer.drain()
-                return
-            if item is None:
-                return
-            if item.get("event") == "delta":
-                delta_payload = json.dumps({"delta": item.get("delta") or ""}, ensure_ascii=False)
-                writer.write(f"event: delta\ndata: {delta_payload}\n\n".encode("utf-8"))
-                await writer.drain()
-                continue
-            if item.get("_settled"):
-                payload = item.get("payload") or {}
-                if payload.get("offline") is True:
-                    err_data = json.dumps(dict(_ASSISTANT_OFFLINE_REPLY), ensure_ascii=False)
-                    writer.write(f"event: error\ndata: {err_data}\n\n".encode("utf-8"))
-                    await writer.drain()
-                    return
-                if payload.get("ok") is False:
-                    err_data = json.dumps(
-                        {
-                            "ok": False,
-                            "error": payload.get("error") or "assistant_error",
-                            "detail": payload.get("detail") or "",
-                        },
-                        ensure_ascii=False,
+            if use_lane:
+                try:
+                    await agent._send_json(ws, frame, priority=QOS_PRIORITY_CONTROL)
+                except Exception:
+                    self._record_voice_turn_audit(
+                        str(frame.get("request_id") or ""),
+                        dict(_ASSISTANT_OFFLINE_REPLY),
+                        entry,
                     )
-                    writer.write(f"event: error\ndata: {err_data}\n\n".encode("utf-8"))
-                    await writer.drain()
+                    yield {"event": "error", "data": dict(_ASSISTANT_OFFLINE_REPLY)}
                     return
-                reply = payload.get("reply")
-                if not isinstance(reply, str) or not reply.strip():
-                    reply = "".join(entry.get("deltas") or [])
-                cost = payload.get("cost_usd")
-                if (
-                    isinstance(cost, bool)
-                    or not isinstance(cost, (int, float))
-                    or not math.isfinite(cost)
-                ):
-                    cost = 0.0
-                done_body: Dict[str, Any] = {
-                    "ok": True,
-                    "reply": mask_secrets(reply),
-                    "session_id": sanitize_identifier(payload.get("session_id")) or session_id,
-                    "model": mask_secrets(str(payload.get("model") or "")),
-                    "cost_usd": float(cost),
-                    "latency_ms": int((time.monotonic() - t0) * 1000),
-                }
-                done_data = json.dumps(done_body, ensure_ascii=False)
-                writer.write(f"event: done\ndata: {done_data}\n\n".encode("utf-8"))
-                await writer.drain()
+
+            deadline = t0 + self._assistant_chat_timeout_s
+            audit_timeout = {"ok": False, "error": "assistant_timeout"}
+            while True:
+                rem = deadline - time.monotonic()
+                if rem <= 0.0:
+                    self._record_voice_turn_audit(
+                        str(frame.get("request_id") or ""), audit_timeout, entry
+                    )
+                    yield {"event": "error", "data": {"ok": False, "error": "assistant_timeout"}}
+                    return
+                try:
+                    item = await asyncio.wait_for(stream_q.get(), timeout=rem)
+                except asyncio.TimeoutError:
+                    self._record_voice_turn_audit(
+                        str(frame.get("request_id") or ""), audit_timeout, entry
+                    )
+                    yield {"event": "error", "data": {"ok": False, "error": "assistant_timeout"}}
+                    return
+                if item is None:
+                    return
+                if item.get("event") == "delta":
+                    yield {"event": "delta", "data": {"delta": item.get("delta") or ""}}
+                    continue
+                if item.get("_settled"):
+                    payload = item.get("payload") or {}
+                    if payload.get("offline") is True:
+                        yield {"event": "error", "data": dict(_ASSISTANT_OFFLINE_REPLY)}
+                        return
+                    if payload.get("ok") is False:
+                        yield {
+                            "event": "error",
+                            "data": {
+                                "ok": False,
+                                "error": payload.get("error") or "assistant_error",
+                                "detail": payload.get("detail") or "",
+                            },
+                        }
+                        return
+                    reply = payload.get("reply")
+                    if not isinstance(reply, str) or not reply.strip():
+                        reply = "".join(entry.get("deltas") or [])
+                    cost = payload.get("cost_usd")
+                    if (
+                        isinstance(cost, bool)
+                        or not isinstance(cost, (int, float))
+                        or not math.isfinite(cost)
+                    ):
+                        cost = 0.0
+                    yield {
+                        "event": "done",
+                        "data": {
+                            "ok": True,
+                            "reply": mask_secrets(reply),
+                            "session_id": sanitize_identifier(payload.get("session_id"))
+                            or session_id,
+                            "model": mask_secrets(str(payload.get("model") or "")),
+                            "cost_usd": float(cost),
+                            "latency_ms": int((time.monotonic() - t0) * 1000),
+                        },
+                    }
+                    return
+
+        if use_lane:
+            req_meta = {"text": str(frame.get("text") or ""), "intent_kind": intent_kind}
+            cloud_fn = _cloud_stream if cloud_online else None
+            ev_iter = lane.stream_turn(req_meta, cloud_stream_fn=cloud_fn)
+        else:
+            ev_iter = _cloud_stream()
+
+        async for ev in ev_iter:
+            ev_kind = str(ev.get("event") or "error")
+            ev_data = dict(ev.get("data") or {})
+            if ev_kind == "done":
+                if "reply" in ev_data and isinstance(ev_data["reply"], str):
+                    ev_data["reply"] = mask_secrets(ev_data["reply"])
+                ev_data.setdefault("session_id", session_id)
+                ev_data.setdefault("latency_ms", int((time.monotonic() - t0) * 1000))
+            payload_str = json.dumps(ev_data, ensure_ascii=False)
+            writer.write(f"event: {ev_kind}\ndata: {payload_str}\n\n".encode("utf-8"))
+            await writer.drain()
+            if ev_kind in ("done", "error"):
                 return
 
     @staticmethod
@@ -4887,6 +4951,26 @@ class EdgeHostDaemon:
             if method == "POST" and path_only.startswith("/assistant/chat"):
                 accept_sse = "text/event-stream" in headers.get("accept", "").lower()
                 await self._handle_loopback_assistant_chat(writer, body_obj, accept_sse=accept_sse)
+                return
+
+            if method == "POST" and path_only.startswith("/assistant/telemetry"):
+                try:
+                    from botex.providers.analytics import record_voice_span
+
+                    record_voice_span(
+                        intent_kind=str(body_obj.get("intent_kind") or "CONVERSATION"),
+                        tier=str(body_obj.get("tier") or "cloud"),
+                        local_model=str(body_obj.get("local_model") or ""),
+                        stt_ms=body_obj.get("stt_ms"),
+                        ttfb_ms=body_obj.get("ttfb_ms"),
+                        tts_ms=body_obj.get("tts_ms"),
+                        barge_in=bool(body_obj.get("barge_in")),
+                        escalated_reason=str(body_obj.get("escalated_reason") or ""),
+                        feedback=str(body_obj.get("feedback") or ""),
+                    )
+                except Exception:
+                    pass
+                await _write_loopback_http_response(writer, 200, {"ok": True})
                 return
 
             if method == "GET" and path_only.startswith("/assistant/events"):

@@ -37,13 +37,55 @@ DEFAULT_CANCEL_MODIFIERS = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT
 DEFAULT_CANCEL_VK = 0x1B  # VK_ESCAPE (Ctrl+Alt+Esc)
 DEFAULT_DISMISS_MODIFIERS = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT
 DEFAULT_DISMISS_VK = 0x58  # 'X' (Ctrl+Shift+X)
+DEFAULT_DRAWER_MODIFIERS = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT
+DEFAULT_DRAWER_VK = 0x20  # VK_SPACE (Ctrl+Shift+Space)
 
 HOTKEY_ID_PTT = 1
 HOTKEY_ID_CONFIRM = 2
 HOTKEY_ID_CANCEL = 3
 HOTKEY_ID_DISMISS = 4
+HOTKEY_ID_DRAWER = 5
 
 MIN_PTT_HOLD_S = 0.25
+
+
+def parse_drawer_hotkey(spec: Optional[str] = None) -> Optional[HotkeyBinding]:
+    """Parse ``BOTEX_EARS_DRAWER_HOTKEY`` (default ``Ctrl+Shift+Space``).
+
+    Returns ``None`` for ``none``/``off``/``disabled``.
+    """
+    import os
+
+    raw = (
+        str(os.environ.get("BOTEX_EARS_DRAWER_HOTKEY", "") or "").strip()
+        if spec is None
+        else str(spec).strip()
+    )
+    if raw.lower() in ("none", "off", "disabled"):
+        return None
+    if not raw:
+        return HotkeyBinding(
+            HOTKEY_ID_DRAWER, DEFAULT_DRAWER_MODIFIERS, DEFAULT_DRAWER_VK, "Ctrl+Shift+Space"
+        )
+    parts = [p.strip().upper() for p in raw.split("+") if p.strip()]
+    mods = MOD_NOREPEAT
+    vk = 0
+    for part in parts:
+        if part in ("CTRL", "CONTROL"):
+            mods |= MOD_CONTROL
+        elif part == "SHIFT":
+            mods |= MOD_SHIFT
+        elif part == "ALT":
+            mods |= MOD_ALT
+        elif part == "WIN":
+            mods |= MOD_WIN
+        elif part == "SPACE":
+            vk = 0x20
+        elif len(part) == 1 and ("A" <= part <= "Z" or "0" <= part <= "9"):
+            vk = ord(part)
+    if vk == 0 or mods == MOD_NOREPEAT:
+        return None
+    return HotkeyBinding(HOTKEY_ID_DRAWER, mods, vk, raw)
 
 
 def parse_dismiss_hotkey(spec: Optional[str] = None) -> Optional[HotkeyBinding]:
