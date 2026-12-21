@@ -14,7 +14,7 @@ from __future__ import annotations
 
 QUICK_SETTINGS_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
 QUICK_SETTINGS_WIDTH_PX = 340
-QUICK_SETTINGS_HEIGHT_PX = 446
+QUICK_SETTINGS_HEIGHT_PX = 504
 
 
 def build_quick_settings_html() -> str:
@@ -444,6 +444,17 @@ def build_quick_settings_html() -> str:
       <button class="seg-btn" type="button" id="modeMutedBtn" data-mode="muted">Muted</button>
     </div>
 
+    <div class="field-group">
+      <div class="field-label-row">
+        <span class="field-label">Memory context egress</span>
+      </div>
+      <div class="segmented" role="group" aria-label="Memory context egress">
+        <button class="seg-btn" type="button" data-egress="off">Off</button>
+        <button class="seg-btn active" type="button" data-egress="local_only">Local</button>
+        <button class="seg-btn" type="button" data-egress="cloud_allowed">Cloud</button>
+      </div>
+    </div>
+
     <div class="switch-list">
       <button class="switch-row" type="button" role="switch" aria-checked="false" data-toggle="multi_turn">
         <span>Multi-turn follow-up</span>
@@ -488,6 +499,7 @@ def build_quick_settings_html() -> str:
   const testOutputBtn = document.getElementById("testOutputBtn");
   const quitBtn = document.getElementById("quitBtn");
   const switchRows = Array.from(document.querySelectorAll(".switch-row"));
+  const egressBtns = Array.from(document.querySelectorAll("[data-egress]"));
 
   let peakLevel = 0;
 
@@ -549,6 +561,11 @@ def build_quick_settings_html() -> str:
       const key = row.getAttribute("data-toggle");
       const val = Boolean(toggles[key]);
       row.setAttribute("aria-checked", val ? "true" : "false");
+    }}
+
+    const egress = String(state.egress_policy || "local_only");
+    for (const btn of egressBtns) {{
+      btn.classList.toggle("active", btn.getAttribute("data-egress") === egress);
     }}
   }};
 
@@ -612,6 +629,17 @@ def build_quick_settings_html() -> str:
       row.setAttribute("aria-checked", next ? "true" : "false");
       const bridge = api();
       if (bridge && bridge.set_toggle) bridge.set_toggle(key, next);
+    }});
+  }}
+
+  for (const btn of egressBtns) {{
+    btn.addEventListener("click", function () {{
+      const policy = btn.getAttribute("data-egress") || "local_only";
+      for (const b of egressBtns) {{
+        b.classList.toggle("active", b === btn);
+      }}
+      const bridge = api();
+      if (bridge && bridge.set_egress_policy) bridge.set_egress_policy(policy);
     }});
   }}
 

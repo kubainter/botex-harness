@@ -3582,6 +3582,7 @@ class EdgeHostDaemon:
         from botex.edge.assistant_lane import AssistantLaneRouter
 
         self._assistant_lane = AssistantLaneRouter.from_env()
+        self._voice_egress_policy = "local_only"
         self._watch_subscribers: set[asyncio.Queue[Dict[str, Any]]] = set()
         self._watch_queue_max = _SWARM_WATCH_QUEUE_MAX
         self._watch_policy_cache: Optional[Dict[str, Any]] = None
@@ -4670,9 +4671,19 @@ class EdgeHostDaemon:
                     return
 
         if use_lane:
+            from botex.edge.voice_context import load_workspace_briefing
+
+            ws_root = getattr(agent, "workspace_root", None) if agent is not None else None
+            briefing = load_workspace_briefing(ws_root) if ws_root else ""
+            egress_policy = getattr(self, "_voice_egress_policy", "local_only")
             req_meta = {"text": str(frame.get("text") or ""), "intent_kind": intent_kind}
             cloud_fn = _cloud_stream if cloud_online else None
-            ev_iter = lane.stream_turn(req_meta, cloud_stream_fn=cloud_fn)
+            ev_iter = lane.stream_turn(
+                req_meta,
+                cloud_stream_fn=cloud_fn,
+                briefing=briefing,
+                egress_policy=egress_policy,
+            )
         else:
             ev_iter = _cloud_stream()
 
@@ -4971,6 +4982,40 @@ class EdgeHostDaemon:
                 except Exception:
                     pass
                 await _write_loopback_http_response(writer, 200, {"ok": True})
+                return
+
+            if method in ("GET", "PUT") and path_only.startswith("/assistant/egress-policy"):
+                from botex.edge.voice_context import normalize_egress_policy
+
+                if method == "PUT":
+                    self._voice_egress_policy = normalize_egress_policy(
+                        body_obj.get("egress_policy")
+                    )
+                await _write_loopback_http_response(
+                    writer,
+                    200,
+                    {
+                        "ok": True,
+                        "egress_policy": getattr(self, "_voice_egress_policy", "local_only"),
+                    },
+                )
+                return
+
+            if method == "POST" and path_only.startswith("/assistant/memory-proposal"):
+                from botex.edge.voice_context import submit_voice_memory_proposal
+
+                ws_id = str(body_obj.get("workspace_id") or "").strip() or (
+                    self.agents[0].workspace_id if self.agents else ""
+                )
+                agent = self._ws_agent_index.get(ws_id)
+                ws_root = str(getattr(agent, "workspace_root", "") or "")
+                res = submit_voice_memory_proposal(
+                    str(body_obj.get("text") or ""),
+                    workspace_dir=ws_root,
+                    origin=str(body_obj.get("origin") or "voice_proposal"),
+                )
+                code = 200 if res.get("ok") else 400
+                await _write_loopback_http_response(writer, code, res)
                 return
 
             if method == "GET" and path_only.startswith("/assistant/events"):

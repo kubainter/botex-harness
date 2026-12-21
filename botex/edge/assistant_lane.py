@@ -375,13 +375,26 @@ class AssistantLaneRouter:
         *,
         cloud_stream_fn: Optional[CloudStreamFn] = None,
         system_preamble: str = "",
+        briefing: str = "",
+        egress_policy: str = "local_only",
     ) -> AsyncIterator[Dict[str, Any]]:
         """Yield normalized ``{"event": "delta"|"done"|"error", "data": {...}}`` events."""
+        from botex.edge.voice_context import build_lane_preamble
+
         t0 = time.monotonic()
         intent_kind = str(req.get("intent_kind") or "CONVERSATION").strip().upper()
         text = str(req.get("text") or "").strip()
         mode = _VALID_LANE_MODES_MAP.get(self.config.mode, "off")
         eligible, ineligible_reason = self._is_eligible(req)
+
+        local_preamble = system_preamble or build_lane_preamble(
+            briefing, target_tier="local", egress_policy=egress_policy
+        )
+        # Never leak local-only briefing text if a turn escalates to Cloud.
+        cloud_preamble = build_lane_preamble(
+            briefing, target_tier="cloud", egress_policy=egress_policy
+        )
+        req["_cloud_preamble"] = cloud_preamble
 
         if mode == "active" and eligible:
             base_url = self.config.resolved_base_url()
@@ -398,7 +411,7 @@ class AssistantLaneRouter:
                         base_url,
                         model_id,
                         text,
-                        system_preamble=system_preamble,
+                        system_preamble=local_preamble,
                         first_token_timeout_s=self.config.first_token_timeout_s,
                         stream_timeout_s=self.config.stream_timeout_s,
                     ).__aiter__()
@@ -485,7 +498,7 @@ class AssistantLaneRouter:
                     escalated_reason = "pre_delta_error"
         elif mode == "shadow" and eligible:
             escalated_reason = ""
-            self._spawn_shadow_probe(text, intent_kind, system_preamble=system_preamble)
+            self._spawn_shadow_probe(text, intent_kind, system_preamble=local_preamble)
         else:
             escalated_reason = ineligible_reason if not eligible else ""
 

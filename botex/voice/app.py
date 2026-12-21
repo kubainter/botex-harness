@@ -299,6 +299,7 @@ class BotexEarsApp:
                 on_test_output=self.test_audio_output,
                 on_set_mode=self._on_quick_settings_mode,
                 on_set_toggle=self._on_quick_settings_toggle,
+                on_set_egress_policy=self.set_egress_policy,
                 on_quit=self.stop,
                 is_capture_active=lambda: bool(getattr(self.recorder, "is_recording", False)),
             )
@@ -418,6 +419,7 @@ class BotexEarsApp:
             "output_device": self._audio_output_device,
             "daemon_connected": bool(getattr(self.tray, "daemon_connected", False)),
             "mode": "muted" if self._mode == ActivationMode.MUTED else "ptt",
+            "egress_policy": str(getattr(self, "_egress_policy", "local_only")),
             "toggles": {
                 "multi_turn": bool(getattr(self.multi_turn, "enabled", False)),
                 "dnd": bool(getattr(self.tray, "dnd", False)),
@@ -446,6 +448,35 @@ class BotexEarsApp:
             self.set_swarm_watch_privacy(enabled)
         elif name == "headphone":
             self.set_headphone_mode(enabled)
+
+    def set_egress_policy(self, policy: str) -> None:
+        """Update Memory Context Egress policy and sync it to Edge Daemon loopback."""
+        import urllib.request
+
+        allowed = {"off": "off", "local_only": "local_only", "cloud_allowed": "cloud_allowed"}
+        norm = allowed.get(str(policy or "").strip().lower(), "local_only")
+        self._egress_policy = norm
+        home = getattr(self, "swarm_home", None)
+        if home is None:
+            return
+        info = discover_edge_daemon(home)
+        if info is None:
+            return
+        try:
+            data = json.dumps({"egress_policy": norm}).encode("utf-8")
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{info.port}/assistant/egress-policy",
+                data=data,
+                method="PUT",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Botex-Loopback-Token": info.token,
+                },
+            )
+            with urllib.request.urlopen(req, timeout=3.0):
+                pass
+        except Exception:
+            pass
 
     def _set_osd_speaking(self, active: bool) -> None:
         if hasattr(self.osd, "post_speaking"):
