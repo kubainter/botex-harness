@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 110 Python modules (`server.py` + `botex/`), 160 test files (`tests/`).
+- **Codebase footprint:** 110 Python modules (`server.py` + `botex/`), 161 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -34,9 +34,9 @@ targeted + integration tests.
 | `botex.skills.skills` | `botex/skills/skills.py` | 10 | 2 |
 | `botex.providers.providers` | `botex/providers/providers.py` | 9 | 14 |
 | `botex.providers.denylist` | `botex/providers/denylist.py` | 8 | 6 |
+| `botex.providers.rate_limiter` | `botex/providers/rate_limiter.py` | 8 | 3 |
 | `botex.voice.types` | `botex/voice/types.py` | 8 | 10 |
 | `botex.core.swarm_store` | `botex/core/swarm_store.py` | 7 | 22 |
-| `botex.providers.rate_limiter` | `botex/providers/rate_limiter.py` | 7 | 3 |
 
 ## Domain Dependencies
 
@@ -142,7 +142,7 @@ targeted + integration tests.
 | `botex/providers/adapters/__init__.py` | — | — |
 | `botex/providers/analytics.py` | `is_free_model`, `calculate_cost_usd`, `load_analytics`, `save_analytics`, `log_run`, `check_budget_limit`, `+6 more` | `test_analytics.py`, `test_botex.py`, `test_catalog.py`, `test_groq_cloudflare_providers.py`, +5 more |
 | `botex/providers/attribution.py` | `normalize_record`, `normalize_records`, `reconstruct_fallback_chains`, `summarize_attribution` | `test_provider_attribution.py` |
-| `botex/providers/benchmarks.py` | `fetch_openrouter_benchmarks`, `get_recommended_models`, `estimate_task_tier`, `normalize_task_tier`, `resolve_tier_profile` | `test_challenger_m5_empiric.py`, `test_integration.py`, `test_nvidia_streaming.py`, `test_stage_4_6.py`, +2 more |
+| `botex/providers/benchmarks.py` | `fetch_openrouter_benchmarks`, `get_recommended_models`, `estimate_task_tier`, `normalize_task_tier`, `resolve_tier_profile` | `test_challenger_m5_empiric.py`, `test_integration.py`, `test_nvidia_streaming.py`, `test_recommend_models_multiprovider.py`, +3 more |
 | `botex/providers/catalog.py` | `ModelMetadata`, `ModelCatalog`, `get_consolidated_models`, `get_free_tier_failover_candidates`, `sync_provider_catalogs`, `compute_config_drift` | `test_catalog.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_catalog_sync.py`, +12 more |
 | `botex/providers/denylist.py` | `DenialRecord`, `DenylistFilter`, `matches_pattern`, `get_default_denylist_filter`, `check_model_denylist`, `filter_model_candidates` | `test_challenger_m4_3.py`, `test_challenger_m5_empiric.py`, `test_denylist.py`, `test_groq_cloudflare_providers.py`, +2 more |
 | `botex/providers/dynamic_candidates.py` | `normalize_dynamic_mode`, `normalize_model_key`, `is_infra_failure_row`, `is_quality_failure_row`, `evaluate_candidate_gates`, `build_dynamic_candidates_snapshot`, `+3 more` | `test_dynamic_candidates.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py` |
@@ -219,4 +219,4 @@ targeted + integration tests.
 | File | Key Public Symbols | Tests |
 |---|---|---|
 | `botex/__init__.py` | — | `test_botex.py`, `test_brief_curator.py`, `test_challenger_m7_concurrency.py`, `test_ct_hygiene.py`, +38 more |
-| `server.py` | `SubagentAttemptResult`, `SubagentTaskResult`, `mask_secrets_recursive`, `mask_stream_chunk`, `start_task`, `get_task_status`, `+35 more` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +37 more |
+| `server.py` | `SubagentAttemptResult`, `SubagentTaskResult`, `mask_secrets_recursive`, `mask_stream_chunk`, `start_task`, `get_task_status`, `+35 more` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +38 more |

@@ -1255,12 +1255,23 @@ async def recommend_models(
         bool,
         Field(description="Include :free non-ZDR models (needs allow_non_zdr or openrouter-free)."),
     ] = False,
-    provider: str = "",
+    provider: Annotated[
+        str,
+        Field(description="Provider name, 'auto'/'all', or CSV list of daily providers."),
+    ] = "",
     profile: str = "",
     tier: str = "auto",
     recipe: str = "",
+    est_tokens: Annotated[
+        int,
+        Field(description="Estimated request tokens for per-model preflight checks."),
+    ] = 0,
+    exclude_throttled: Annotated[
+        bool,
+        Field(description="Omit models currently in cooldown or flagged by preflight_skip."),
+    ] = False,
 ) -> str:
-    """Rank cost-effective models from benchmarks; call before `run_subagent`/`start_task` if model is unspecified."""
+    """Rank models by task, benchmarks, and live RPM/TPM headroom across daily providers."""
     results = get_recommended_models(
         task_type,
         limit,
@@ -1269,6 +1280,8 @@ async def recommend_models(
         profile=profile or None,
         tier=tier or "auto",
         recipe=recipe or None,
+        est_tokens=est_tokens,
+        exclude_throttled=exclude_throttled,
     )
     return json.dumps(results, indent=2)
 

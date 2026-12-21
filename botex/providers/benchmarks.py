@@ -209,6 +209,148 @@ def fetch_openrouter_benchmarks(
         return {}
 
 
+DEFAULT_DAILY_PROVIDERS = (
+    "nvidia",
+    "google",
+    "groq",
+    "openrouter-free",
+    "cloudflare",
+    "ollama",
+    "vertex",
+    "openrouter",
+)
+
+_VALID_PROVIDERS_MAP: Dict[str, str] = {p: p for p in DEFAULT_DAILY_PROVIDERS}
+
+
+def _load_rate_limiter(explicit: Optional[Any]) -> Optional[Any]:
+    """Return explicit limiter or process-wide shared limiter (fail-open to None)."""
+    if explicit is not None:
+        return explicit
+    try:
+        from botex.providers.rate_limiter import get_rate_limiter
+
+        return get_rate_limiter()
+    except Exception:
+        try:
+            from rate_limiter import get_rate_limiter
+
+            return get_rate_limiter()
+        except Exception:
+            return None
+
+
+def _rate_limit_snapshot(
+    provider: str,
+    model: str,
+    limiter: Any,
+    limiter_stats: Dict[str, Any],
+    est_tokens: int,
+) -> Dict[str, Any]:
+    """Compute a compact live RPM/TPM + preflight guard snapshot for one candidate."""
+    skip_reason: Optional[str] = None
+    if limiter is not None:
+        try:
+            skip_reason = limiter.preflight_skip(provider, model, est_tokens=float(est_tokens))
+        except Exception:
+            skip_reason = None
+
+    pstats = limiter_stats.get(str(provider or "").strip().lower())
+    if not isinstance(pstats, dict):
+        pstats = {}
+
+    def _ratio(avail_key: str, cap_key: str) -> Optional[float]:
+        avail = pstats.get(avail_key)
+        cap = pstats.get(cap_key)
+        if avail is None or cap is None or isinstance(avail, bool) or isinstance(cap, bool):
+            return None
+        try:
+            cap_f = float(cap)
+            if cap_f <= 0.0:
+                return None
+            return max(0.0, min(1.0, float(avail) / cap_f))
+        except (TypeError, ValueError):
+            return None
+
+    rpm_ratio = _ratio("requests_available", "requests_capacity")
+    tpm_ratio = _ratio("tokens_available", "tokens_capacity")
+    try:
+        cooldown_s = max(0.0, float(pstats.get("cooldown_s") or 0.0))
+    except (TypeError, ValueError):
+        cooldown_s = 0.0
+    try:
+        wait_s = max(0.0, float(pstats.get("wait_s") or 0.0))
+    except (TypeError, ValueError):
+        wait_s = 0.0
+
+    return {
+        "skip_reason": skip_reason,
+        "cooldown_s": round(cooldown_s, 3),
+        "wait_s": round(wait_s, 3),
+        "rpm_ratio": round(rpm_ratio, 3) if rpm_ratio is not None else None,
+        "tpm_ratio": round(tpm_ratio, 3) if tpm_ratio is not None else None,
+    }
+
+
+def _headroom_penalty(rl: Dict[str, Any]) -> float:
+    """Convert a rate-limit snapshot into an additive score penalty (lower is better)."""
+    penalty = 0.0
+    if rl.get("skip_reason"):
+        penalty += 10_000.0
+    cooldown_s = float(rl.get("cooldown_s") or 0.0)
+    if cooldown_s > 0.0:
+        penalty += 5_000.0 + min(cooldown_s, 3600.0)
+    wait_s = float(rl.get("wait_s") or 0.0)
+    if wait_s > 0.0:
+        penalty += min(wait_s * 5.0, 200.0)
+    rpm_ratio = rl.get("rpm_ratio")
+    if rpm_ratio is not None:
+        penalty += (1.0 - float(rpm_ratio)) * 15.0
+    tpm_ratio = rl.get("tpm_ratio")
+    if tpm_ratio is not None:
+        penalty += (1.0 - float(tpm_ratio)) * 15.0
+    return penalty
+
+
+def _parse_target_providers(raw_prov: str, cfg: Dict[str, Any]) -> List[str]:
+    """Resolve ``auto`` / ``all`` / CSV provider specs via static allowlist."""
+    providers_cfg = cfg.get("providers") if isinstance(cfg, dict) else None
+    if raw_prov in ("auto", "all"):
+        if isinstance(providers_cfg, dict) and providers_cfg:
+            configured = {str(k).strip().lower() for k in providers_cfg.keys()}
+            matched = [p for p in DEFAULT_DAILY_PROVIDERS if p in configured]
+            if matched:
+                return matched
+        return list(DEFAULT_DAILY_PROVIDERS)
+
+    out: List[str] = []
+    seen = set()
+    for part in raw_prov.split(","):
+        key = _VALID_PROVIDERS_MAP.get(part.strip().lower())
+        if key and key not in seen:
+            seen.add(key)
+            out.append(key)
+    return out
+
+
+def _extract_pricing_per_m(pricing: Any) -> Optional[tuple[float, float]]:
+    """Extract ``(prompt_1M, completion_1M)`` from catalog or OpenRouter pricing shapes."""
+    if not isinstance(pricing, dict):
+        return 0.0, 0.0
+    try:
+        if "prompt_per_m" in pricing or "completion_per_m" in pricing:
+            pin = float(pricing.get("prompt_per_m") or 0.0)
+            pout = float(pricing.get("completion_per_m") or 0.0)
+        else:
+            pin = float(pricing.get("prompt", 0) or 0.0) * 1_000_000
+            pout = float(pricing.get("completion", 0) or 0.0) * 1_000_000
+    except (TypeError, ValueError):
+        return None
+    if pin < 0 or pout < 0:
+        return None
+    return pin, pout
+
+
 def get_recommended_models(
     task_type: str = "coding",
     limit: int = 5,
@@ -220,10 +362,17 @@ def get_recommended_models(
     tier: str = "auto",
     api_key: Optional[str] = None,
     recipe: Optional[str] = None,
+    est_tokens: int = 0,
+    exclude_throttled: bool = False,
+    rate_limiter: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Fetches model recommendations from OpenRouter's /api/v1/models endpoint using
-    authenticated headers, live benchmark weights, and task/recipe/tier heuristics.
+    Rank models by task/recipe/tier heuristics, benchmarks, and live RPM/TPM headroom.
+
+    Single-provider mode (e.g. ``"openrouter"``, ``"nvidia"``) preserves the direct
+    ``/models`` fetch contract. Passing ``provider="auto"``, ``"all"``, or a
+    comma-separated list of daily providers queries consolidated catalogs and
+    never fails just because OpenRouter benchmarks are unreachable.
 
     ``include_free=True`` admits ``:free`` variants — they may log/train on
     prompts (non-ZDR), so they stay excluded by default.
@@ -269,60 +418,119 @@ def get_recommended_models(
             except Exception:
                 denylist_filter = None
 
-    pname, pcfg = resolve_provider(provider or "openrouter")
-    base_url = str((pcfg or {}).get("base_url") or "https://openrouter.ai/api/v1").rstrip("/")
-    url = f"{base_url}/models" if not base_url.endswith("/models") else base_url
+    limiter = _load_rate_limiter(rate_limiter)
+    limiter_stats: Dict[str, Any] = {}
+    if limiter is not None:
+        try:
+            raw_stats = limiter.stats()
+            if isinstance(raw_stats, dict):
+                limiter_stats = raw_stats
+        except Exception:
+            limiter_stats = {}
 
-    headers: Dict[str, str] = {"Accept": "application/json"}
-    try:
-        headers.update(app_headers())
-    except Exception:
-        pass
+    raw_prov = str(provider or "openrouter").strip().lower()
+    is_multi = raw_prov in ("auto", "all") or ("," in raw_prov)
+    providers_cfg = cfg.get("providers") if isinstance(cfg.get("providers"), dict) else {}
 
-    resolved_key = resolve_api_key(
-        api_key, pname or "openrouter", pcfg or {}, cfg.get("secrets", {})
-    )
-    if resolved_key:
-        headers["Authorization"] = f"Bearer {resolved_key}"
+    benchmarks_data: Dict[str, Any] = {}
+    models: List[Dict[str, Any]] = []
+    single_pname = ""
+    single_pcfg: Dict[str, Any] = {}
 
-    req = urllib.request.Request(url, headers=headers)
+    if is_multi:
+        target_providers = _parse_target_providers(raw_prov, cfg)
+        if not target_providers:
+            return []
+        try:
+            from botex.providers.catalog import get_consolidated_models
 
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except Exception as e:
-        prov_label = (
-            "OpenRouter"
-            if "openrouter" in str(pname or provider).lower()
-            else str(pname or provider)
+            models = get_consolidated_models(providers=target_providers, config=cfg)
+        except Exception:
+            try:
+                from catalog import get_consolidated_models
+
+                models = get_consolidated_models(providers=target_providers, config=cfg)
+            except Exception as e:
+                return [{"error": f"Failed to load consolidated catalogs: {mask_secrets(str(e))}"}]
+
+        if "openrouter" in target_providers or "openrouter-free" in target_providers:
+            or_pcfg = providers_cfg.get("openrouter") if isinstance(providers_cfg, dict) else {}
+            or_key = resolve_api_key(api_key, "openrouter", or_pcfg or {}, cfg.get("secrets", {}))
+            try:
+                benchmarks_data = fetch_openrouter_benchmarks(
+                    api_key=or_key, provider_name="openrouter"
+                )
+            except Exception:
+                benchmarks_data = {}
+    else:
+        single_pname, single_pcfg = resolve_provider(provider or "openrouter")
+        base_url = str(
+            (single_pcfg or {}).get("base_url") or "https://openrouter.ai/api/v1"
+        ).rstrip("/")
+        url = f"{base_url}/models" if not base_url.endswith("/models") else base_url
+
+        headers: Dict[str, str] = {"Accept": "application/json"}
+        try:
+            headers.update(app_headers())
+        except Exception:
+            pass
+
+        resolved_key = resolve_api_key(
+            api_key, single_pname or "openrouter", single_pcfg or {}, cfg.get("secrets", {})
         )
-        return [{"error": f"Failed to fetch models from {prov_label}: {mask_secrets(str(e))}"}]
+        if resolved_key:
+            headers["Authorization"] = f"Bearer {resolved_key}"
 
-    benchmarks_data = fetch_openrouter_benchmarks(
-        api_key=resolved_key, provider_name=pname or provider
-    )
+        req = urllib.request.Request(url, headers=headers)
 
-    models = data.get("data", []) if isinstance(data, dict) else []
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception as e:
+            prov_label = (
+                "OpenRouter"
+                if "openrouter" in str(single_pname or provider).lower()
+                else str(single_pname or provider)
+            )
+            return [{"error": f"Failed to fetch models from {prov_label}: {mask_secrets(str(e))}"}]
+
+        try:
+            benchmarks_data = fetch_openrouter_benchmarks(
+                api_key=resolved_key, provider_name=single_pname or provider
+            )
+        except Exception:
+            benchmarks_data = {}
+
+        models = data.get("data", []) if isinstance(data, dict) else []
 
     scored_models: List[Dict[str, Any]] = []
-    prov_caps = (pcfg or {}).get("capabilities") if isinstance(pcfg, dict) else {}
-    if not isinstance(prov_caps, dict):
-        prov_caps = {}
     for m in models:
         if not isinstance(m, dict):
             continue
         slug = str(m.get("id") or "").strip()
         if not slug:
             continue
-        is_nv = (pname == "nvidia") or ("nvidia" in str(provider or "").lower())
-        is_google = (pname == "google") or (
-            str(provider or "").strip().lower() in ("google", "gemini", "aistudio")
-        )
+
+        if is_multi:
+            m_prov = str(m.get("provider") or "").strip().lower()
+            if not m_prov:
+                continue
+            pcfg = providers_cfg.get(m_prov) if isinstance(providers_cfg.get(m_prov), dict) else {}
+        else:
+            m_prov = str(single_pname or provider).strip().lower()
+            pcfg = single_pcfg if isinstance(single_pcfg, dict) else {}
+
+        prov_caps = (pcfg or {}).get("capabilities") if isinstance(pcfg, dict) else {}
+        if not isinstance(prov_caps, dict):
+            prov_caps = {}
+
+        is_nv = (m_prov == "nvidia") or ("nvidia" in m_prov)
+        is_google = m_prov in ("google", "gemini", "aistudio")
         if is_google and slug.startswith("models/"):
             slug = slug.removeprefix("models/")
 
         if denylist_filter is not None and not denylist_filter.is_allowed(
-            slug, provider=pname or provider, profile=profile
+            slug, provider=m_prov, profile=profile
         ):
             continue
 
@@ -335,6 +543,9 @@ def get_recommended_models(
             if "supports_tools" in model_caps:
                 if not model_caps["supports_tools"]:
                     continue
+            elif "supports_tools" in m:
+                if not m.get("supports_tools"):
+                    continue
             elif params is not None and isinstance(params, (list, tuple, set)):
                 if "tools" not in param_set:
                     continue
@@ -342,19 +553,14 @@ def get_recommended_models(
                 # Active NVIDIA and Google AI Studio chat/coding models support tools
                 pass
 
-        pricing = m.get("pricing") or {}
         context_length = int(model_caps.get("context_length") or m.get("context_length") or 0)
         if context_length <= 0:
             context_length = _infer_context_length(slug, 0)
 
-        try:
-            pin = float(pricing.get("prompt", 0)) * 1_000_000
-            pout = float(pricing.get("completion", 0)) * 1_000_000
-        except (TypeError, ValueError):
+        parsed_pricing = _extract_pricing_per_m(m.get("pricing"))
+        if parsed_pricing is None:
             continue
-
-        if pin < 0 or pout < 0:
-            continue
+        pin, pout = parsed_pricing
 
         # ZDR (Zero Data Retention) enforcement:
         # OpenRouter's free fallback providers (like Google AI Studio) may collect data.
@@ -365,6 +571,10 @@ def get_recommended_models(
         if ":batch" in s_low:
             continue
         if (":free" in s_low or "openrouter/free" in s_low) and not include_free:
+            continue
+
+        rl = _rate_limit_snapshot(m_prov, slug, limiter, limiter_stats, est_tokens)
+        if exclude_throttled and (rl["skip_reason"] is not None or rl["cooldown_s"] > 0.0):
             continue
 
         model_tier = _classify_model_tier(slug, pin, pout)
@@ -411,11 +621,15 @@ def get_recommended_models(
                 if any(lw in s_low for lw in _LIGHTWEIGHT_HINTS):
                     sort_score *= 0.6
 
+        sort_score += _headroom_penalty(rl)
+
         capabilities: List[str] = []
         for cap in ("tools", "reasoning", "structured_outputs", "response_format"):
             if cap in param_set:
                 capabilities.append(cap)
-        if (is_nv or is_google or model_caps.get("supports_tools")) and "tools" not in capabilities:
+        if (
+            is_nv or is_google or model_caps.get("supports_tools") or m.get("supports_tools")
+        ) and "tools" not in capabilities:
             capabilities.append("tools")
         if "reasoning" not in capabilities and is_reasoning_capable_slug(slug):
             capabilities.append("reasoning")
@@ -423,12 +637,13 @@ def get_recommended_models(
         entry_dict = {
             "id": slug,
             "name": m.get("name", slug),
-            "provider": pname or provider,
+            "provider": m_prov,
             "tier": model_tier,
             "context_length": context_length,
             "capabilities": capabilities,
             "description": str(m.get("description") or "")[:600],
             "pricing": {"prompt_1M": round(pin, 4), "completion_1M": round(pout, 4)},
+            "rate_limit": rl,
             "_score": sort_score,
         }
         if bm_info:
