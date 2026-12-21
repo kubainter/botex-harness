@@ -28,10 +28,10 @@ from urllib.parse import urlsplit
 
 try:
     from botex.tools.net_tools import fetch_url
-    from botex.tools.security import BLOCKED_FILE_PATTERNS, mask_secrets
+    from botex.tools.security import BLOCKED_FILE_PATTERNS, mask_secrets, sanitize_for_storage
 except (ImportError, ValueError):  # pragma: no cover - legacy flat import fallback
     from net_tools import fetch_url
-    from security import BLOCKED_FILE_PATTERNS, mask_secrets
+    from security import BLOCKED_FILE_PATTERNS, mask_secrets, sanitize_for_storage
 
 DEEP_RESEARCH_ORIGIN = "deep_research_proposal"
 DEFAULT_MAX_HOPS = 3
@@ -528,8 +528,10 @@ def _contained_research_target(root_real: str, filename: str) -> tuple[str, str]
 def _write_report(root_real: str, filename: str, report: str) -> str:
     target, artifact_ref = _contained_research_target(root_real, filename)
     os.makedirs(os.path.dirname(target), exist_ok=True)
+    # Final sanitization barrier before persisting the untrusted research report.
+    safe_report = sanitize_for_storage(report)
     with open(target, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(report)
+        handle.write(safe_report)
     return artifact_ref
 
 
