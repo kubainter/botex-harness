@@ -421,6 +421,12 @@ def _rejected(masked_transcript: str, reason: str) -> Intent:
     )
 
 
+_MEMORY_PROPOSAL_PREFIX_RE = re.compile(
+    r"^\s*(?:zapami[eę]taj(?:\s*,?\s*[żz]e)?|remember(?:\s+that)?)\s+(.+)$",
+    re.IGNORECASE,
+)
+
+
 def parse_voice_intent(
     stt: STTResult | str,
     *,
@@ -465,6 +471,17 @@ def parse_voice_intent(
             language=language,
             local_action="cancel",
         )
+
+    mem_match = _MEMORY_PROPOSAL_PREFIX_RE.match(masked)
+    if mem_match:
+        proposal_text = mem_match.group(1).strip(" .,!?")
+        if proposal_text:
+            return Intent(
+                kind=IntentKind.MEMORY_PROPOSAL,
+                raw_transcript_masked=masked,
+                language=language,
+                reply_text=proposal_text,
+            )
 
     if any(phrase in lowered for phrase in _STATUS_QUERY_PHRASES):
         return Intent(
@@ -817,6 +834,39 @@ class VoiceIntentRouter:
             bits.append("No local bot briefs.")
         bits.append(f"Active local orders: {active_orders}.")
         return " ".join(bits)
+
+    def submit_memory_proposal(
+        self,
+        proposal_text: str,
+        *,
+        workspace_id: str = "",
+    ) -> DispatchOutcome:
+        """Forward an explicit voice memory proposal to Edge loopback HITL queue."""
+        masked = mask_secrets((proposal_text or "").strip())
+        if not masked:
+            return DispatchOutcome("rejected", detail="empty_proposal")
+        info = discover_edge_daemon(self._swarm_home)
+        if info is None:
+            return DispatchOutcome("offline", detail="edge_daemon_offline", http_status=503)
+        payload: Dict[str, Any] = {
+            "text": masked,
+            "origin": "voice_proposal",
+        }
+        if workspace_id:
+            payload["workspace_id"] = workspace_id
+        try:
+            status, body = self._assistant_transport(info)(
+                "POST", "/assistant/memory-proposal", payload, {}
+            )
+        except Exception:
+            return DispatchOutcome("offline", detail="loopback_unreachable", http_status=503)
+        if 200 <= status < 300 and body.get("ok"):
+            return DispatchOutcome("proposed", detail="pending_hitl", http_status=status)
+        return DispatchOutcome(
+            "error",
+            detail=str(body.get("error") or "proposal_failed"),
+            http_status=status,
+        )
 
     def answer_status_query(self) -> str:
         """Compose a status answer from loopback reads and local files only.
@@ -1335,6 +1385,26 @@ class VoiceIntentRouter:
             return (
                 replace(intent, reply_text="Zatrzymano."),
                 DispatchOutcome("answered", detail=intent.local_action),
+            )
+        if intent.kind == IntentKind.MEMORY_PROPOSAL:
+            outcome = self.submit_memory_proposal(
+                intent.reply_text or intent.raw_transcript_masked,
+                workspace_id=ws_id,
+            )
+            if outcome.status == "proposed":
+                return (
+                    replace(
+                        intent,
+                        reply_text="Zapisałem propozycję do zatwierdzenia w panelu HITL.",
+                    ),
+                    outcome,
+                )
+            return (
+                replace(
+                    intent,
+                    reply_text="Nie udało się zapisać propozycji — demon Edge jest offline.",
+                ),
+                outcome,
             )
         if intent.kind == IntentKind.STATUS_QUERY:
             answer = self.answer_status_query()

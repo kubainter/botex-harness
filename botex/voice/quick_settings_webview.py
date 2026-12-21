@@ -35,6 +35,11 @@ log = logging.getLogger(__name__)
 _ANCHOR_MARGIN_PX = 12
 _LEVEL_INTERVAL_S = 0.045
 _ALLOWED_MODES = {"ptt": "ptt", "muted": "muted"}
+_ALLOWED_EGRESS_POLICIES = {
+    "off": "off",
+    "local_only": "local_only",
+    "cloud_allowed": "cloud_allowed",
+}
 _ALLOWED_TOGGLES = {
     "multi_turn": "multi_turn",
     "dnd": "dnd",
@@ -255,6 +260,11 @@ class _QuickSettingsJsApi:
         if canonical is not None:
             self._popover._handle_set_toggle(canonical, bool(enabled))
 
+    def set_egress_policy(self, policy: Any) -> None:
+        canonical = _ALLOWED_EGRESS_POLICIES.get(str(policy or "").strip().lower())
+        if canonical is not None:
+            self._popover._handle_set_egress_policy(canonical)
+
     def dismiss(self) -> None:
         self._popover.hide()
 
@@ -274,6 +284,7 @@ class QuickSettingsPopover:
         on_test_output: Optional[Callable[[], None]] = None,
         on_set_mode: Optional[Callable[[str], None]] = None,
         on_set_toggle: Optional[Callable[[str, bool], None]] = None,
+        on_set_egress_policy: Optional[Callable[[str], None]] = None,
         on_quit: Optional[Callable[[], None]] = None,
         is_capture_active: Optional[Callable[[], bool]] = None,
         input_provider: Optional[Callable[[], list[AudioDeviceInfo]]] = None,
@@ -287,6 +298,7 @@ class QuickSettingsPopover:
         self._on_test_output = on_test_output
         self._on_set_mode = on_set_mode
         self._on_set_toggle = on_set_toggle
+        self._on_set_egress_policy = on_set_egress_policy
         self._on_quit = on_quit
         self._input_provider = input_provider or (lambda: query_audio_devices("input"))
         self._output_provider = output_provider or (lambda: query_audio_devices("output"))
@@ -349,6 +361,9 @@ class QuickSettingsPopover:
             "output_warning": out_warn,
             "daemon_connected": bool(raw.get("daemon_connected", False)),
             "mode": _ALLOWED_MODES.get(str(raw.get("mode") or "ptt").lower(), "ptt"),
+            "egress_policy": _ALLOWED_EGRESS_POLICIES.get(
+                str(raw.get("egress_policy") or "local_only").strip().lower(), "local_only"
+            ),
             "toggles": dict(raw.get("toggles") or {}),
         }
 
@@ -408,6 +423,12 @@ class QuickSettingsPopover:
     def _handle_set_toggle(self, name: str, enabled: bool) -> None:
         if self._on_set_toggle is not None:
             self._on_set_toggle(name, enabled)
+
+    def _handle_set_egress_policy(self, policy: str) -> None:
+        if self._on_set_egress_policy is not None:
+            self._on_set_egress_policy(policy)
+        if self.is_visible:
+            self._push_state()
 
     def _handle_quit(self) -> None:
         self.hide()

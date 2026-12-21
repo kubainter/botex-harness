@@ -42,6 +42,7 @@ class IntentKind(str, Enum):
     LOCAL_ACTION = "local_action"
     WORK_ORDER = "work_order"
     BACKLOG = "backlog"
+    MEMORY_PROPOSAL = "memory_proposal"
     REJECTED = "rejected"
 
 
