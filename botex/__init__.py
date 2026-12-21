@@ -15,7 +15,7 @@ import os
 import sys
 from typing import Dict
 
-__version__ = "2.2.6"
+__version__ = "2.3.0"
 
 LEGACY_MODULE_DOMAINS: Dict[str, str] = {
     # botex/core
