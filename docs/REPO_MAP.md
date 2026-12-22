@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 116 Python modules (`server.py` + `botex/`), 168 test files (`tests/`).
+- **Codebase footprint:** 116 Python modules (`server.py` + `botex/`), 170 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -113,16 +113,16 @@ targeted + integration tests.
 | `botex/memory/__init__.py` | — | `test_botex.py`, `test_challenger_m7_concurrency.py`, `test_context_guard.py`, `test_ct_hygiene.py`, +26 more |
 | `botex/memory/curator.py` | — | `test_curator.py` |
 | `botex/memory/embeddings.py` | `EmbeddingEngine`, `is_fastembed_available`, `get_engine`, `embed_text`, `embed_texts` | `test_embeddings.py` |
-| `botex/memory/memory.py` | `get_swarm_memory_dir`, `get_recall_config`, `extract_wikilinks`, `extract_implicit_links`, `reciprocal_rank_fusion`, `get_global_memory_dir`, `+18 more` | `test_challenger_m7_empirical.py`, `test_curator_f7.py`, `test_curator_taxonomy.py`, `test_e2e_contracts.py`, +3 more |
+| `botex/memory/memory.py` | `get_swarm_memory_dir`, `get_recall_config`, `iter_fenced_regions`, `mask_fenced_lines`, `extract_wikilinks`, `extract_implicit_links`, `+20 more` | `test_challenger_m7_empirical.py`, `test_curator_f7.py`, `test_curator_taxonomy.py`, `test_e2e_contracts.py`, +3 more |
 | `botex/memory/obsidian.py` | `generate_graph_config`, `generate_app_config`, `generate_core_plugins_config`, `init_obsidian_vault`, `export_graph_index_markdown` | `test_obsidian_edge_cases.py`, `test_obsidian_graph.py` |
-| `botex/memory/truth_proposals.py` | `create_proposal`, `has_proposal_for_cluster`, `list_proposals`, `decide_proposal`, `version_stats`, `evaluate_auto_gate`, `+1 more` | `test_ct_hygiene.py`, `test_curator_f7.py`, `test_truth_proposals.py` |
+| `botex/memory/truth_proposals.py` | `create_proposal`, `has_proposal_for_cluster`, `list_proposals`, `decide_proposal`, `version_stats`, `evaluate_auto_gate`, `+1 more` | `test_ct_hygiene.py`, `test_curator_f7.py`, `test_memory_v2.py`, `test_truth_proposals.py` |
 | `botex/memory/worker_bridge.py` | `worker_read_memory`, `worker_recall_memory` | `test_edge_ws_gateway.py`, `test_worker_memory_tools.py` |
 
 ### `botex.ops`
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/ops/__init__.py` | — | `test_catalog_maintenance.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py`, `test_idle_layers_l1.py`, +1 more |
+| `botex/ops/__init__.py` | — | `test_catalog_maintenance.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py`, `test_idle_layers_l1.py`, +2 more |
 | `botex/ops/curator/__init__.py` | — | `test_brief_curator.py`, `test_catalog_maintenance.py`, `test_channel_synthesis_timeout.py`, `test_ct_hygiene.py`, +12 more |
 | `botex/ops/curator/brief_curator.py` | `is_brief_curator_inflight`, `refresh_bot_brief` | `test_brief_curator.py` |
 | `botex/ops/curator/channel_synthesis.py` | `synthesize_channel`, `run_channel_synthesis_once` | `test_channel_synthesis_timeout.py`, `test_mcp_channel_tools.py`, `test_swarm_channel_lifecycle.py` |
@@ -134,7 +134,7 @@ targeted + integration tests.
 | `botex/ops/curator/tag_taxonomy.py` | `canonicalize_tags`, `normalize_vault_tags`, `soft_deprecate_stale_notes` | `test_curator_taxonomy.py` |
 | `botex/ops/curator/tasks.py` | `CuratorTask`, `load_task_state`, `run_due_tasks`, `main` | `test_catalog_maintenance.py`, `test_curator_and_migration_f4.py`, `test_curator_f7.py`, `test_curator_tasks.py`, +3 more |
 | `botex/ops/curator/telegram.py` | `TelegramNotifier`, `get_telegram_config`, `mask_telegram_token`, `format_curator_telegram_message`, `send_telegram_notification` | `test_curator.py` |
-| `botex/ops/maintenance.py` | `warm_provider_metadata`, `sweep_empty_chat_sessions`, `repair_frontmatter_ids`, `rotate_analytics_ledger`, `repair_dead_links`, `catalog_drift_report_path`, `+5 more` | `test_catalog_maintenance.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py`, `test_idle_backend_layers.py`, +1 more |
+| `botex/ops/maintenance.py` | `warm_provider_metadata`, `sweep_empty_chat_sessions`, `repair_frontmatter_ids`, `rotate_analytics_ledger`, `repair_dead_links`, `catalog_drift_report_path`, `+5 more` | `test_catalog_maintenance.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py`, `test_idle_backend_layers.py`, +2 more |
 | `botex/ops/memory_reconciliation.py` | `collect_semantic_changed_files`, `scan_memory_implications`, `load_queue`, `refresh_queue_progress`, `render_queue_vault_markdown`, `reconcile_deploy_memory` | `test_memory_reconciliation.py` |
 | `botex/ops/migrate_projects.py` | `infer_project_from_note`, `migrate_memory_dir`, `consolidate_mangled_windows_dirs`, `ensure_projects_migrated`, `main` | `test_curator_and_migration_f4.py`, `test_curator_f7.py`, `test_memory_v2.py` |
 | `botex/ops/ops_sentinel.py` | `ensure_ops_sentinel_registered`, `workspace_unfreeze_lock`, `verify_and_unfreeze_via_sentinel`, `check_deploy_drift`, `check_providers_and_recent_errors`, `check_swarm_hygiene`, `+4 more` | `test_edge_unfreeze_security.py`, `test_ops_sentinel.py` |
@@ -164,12 +164,12 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/server/__init__.py` | — | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_chat_compaction.py`, +21 more |
+| `botex/server/__init__.py` | — | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_chat_compaction.py`, +22 more |
 | `botex/server/chat.py` | `ChatMessage`, `ChatSession`, `ChatManager`, `build_chat_system_prompt`, `detect_system_prompt_leak`, `should_auto_compact_session`, `+7 more` | `test_chat.py`, `test_chat_compaction.py`, `test_chat_error_observability.py`, `test_chat_security.py`, +5 more |
 | `botex/server/config.py` | `WorkspaceOutOfBounds`, `is_cross_host_windows_path`, `get_mcp_client_origin`, `load_config`, `set_local_config`, `normalize_provider_name`, `+29 more` | `test_analytics.py`, `test_botex.py`, `test_brief_curator.py`, `test_challenger_m4_3.py`, +32 more |
 | `botex/server/i18n.py` | `detect_language`, `init_language`, `set_language`, `get_language`, `t` | — |
 | `botex/server/plugins.py` | `PluginError`, `PluginValidationError`, `PluginExecutionError`, `PluginExecutionTimeout`, `PluginPermissionError`, `BoteXPluginDefinition`, `+5 more` | `test_approval.py`, `test_plugins_creator.py` |
-| `botex/server/pwa_gate.py` | `issue_gate_cookie`, `verify_gate_cookie`, `gate_cookie_from_headers` | — |
+| `botex/server/pwa_gate.py` | `issue_gate_cookie`, `verify_gate_cookie`, `gate_cookie_from_headers` | `test_pwa_gate.py` |
 | `botex/server/server_cloud.py` | `TaskCreateRequest`, `ApprovalDecisionRequest`, `SentinelUnfreezeVerifyRequest`, `BlackboxIncidentRequest`, `MemorySaveRequest`, `ChatRequest`, `+126 more` | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_challenger_m7_empirical.py`, +32 more |
 | `botex/server/task_store.py` | `save_task_persistent`, `load_task_persistent`, `load_tasks_persistent`, `prune_persisted_tasks` | `test_server_cloud.py`, `test_server_f4_provenance.py`, `test_task_store.py` |
 | `botex/server/ui.py` | `colors_enabled`, `paint`, `title`, `accent`, `ok`, `warn`, `+3 more` | `test_botex.py` |
@@ -187,10 +187,10 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/tools/__init__.py` | — | — |
+| `botex/tools/__init__.py` | — | `test_net_tools_ssrf.py` |
 | `botex/tools/exec_tools.py` | `git_only_allowlist`, `command_policy_error`, `run_command` | `test_botex.py`, `test_context_guard.py`, `test_patch_concurrency.py`, `test_security_hardening.py` |
 | `botex/tools/file_tools.py` | `get_file_outline`, `read_file_lines`, `read_file`, `create_file`, `delete_file`, `move_file`, `+1 more` | `test_botex.py`, `test_patch_concurrency.py` |
-| `botex/tools/net_tools.py` | `resolve_net_scope`, `read_url`, `fetch_url` | `test_botex.py` |
+| `botex/tools/net_tools.py` | `resolve_net_scope`, `read_url`, `fetch_url` | `test_botex.py`, `test_net_tools_ssrf.py` |
 | `botex/tools/patch_engine.py` | `SnapshotManager`, `validate_syntax`, `apply_fuzzy_patch`, `apply_patch` | `test_botex.py`, `test_edge_runner.py`, `test_patch_concurrency.py`, `test_state_checkpoint.py` |
 | `botex/tools/security.py` | `SecurityError`, `mask_secrets`, `sanitize_error_text`, `exception_evidence`, `coerce_text`, `sanitize_identifier`, `+10 more` | `test_botex.py`, `test_credits_stress.py`, `test_edge_delegation.py`, `test_providers.py`, +8 more |
 | `botex/tools/vision.py` | `validate_image_safety`, `compute_dhash`, `hamming_distance`, `triage_visual_defect` | `test_vision_pipeline.py` |

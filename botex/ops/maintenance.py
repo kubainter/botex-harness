@@ -523,15 +523,21 @@ _APPLY_LINK_MIN_RATIO = 0.9
 
 def _replace_outside_fences(text: str, old: str, new: str) -> str:
     """Replace literal ``old`` with ``new`` only outside fenced code blocks."""
-    parts = re.split(r"(```[\s\S]*?```)", text)
-    for idx in range(0, len(parts), 2):
-        parts[idx] = parts[idx].replace(old, new)
-    return "".join(parts)
+    from botex.memory.memory import iter_fenced_regions
+
+    return "".join(
+        text[start:end] if is_fenced else text[start:end].replace(old, new)
+        for start, end, is_fenced in iter_fenced_regions(text)
+    )
 
 
 def _contains_outside_fences(text: str, needle: str) -> bool:
-    parts = re.split(r"(```[\s\S]*?```)", text)
-    return any(needle in parts[idx] for idx in range(0, len(parts), 2))
+    from botex.memory.memory import iter_fenced_regions
+
+    return any(
+        not is_fenced and needle in text[start:end]
+        for start, end, is_fenced in iter_fenced_regions(text)
+    )
 
 
 def repair_dead_links(workspace_dir: str = ".", apply: bool = False) -> Dict[str, Any]:

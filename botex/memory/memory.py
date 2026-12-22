@@ -233,18 +233,91 @@ _WIKILINK_RE = re.compile(r"\[\[([a-zA-Z0-9_\-\./]+)(?:\|([^\[\]\n\r]+))?\]\]")
 _IMPLICIT_REF_RE = re.compile(r"\b((?:mem|lesson|skill|handoff|cr|research)_[a-zA-Z0-9_\-]+)\b")
 
 
+def _parse_fence_marker(line: str) -> Optional[Tuple[str, int, str]]:
+    """Return ``(fence_char, length, info_rest)`` when ``line`` starts a fence marker.
+
+    Matches CommonMark-style backtick (`` ` ``) or tilde (`` ~ ``) fences of
+    length >= 3 after optional leading whitespace, with zero regex backtracking.
+    """
+    stripped = line.lstrip()
+    if not stripped or stripped[0] not in ("`", "~"):
+        return None
+    ch = stripped[0]
+    n = len(stripped)
+    i = 0
+    while i < n and stripped[i] == ch:
+        i += 1
+    if i < 3 or i >= 32:
+        return None
+    return ch, i, stripped[i:]
+
+
+def iter_fenced_regions(text: str) -> List[Tuple[int, int, bool]]:
+    """Split ``text`` into contiguous ``(start, end, is_fenced)`` character spans.
+
+    Matches opening fence character and requires closing fence length >= opening
+    length with only trailing whitespace (so a 4-backtick outer fence safely
+    contains 3-backtick lines). Backtick info strings may not contain backticks.
+    Unclosed fences stay fenced through EOF. Fence delimiter lines are marked
+    ``is_fenced=True`` and concatenation of slices reproduces ``text`` exactly.
+    """
+    if not text:
+        return []
+    regions: List[Tuple[int, int, bool]] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    pos = 0
+    for line in text.splitlines(keepends=True):
+        end = pos + len(line)
+        marker = _parse_fence_marker(line)
+        if not in_fence:
+            if marker is not None:
+                ch, mlen, rest = marker
+                if ch == "~" or "`" not in rest:
+                    in_fence = True
+                    fence_char = ch
+                    fence_len = mlen
+                    is_fenced = True
+                else:
+                    is_fenced = False
+            else:
+                is_fenced = False
+        else:
+            is_fenced = True
+            if marker is not None:
+                ch, mlen, rest = marker
+                if ch == fence_char and mlen >= fence_len and rest.strip() == "":
+                    in_fence = False
+                    fence_char = ""
+                    fence_len = 0
+        if regions and regions[-1][2] == is_fenced:
+            prev_start, _, _ = regions[-1]
+            regions[-1] = (prev_start, end, is_fenced)
+        else:
+            regions.append((pos, end, is_fenced))
+        pos = end
+    return regions
+
+
+def mask_fenced_lines(text: str) -> List[Tuple[str, bool]]:
+    """Return ``(line_without_eol, is_fenced)`` pairs using ``iter_fenced_regions``."""
+    if not text:
+        return []
+    out: List[Tuple[str, bool]] = []
+    for start, end, is_fenced in iter_fenced_regions(text):
+        for line in text[start:end].splitlines():
+            out.append((line, is_fenced))
+    return out
+
+
 def _strip_code_spans(text: str) -> str:
     """Linear O(n) stripper for fenced code blocks and inline code spans (zero ReDoS)."""
     if not text:
         return ""
     lines_out: List[str] = []
-    in_fence = False
-    for line in text.splitlines():
-        lstripped = line.lstrip()
-        if lstripped.startswith("```") and len(lstripped) < 32 and "`" not in lstripped.lstrip("`"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
+    for line, is_fenced in mask_fenced_lines(text):
+        if is_fenced:
             continue
         # Strip inline single/multi-backtick spans in a single pass
         out_chars: List[str] = []
@@ -2010,18 +2083,8 @@ def _demote_compiled_truth_headings(text: str) -> str:
     patch and orphans the tail as residue (observed on oracle-vps note).
     """
     out_lines = []
-    in_fence = False
-    fence_marker = ""
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            marker = stripped[:3]
-            if not in_fence:
-                in_fence = True
-                fence_marker = marker
-            elif marker == fence_marker:
-                in_fence = False
-        elif not in_fence:
+    for line, is_fenced in mask_fenced_lines(text):
+        if not is_fenced:
             hm = re.match(r"^(#{1,2})(\s+.*)$", line)
             if hm:
                 line = "###" + hm.group(2)
@@ -2033,27 +2096,17 @@ def _next_section_boundary(body: str, start_idx: int, header_level: int) -> int:
     """Return the offset (relative to ``start_idx``) where a Markdown section ends:
     the next header of level <= ``header_level`` outside code fences, or the
     remaining body length when no such header exists."""
-    lines = body[start_idx:].splitlines(keepends=True)
-    in_fence = False
-    fence_marker = ""
-    current_pos = 0
-
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            marker = stripped[:3]
-            if not in_fence:
-                in_fence = True
-                fence_marker = marker
-            elif marker == fence_marker:
-                in_fence = False
-        elif not in_fence:
-            h_match = re.match(r"^(#{1," + str(header_level) + r"})\s+\S", line)
-            if h_match:
-                return current_pos
-        current_pos += len(line)
-
-    return len(body) - start_idx
+    rest = body[start_idx:]
+    heading_re = re.compile(r"^(#{1," + str(header_level) + r"})\s+\S")
+    for start, end, is_fenced in iter_fenced_regions(rest):
+        if is_fenced:
+            continue
+        pos = start
+        for line in rest[start:end].splitlines(keepends=True):
+            if heading_re.match(line):
+                return pos
+            pos += len(line)
+    return len(rest)
 
 
 def patch_memory_section(
