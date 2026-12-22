@@ -37,8 +37,8 @@ def db_path(tmp_path):
 
 def test_schema_version_and_tables(db_path):
     conn = swarm_store.get_swarm_store_conn(db_path)
-    assert swarm_store.SWARM_SCHEMA_VERSION == 10
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 10
+    assert swarm_store.SWARM_SCHEMA_VERSION == 11
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
     assert conn.execute("PRAGMA journal_mode;").fetchone()[0].lower() == "wal"
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
     assert {
@@ -61,7 +61,7 @@ def test_migrate_swarm_store_idempotent(db_path):
     conn = swarm_store.get_swarm_store_conn(db_path)
     swarm_store.migrate_swarm_store(conn)
     swarm_store.migrate_swarm_store(conn)
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 10
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
     assert {
         "bots_registry",
@@ -84,9 +84,32 @@ def test_migrate_swarm_store_standalone_conn(tmp_path):
     try:
         assert conn.execute("PRAGMA user_version;").fetchone()[0] == 0
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
     finally:
         conn.close()
+
+
+def test_migrate_swarm_store_v10_to_v11_adds_secondary_indexes(db_path):
+    """v10 -> v11 adds secondary indexes on host_leases and work_orders."""
+    conn = swarm_store.get_swarm_store_conn(db_path)
+    # Rebuild a v10-shaped fixture: current schema minus the v11 indexes.
+    conn.execute("DROP INDEX IF EXISTS idx_host_leases_expires_bot;")
+    conn.execute("DROP INDEX IF EXISTS idx_work_orders_status_updated;")
+    conn.execute("PRAGMA user_version = 10;")
+    conn.commit()
+
+    lease_indexes = {r[1] for r in conn.execute("PRAGMA index_list(host_leases);")}
+    order_indexes = {r[1] for r in conn.execute("PRAGMA index_list(work_orders);")}
+    assert "idx_host_leases_expires_bot" not in lease_indexes
+    assert "idx_work_orders_status_updated" not in order_indexes
+
+    swarm_store.migrate_swarm_store(conn)
+
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
+    lease_indexes = {r[1] for r in conn.execute("PRAGMA index_list(host_leases);")}
+    order_indexes = {r[1] for r in conn.execute("PRAGMA index_list(work_orders);")}
+    assert "idx_host_leases_expires_bot" in lease_indexes
+    assert "idx_work_orders_status_updated" in order_indexes
 
 
 def test_migrate_swarm_store_v2_to_v3_preserves_rows(tmp_path):
@@ -111,7 +134,7 @@ def test_migrate_swarm_store_v2_to_v3_preserves_rows(tmp_path):
         conn.commit()
 
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
         assert "host_harness_inventory" in tables
         assert {"channels", "channel_messages"} <= tables
@@ -144,7 +167,7 @@ def test_migrate_swarm_store_v1_to_v2_preserves_rows(tmp_path):
         conn.commit()
 
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
     finally:
         conn.close()
 
@@ -958,7 +981,7 @@ def test_migrate_swarm_store_v3_to_v4_preserves_rows(tmp_path):
         assert "channels" not in tables_before and "channel_messages" not in tables_before
 
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
         assert {"channels", "channel_messages"} <= tables
         idx = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index';")}
@@ -1246,7 +1269,7 @@ def test_migrate_swarm_store_v4_to_v5_idempotent(tmp_path):
         assert "limits_json" not in pre_cols
 
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
         assert {"host_workspaces", "work_order_events"} <= tables
         post_cols = {
@@ -1257,7 +1280,7 @@ def test_migrate_swarm_store_v4_to_v5_idempotent(tmp_path):
 
         # Idempotent: a second run must not re-ALTER or fail.
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
     finally:
         conn.close()
 
@@ -1280,7 +1303,7 @@ def test_migrate_swarm_store_v5_skips_existing_limits_column(tmp_path):
         )
         conn.commit()
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
     finally:
         conn.close()
     swarm_store.close_swarm_store_dbs()
@@ -1654,7 +1677,7 @@ def test_backlog_migration_from_v6_preserves_workspace_freezes(db_path):
     conn.execute("PRAGMA user_version = 6;")
     conn.commit()
     swarm_store.migrate_swarm_store(conn)
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 10
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
     assert "workspace_freezes" in tables
     assert "bot_personal_backlog" in tables
@@ -1677,7 +1700,7 @@ def test_migrate_swarm_store_v7_to_v8_preserves_registry_rows(db_path):
     conn.commit()
 
     swarm_store.migrate_swarm_store(conn)
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 10
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
     cols = {r[1] for r in conn.execute("PRAGMA table_info(bots_registry);").fetchall()}
     assert "specializations_json" in cols
     row = conn.execute(
@@ -1692,7 +1715,7 @@ def test_migrate_swarm_store_v7_to_v8_preserves_registry_rows(db_path):
 
     # idempotent re-run stays pinned at 8
     swarm_store.migrate_swarm_store(conn)
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 10
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
 
 
 def test_bot_specializations_round_trip(db_path):

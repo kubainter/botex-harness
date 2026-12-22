@@ -28,8 +28,8 @@ def db_path(tmp_path):
 
 def test_fresh_db_has_lifecycle_columns_and_v10(db_path):
     conn = swarm_store.get_swarm_store_conn(db_path)
-    assert swarm_store.SWARM_SCHEMA_VERSION == 10
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 10
+    assert swarm_store.SWARM_SCHEMA_VERSION == 11
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
     assert _CHANNEL_LIFECYCLE_COLS <= _channel_cols(conn)
 
     res = swarm_store.create_channel("v10-fresh", "Fresh", db_path=db_path)
@@ -45,6 +45,7 @@ def test_v9_shaped_db_migrates_to_v10_preserving_rows(tmp_path):
     conn = sqlite3.connect(str(db))
     conn.row_factory = sqlite3.Row
     try:
+        conn.executescript(swarm_store._SCHEMA_V1_SQL)
         conn.executescript(swarm_store._SCHEMA_V4_SQL)
         conn.execute(
             "INSERT INTO channels"
@@ -59,7 +60,7 @@ def test_v9_shaped_db_migrates_to_v10_preserving_rows(tmp_path):
 
         swarm_store.migrate_swarm_store(conn)
 
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
         assert _CHANNEL_LIFECYCLE_COLS <= _channel_cols(conn)
         row = conn.execute(
             "SELECT status, summary, conclusion, memory_id, closed_at"
@@ -77,5 +78,5 @@ def test_migrate_v10_idempotent(db_path):
     conn = swarm_store.get_swarm_store_conn(db_path)
     swarm_store.migrate_swarm_store(conn)
     swarm_store.migrate_swarm_store(conn)
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 10
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
     assert _CHANNEL_LIFECYCLE_COLS <= _channel_cols(conn)

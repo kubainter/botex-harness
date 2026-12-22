@@ -779,6 +779,65 @@ def test_update_lesson_confidence_validates_inputs_and_masks_errors(memory_dirs,
     assert "sk-1234567890" not in err_res["error"]
 
 
+def test_status_and_confidence_single_pass_write_and_index(memory_dirs, monkeypatch):
+    """Plan 021: set_memory_status and update_lesson_confidence each perform one
+    atomic write and one _index_memory_file call (with preloaded_text), while
+    preserving existing Timeline entries."""
+    ws_dir, _ = memory_dirs
+    for mid, status, conf in (
+        ("mem_sp_status", "active", 0.9),
+        ("mem_sp_conf", "active", 0.3),
+    ):
+        memory.save_memory(
+            workspace_dir=str(ws_dir),
+            title=mid,
+            content="Body line.\n\n## Timeline\n\n- 2026-01-01: Created.",
+            kind="lesson",
+            memory_id=mid,
+            scope="local",
+            status=status,
+            confidence=conf,
+        )
+
+    index_calls: list[tuple[str, bool]] = []
+    real_index = memory._index_memory_file
+
+    def _index_spy(mem_dir, conn, file_p, known_ids=None, preloaded_text=None):
+        index_calls.append((file_p.stem, preloaded_text is not None))
+        return real_index(mem_dir, conn, file_p, known_ids, preloaded_text)
+
+    write_calls: list[str] = []
+    real_write = memory._atomic_write_text
+
+    def _write_spy(path, text):
+        write_calls.append(Path(path).name)
+        return real_write(path, text)
+
+    monkeypatch.setattr(memory, "_index_memory_file", _index_spy)
+    monkeypatch.setattr(memory, "_atomic_write_text", _write_spy)
+
+    assert memory.set_memory_status(str(ws_dir), "mem_sp_status", "superseded") is True
+    assert index_calls == [("mem_sp_status", True)]
+    assert write_calls == ["mem_sp_status.md"]
+
+    status_raw = (ws_dir / ".botex" / "memory" / "mem_sp_status.md").read_text(encoding="utf-8")
+    assert "- 2026-01-01: Created." in status_raw
+    assert "Status updated to 'superseded'" in status_raw
+    assert "status: superseded" in status_raw
+
+    index_calls.clear()
+    write_calls.clear()
+    down = memory.update_lesson_confidence(str(ws_dir), "mem_sp_conf", -0.15)
+    assert down["ok"] is True and down["status"] == "deprecated"
+    assert index_calls == [("mem_sp_conf", True)]
+    assert write_calls == ["mem_sp_conf.md"]
+
+    conf_raw = (ws_dir / ".botex" / "memory" / "mem_sp_conf.md").read_text(encoding="utf-8")
+    assert "- 2026-01-01: Created." in conf_raw
+    assert "fell below 0.2000; status updated to 'deprecated'" in conf_raw
+    assert "confidence: 0.15" in conf_raw
+
+
 def test_search_memory_syncs_each_dir_once(memory_dirs, monkeypatch):
     """sync_memory_index runs at most once per scope dir per search call —
     the filter pre-pass, FTS pass, and result scan share one sync."""

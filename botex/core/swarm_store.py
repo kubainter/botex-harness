@@ -100,7 +100,7 @@ __all__ = [
     "check_and_record_sentinel_unfreeze",
 ]
 
-SWARM_SCHEMA_VERSION = 10
+SWARM_SCHEMA_VERSION = 11
 
 
 # server/skills stay lazy-imported: core must not hard-depend on upper layers
@@ -214,6 +214,10 @@ CREATE TABLE IF NOT EXISTS work_orders (
     created_at TEXT,
     updated_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_host_leases_expires_bot
+    ON host_leases(expires_at, bot_slug);
+CREATE INDEX IF NOT EXISTS idx_work_orders_status_updated
+    ON work_orders(status, updated_at);
 """
 
 
@@ -322,6 +326,13 @@ CREATE INDEX IF NOT EXISTS idx_bot_personal_backlog_owner
     ON bot_personal_backlog(host_origin, status, expires_at);
 """
 
+_SCHEMA_V11_SQL = """
+CREATE INDEX IF NOT EXISTS idx_host_leases_expires_bot
+    ON host_leases(expires_at, bot_slug);
+CREATE INDEX IF NOT EXISTS idx_work_orders_status_updated
+    ON work_orders(status, updated_at);
+"""
+
 
 def migrate_swarm_store(conn: sqlite3.Connection) -> None:
     """Apply in-place schema migrations gated by ``PRAGMA user_version``; idempotent."""
@@ -416,6 +427,10 @@ def migrate_swarm_store(conn: sqlite3.Connection) -> None:
             if col_name not in chan_cols:
                 conn.execute(f"ALTER TABLE channels ADD COLUMN {col_name} {ddl};")
         conn.execute("PRAGMA user_version = 10;")
+        conn.commit()
+    if current < 11:
+        conn.executescript(_SCHEMA_V11_SQL)
+        conn.execute("PRAGMA user_version = 11;")
         conn.commit()
 
 
