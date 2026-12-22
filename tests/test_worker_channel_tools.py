@@ -324,3 +324,146 @@ def test_channel_id_wired_through_run_botex_task_mcp_and_cloud(monkeypatch, tmp_
         server_cloud._TASKS.pop(tid, None)
     assert captured_cloud["channel_id"] == "arena-wired"
     assert captured_cloud["channel_sender_slug"] == "botex-arena"
+
+
+def test_channel_tools_registered_in_capabilities_for_readonly_mode() -> None:
+    from botex.core.capabilities import (
+        MODES,
+        TOOL_REGISTRY,
+        async_check_agency_policy,
+        check_agency_policy,
+    )
+
+    for tool_name in ("channel_messages", "channel_post"):
+        assert tool_name in TOOL_REGISTRY
+        for mode in ("readonly", "edit"):
+            caps = MODES[mode]
+            assert check_agency_policy(tool_name, caps, confirm_fn=None) == ""
+            assert asyncio.run(async_check_agency_policy(tool_name, caps, confirm_fn=None)) == ""
+
+
+def test_engine_dispatches_channel_messages_and_channel_post_end_to_end(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Real engine loop + LocalToolExecutor read and post inside a readonly channel worker."""
+    import json
+    from types import SimpleNamespace
+
+    db_path = _seed_channel(tmp_path, "arena-e2e", acl_mode="open", participants=["botex-e2e"])
+    swarm_store.post_channel_message(
+        "arena-e2e",
+        "antigravity",
+        "opening brief for e2e test",
+        sender_origin="antigravity@test",
+        db_path=db_path,
+    )
+    monkeypatch.setattr(swarm_store, "_swarm_store_db_path", lambda: db_path)
+
+    seen_prompts: list[str] = []
+    responses = [
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="",
+                        tool_calls=[
+                            SimpleNamespace(
+                                id="call_read",
+                                function=SimpleNamespace(
+                                    name="channel_messages",
+                                    arguments=json.dumps({"channel_id": "arena-e2e", "limit": 10}),
+                                ),
+                            )
+                        ],
+                    ),
+                    finish_reason="tool_calls",
+                )
+            ],
+            usage=None,
+        ),
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="",
+                        tool_calls=[
+                            SimpleNamespace(
+                                id="call_post",
+                                function=SimpleNamespace(
+                                    name="channel_post",
+                                    arguments=json.dumps(
+                                        {
+                                            "channel_id": "arena-e2e",
+                                            "content": "native post from readonly worker",
+                                        }
+                                    ),
+                                ),
+                            )
+                        ],
+                    ),
+                    finish_reason="tool_calls",
+                )
+            ],
+            usage=None,
+        ),
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="STATUS: DONE\nposted natively to arena-e2e",
+                        tool_calls=None,
+                    ),
+                    finish_reason="stop",
+                )
+            ],
+            usage=None,
+        ),
+    ]
+
+    class _FakeClient:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+        async def _create(self, **kwargs):
+            seen_prompts.append(json.dumps(kwargs.get("messages", []), ensure_ascii=False))
+            return responses.pop(0)
+
+    monkeypatch.setattr(engine, "build_async_client", lambda *a, **k: _FakeClient())
+    monkeypatch.setattr(
+        engine,
+        "resolve_provider",
+        lambda prov="": ("nvidia", {"models": ["mock/model"]}),
+    )
+    monkeypatch.setattr(engine, "resolve_model_candidates", lambda *a, **k: ["mock/model"])
+    monkeypatch.setattr(engine, "check_model_price", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(engine, "check_model_tools", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(engine, "check_budget_limit", lambda *a, **k: (False, 0.0))
+    monkeypatch.setattr(engine, "log_run", lambda **kw: {"cost_usd": 0.0})
+    monkeypatch.setattr(engine, "print_run_summary", lambda *a, **k: None)
+    monkeypatch.setattr(engine, "resolve_workspace", lambda ws="": str(tmp_path))
+    monkeypatch.setattr(engine, "workspace_unmappable_reason", lambda ws="": None)
+    monkeypatch.setattr(engine, "_active_workspace_freeze", lambda *a, **k: None)
+
+    res = asyncio.run(
+        engine.run_botex_task(
+            task="Read arena-e2e and post one reply.",
+            workspace_dir=str(tmp_path),
+            provider="nvidia",
+            model="mock/model",
+            mode="readonly",
+            max_turns=4,
+            channel_id="arena-e2e",
+            channel_sender_slug="botex-e2e",
+        )
+    )
+    assert res["ok"] is True
+    assert res["status"] == "DONE"
+    assert len(seen_prompts) >= 2
+    assert "opening brief for e2e test" in seen_prompts[1]
+    assert "untrusted_channel_message" in seen_prompts[1]
+    assert "native post from readonly worker" in seen_prompts[2]
+
+    msgs = swarm_store.list_channel_messages("arena-e2e", limit=10, db_path=db_path)
+    assert len(msgs) == 2
+    assert msgs[1]["sender_slug"] == "botex-e2e"
+    assert "native post from readonly worker" in msgs[1]["content"]
