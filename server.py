@@ -182,6 +182,7 @@ from botex.providers import ProviderRegistry, resolve_local_llm_base_url, saniti
 from botex.server.task_store import (
     load_task_persistent,
     load_tasks_persistent,
+    prune_persisted_tasks,
     save_task_persistent,
 )
 
@@ -547,6 +548,9 @@ _TASK_SEMAPHORE = asyncio.Semaphore(
     int(load_config().get("engine", {}).get("max_concurrent_tasks", 3))
 )
 _TERMINAL_TASK_STATUSES = frozenset({"DONE", "FAILED", "CANCELLED"})
+_TASK_PRUNE_INTERVAL_S = 300.0
+_LAST_TASK_PRUNE_AT: float = 0.0
+_TASK_PRUNE_TASK: asyncio.Task[Any] | None = None
 
 
 def _task_persist_workspace(entry: dict[str, Any]) -> str:
@@ -590,6 +594,7 @@ async def _background_task(task_id: str, kwargs: dict) -> None:
 
 
 def _cleanup_tasks() -> None:
+    global _LAST_TASK_PRUNE_AT
     ttl = int(load_config().get("engine", {}).get("task_result_ttl_s", 3600))
     now = time.time()
     for task_id, entry in list(_TASKS.items()):
@@ -599,6 +604,29 @@ def _cleanup_tasks() -> None:
             # arena v2.1.0 F6: evict the event emitter alongside the task —
             # drop_emitter had zero production callers -> unbounded growth.
             drop_emitter(task_id)
+    if now - _LAST_TASK_PRUNE_AT >= _TASK_PRUNE_INTERVAL_S:
+        # Throttle stamp precedes the scan so a prune failure cannot
+        # retry-spin on every status poll.
+        global _TASK_PRUNE_TASK
+        if _TASK_PRUNE_TASK is not None and not _TASK_PRUNE_TASK.done():
+            return
+        _LAST_TASK_PRUNE_AT = now
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            try:
+                prune_persisted_tasks("")
+            except Exception as exc:
+                logger.warning("Persisted task prune failed: %s", type(exc).__name__)
+        else:
+
+            async def _run_prune() -> None:
+                try:
+                    await asyncio.to_thread(prune_persisted_tasks, "")
+                except Exception as exc:
+                    logger.warning("Persisted task prune failed: %s", type(exc).__name__)
+
+            _TASK_PRUNE_TASK = loop.create_task(_run_prune())
 
 
 def _resolve_call_origin(origin: str = "") -> str:

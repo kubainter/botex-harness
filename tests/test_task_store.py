@@ -10,19 +10,24 @@ threads must never mutate the shared ``_TASKS`` registry).
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import shutil
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 import server as botex_server
-from botex.config import get_tasks_dir
+from botex.config import get_tasks_dir, resolve_workspace
 from botex.server import server_cloud
 from botex.server.server_cloud import app
 from botex.server.task_store import (
     load_task_persistent,
     load_tasks_persistent,
+    prune_persisted_tasks,
     save_task_persistent,
 )
 
@@ -263,3 +268,151 @@ def test_concurrent_point_restores_no_dict_mutation_race():
             botex_server._TASKS.pop(t, None)
         for p in paths:
             p.unlink(missing_ok=True)
+
+
+def _make_child_workspace() -> Path:
+    """Create a unique workspace dir under the default root (containment-safe)."""
+    root = Path(os.path.realpath(resolve_workspace("")))
+    ws = root / f".test-ws-{uuid.uuid4().hex[:8]}"
+    ws.mkdir(parents=True)
+    return ws
+
+
+def _write_task_file(tasks_dir: Path, task_id: str, status: str, **fields) -> Path:
+    entry = {
+        "task_id": task_id,
+        "task": "prune test",
+        "request": {"workspace_dir": ""},
+        "status": status,
+        "created_at": time.time(),
+        "finished_at": None,
+        "result": None,
+        "async_task": None,
+    }
+    entry.update(fields)
+    path = tasks_dir / f"{task_id}.json"
+    path.write_text(json.dumps(entry), encoding="utf-8")
+    return path
+
+
+def test_save_task_persistent_dual_write_recovers_from_default_dir(client):
+    """A non-default-workspace save lands in both task dirs and stays O(1)-recoverable."""
+    ws = _make_child_workspace()
+    tid = uuid.uuid4().hex[:12]
+    ws_dir = get_tasks_dir(str(ws))
+    default_dir = get_tasks_dir("")
+    assert ws_dir.resolve() != default_dir.resolve()
+    entry = {
+        "task_id": tid,
+        "task": "dual-write test",
+        "request": {"workspace_dir": str(ws)},
+        "status": "DONE",
+        "created_at": time.time() - 7200,
+        "finished_at": time.time() - 3700,
+        "result": "done",
+        "result_data": {"ok": True, "status": "DONE"},
+        "async_task": None,
+    }
+    save_task_persistent(tid, entry, str(ws))
+    ws_file = ws_dir / f"{tid}.json"
+    default_file = default_dir / f"{tid}.json"
+    try:
+        assert ws_file.is_file() and default_file.is_file()
+        for path in (ws_file, default_file):
+            persisted = json.loads(path.read_text(encoding="utf-8"))
+            assert persisted["request"]["workspace_dir"] == str(ws)
+        # RAM evicted -> the default-dir copy restores this task O(1).
+        assert tid not in botex_server._TASKS
+        restored = load_task_persistent(tid)
+        assert restored is not None
+        assert restored["request"]["workspace_dir"] == str(ws)
+        assert load_task_persistent(tid, workspace_dir=str(ws)) is not None
+        result = asyncio.run(botex_server.get_task_status(tid))
+        assert result["ok"] is True
+        assert result["status"] == "DONE"
+        botex_server._TASKS.pop(tid, None)  # force the REST route to re-restore
+        resp = client.get(f"/api/tasks/{tid}")
+        assert resp.status_code == 200
+        assert resp.json()["request"]["workspace_dir"] == str(ws)
+    finally:
+        botex_server._TASKS.pop(tid, None)
+        ws_file.unlink(missing_ok=True)
+        default_file.unlink(missing_ok=True)
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def test_prune_persisted_tasks_age_and_status_guard():
+    """Only terminal entries older than max_age_s are deleted — never live/corrupt files."""
+    ws = _make_child_workspace()
+    tasks_dir = get_tasks_dir(str(ws))
+    now = time.time()
+    old_done = uuid.uuid4().hex[:12]
+    recent_failed = uuid.uuid4().hex[:12]
+    old_running = uuid.uuid4().hex[:12]
+    _write_task_file(tasks_dir, old_done, "DONE", finished_at=now - 8 * 86400)
+    _write_task_file(tasks_dir, recent_failed, "FAILED", finished_at=now - 3600)
+    _write_task_file(tasks_dir, old_running, "RUNNING", created_at=now - 30 * 86400)
+    corrupt = tasks_dir / f"{uuid.uuid4().hex[:12]}.json"
+    corrupt.write_text("{not json", encoding="utf-8")
+    try:
+        deleted = prune_persisted_tasks(str(ws), max_age_s=7 * 86400)
+        assert deleted == 1
+        assert not (tasks_dir / f"{old_done}.json").exists()
+        assert (tasks_dir / f"{recent_failed}.json").exists()
+        assert (tasks_dir / f"{old_running}.json").exists()
+        assert corrupt.exists()
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def test_prune_persisted_tasks_max_files_oldest_first():
+    """The count cap evicts the oldest terminal entries first."""
+    ws = _make_child_workspace()
+    tasks_dir = get_tasks_dir(str(ws))
+    now = time.time()
+    tids = [uuid.uuid4().hex[:12] for _ in range(5)]
+    for idx, tid in enumerate(tids):
+        _write_task_file(tasks_dir, tid, "DONE", finished_at=now - (5 - idx) * 100)
+    try:
+        deleted = prune_persisted_tasks(str(ws), max_age_s=0, max_files=2)
+        assert deleted == 3
+        remaining = {p.stem for p in tasks_dir.glob("*.json")}
+        assert remaining == {tids[3], tids[4]}
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def test_cleanup_tasks_throttles_pruning(monkeypatch):
+    """_cleanup_tasks runs the disk prune at most once per _TASK_PRUNE_INTERVAL_S."""
+    calls = []
+    monkeypatch.setattr(botex_server, "prune_persisted_tasks", lambda *a, **k: calls.append(1))
+    monkeypatch.setattr(botex_server, "_LAST_TASK_PRUNE_AT", time.time())
+    botex_server._cleanup_tasks()
+    assert calls == []
+    monkeypatch.setattr(botex_server, "_LAST_TASK_PRUNE_AT", 0.0)
+    monkeypatch.setattr(botex_server, "_TASK_PRUNE_TASK", None)
+    botex_server._cleanup_tasks()
+    botex_server._cleanup_tasks()
+    assert len(calls) == 1
+
+
+def test_cleanup_tasks_offloads_pruning_on_running_loop(monkeypatch):
+    """Inside an active event loop, _cleanup_tasks schedules prune via to_thread."""
+    calls = []
+
+    def _fake_prune(ws=""):
+        calls.append(ws)
+        return 0
+
+    monkeypatch.setattr(botex_server, "prune_persisted_tasks", _fake_prune)
+    monkeypatch.setattr(botex_server, "_LAST_TASK_PRUNE_AT", 0.0)
+    monkeypatch.setattr(botex_server, "_TASK_PRUNE_TASK", None)
+
+    async def _exercise():
+        botex_server._cleanup_tasks()
+        assert botex_server._TASK_PRUNE_TASK is not None
+        assert calls == []  # not executed synchronously on the loop thread
+        await botex_server._TASK_PRUNE_TASK
+        assert calls == [""]
+
+    asyncio.run(_exercise())
