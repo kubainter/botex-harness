@@ -247,7 +247,7 @@ def _parse_fence_marker(line: str) -> Optional[Tuple[str, int, str]]:
     i = 0
     while i < n and stripped[i] == ch:
         i += 1
-    if i < 3:
+    if i < 3 or i >= 32:
         return None
     return ch, i, stripped[i:]
 
