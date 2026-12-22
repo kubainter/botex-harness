@@ -1005,6 +1005,172 @@ def test_task_idempotency_key(client):
     assert data2.get("idempotent_replay") is True
 
 
+def test_task_idempotency_key_concurrent(monkeypatch):
+    """Two overlapping submissions with the same Idempotency-Key must yield the
+    same task_id, exactly one replay flag, and exactly one spawned worker."""
+    import threading
+
+    from fastapi import Request
+
+    entered = threading.Event()
+    release = threading.Event()
+    worker_calls: list = []
+    real_save = server_cloud._save_task_persistent
+
+    def _gated_save(task_id, entry, workspace_dir=""):
+        entered.set()
+        release.wait(timeout=10)
+        return real_save(task_id, entry, workspace_dir)
+
+    async def _fake_worker(task_id, req):
+        worker_calls.append(task_id)
+
+    monkeypatch.setattr(server_cloud, "_save_task_persistent", _gated_save)
+    monkeypatch.setattr(server_cloud, "_run_task_worker", _fake_worker)
+
+    key = "test-idem-concurrent-1"
+    scope = {"type": "http", "method": "POST", "path": "/api/tasks", "headers": []}
+    new_task_ids: list = []
+
+    async def _run():
+        async def _release_soon():
+            while not entered.is_set():
+                await asyncio.sleep(0.01)
+            # Let the second request reach the replay branch while the first
+            # is still suspended in asyncio.to_thread(_save_task_persistent).
+            await asyncio.sleep(0.1)
+            release.set()
+
+        releaser = asyncio.create_task(_release_soon())
+        try:
+            results = await asyncio.gather(
+                server_cloud.create_task(
+                    server_cloud.TaskCreateRequest(
+                        task="Concurrent idempotent task A",
+                        mode="readonly",
+                        provider="openrouter",
+                    ),
+                    Request(scope),
+                    idempotency_key=key,
+                ),
+                server_cloud.create_task(
+                    server_cloud.TaskCreateRequest(
+                        task="Concurrent idempotent task B",
+                        mode="readonly",
+                        provider="openrouter",
+                    ),
+                    Request(scope),
+                    idempotency_key=key,
+                ),
+            )
+            # Flush the scheduled worker task before the loop closes.
+            await asyncio.sleep(0.05)
+            return results
+        finally:
+            release.set()
+            await releaser
+
+    try:
+        r1, r2 = asyncio.run(_run())
+        assert r1["task_id"] == r2["task_id"]
+        new_task_ids.append(r1["task_id"])
+        replays = sorted(r.get("idempotent_replay") is True for r in (r1, r2))
+        assert replays == [False, True]
+        assert worker_calls == [r1["task_id"]]
+    finally:
+        server_cloud._IDEMPOTENCY_CACHE.pop(key, None)
+        for tid in new_task_ids:
+            server_cloud._TASKS.pop(tid, None)
+
+
+def test_task_idempotency_key_released_on_persist_failure(client, monkeypatch):
+    """A failing _save_task_persistent must roll back the idempotency
+    reservation and the _TASKS entry so a retry can succeed cleanly."""
+    calls: list = []
+    real_save = server_cloud._save_task_persistent
+
+    async def _fake_worker(task_id, req):
+        return None
+
+    def _failing_save(task_id, entry, workspace_dir=""):
+        calls.append(task_id)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(server_cloud, "_save_task_persistent", _failing_save)
+    monkeypatch.setattr(server_cloud, "_run_task_worker", _fake_worker)
+    key = "test-idem-rollback-1"
+    payload = {"task": "Persist failure task", "mode": "readonly", "provider": "openrouter"}
+    retry_tid = None
+    try:
+        with pytest.raises(OSError):
+            client.post("/api/tasks", json=payload, headers={"Idempotency-Key": key})
+        assert calls, "_save_task_persistent was never invoked"
+        assert key not in server_cloud._IDEMPOTENCY_CACHE
+        assert calls[0] not in server_cloud._TASKS
+
+        monkeypatch.setattr(server_cloud, "_save_task_persistent", real_save)
+        resp = client.post("/api/tasks", json=payload, headers={"Idempotency-Key": key})
+        assert resp.status_code == 202
+        retry_tid = resp.json()["task_id"]
+        assert retry_tid and retry_tid != calls[0]
+    finally:
+        server_cloud._IDEMPOTENCY_CACHE.pop(key, None)
+        for tid in calls + ([retry_tid] if retry_tid else []):
+            server_cloud._TASKS.pop(tid, None)
+
+
+def test_get_analytics_offloads_analytics_load_to_thread(client, monkeypatch):
+    """GET /api/analytics must run load_analytics off the event-loop thread."""
+    import threading
+
+    loop_idents: list = []
+    load_idents: list = []
+    real_to_thread = asyncio.to_thread
+    real_load = server_cloud.load_analytics
+
+    def _spy_to_thread(func, /, *args, **kwargs):
+        loop_idents.append(threading.get_ident())
+        return real_to_thread(func, *args, **kwargs)
+
+    def _spy_load():
+        load_idents.append(threading.get_ident())
+        return real_load()
+
+    monkeypatch.setattr(asyncio, "to_thread", _spy_to_thread)
+    monkeypatch.setattr(server_cloud, "load_analytics", _spy_load)
+    resp = client.get("/api/analytics?period=week")
+    assert resp.status_code == 200
+    assert loop_idents and load_idents
+    assert all(ident != loop_idents[0] for ident in load_idents)
+
+
+def test_abort_chat_offloads_ollama_unload_to_thread(client, monkeypatch):
+    """POST /api/chat/abort must run _unload_ollama_model_sync via
+    asyncio.to_thread, i.e. off the event-loop thread."""
+    import threading
+
+    loop_idents: list = []
+    unload_idents: list = []
+    seen_funcs: list = []
+    real_to_thread = asyncio.to_thread
+
+    def _spy_to_thread(func, /, *args, **kwargs):
+        loop_idents.append(threading.get_ident())
+        seen_funcs.append(func)
+        return real_to_thread(func, *args, **kwargs)
+
+    def _spy_unload(model_name=""):
+        unload_idents.append(threading.get_ident())
+
+    monkeypatch.setattr(asyncio, "to_thread", _spy_to_thread)
+    monkeypatch.setattr(server_cloud, "_unload_ollama_model_sync", _spy_unload)
+    resp = client.post("/api/chat/abort?session_id=t1&provider=ollama&model=bielik-test")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ABORTED"
+    assert _spy_unload in seen_funcs
+    assert unload_idents and unload_idents[0] != loop_idents[0]
+
+
 # ---------------------------------------------------------------------------
 # 5. Operator Approvals Endpoint
 # ---------------------------------------------------------------------------

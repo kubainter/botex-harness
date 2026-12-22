@@ -164,8 +164,9 @@ class _SseSlot:
                 ready: "asyncio.Future[ClientSession]" = asyncio.get_running_loop().create_future()
                 self._owner_task = asyncio.create_task(self._owner(ready))
                 try:
+                    session = await ready
                     self._backoff = RECONNECT_INITIAL_BACKOFF_S
-                    return await ready
+                    return session
                 except BaseException as e:  # noqa: BLE001
                     last = e
                     await self._teardown()

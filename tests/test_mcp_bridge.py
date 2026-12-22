@@ -11,7 +11,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from botex.mcp_bridge.client import McpBridgeClient, _SseSlot
+from botex.mcp_bridge.client import (
+    CONNECT_RETRIES,
+    RECONNECT_INITIAL_BACKOFF_S,
+    RECONNECT_MAX_BACKOFF_S,
+    McpBridgeClient,
+    _SseSlot,
+)
 
 
 def _session_mock(tools=None):
@@ -80,6 +86,81 @@ def test_sse_slot_headers_and_lazy_connect():
     asyncio.run(_run())
     assert captured["url"] == "https://cloud.test/mcp/sse"
     assert captured["headers"]["Authorization"] == "Bearer tok"
+
+
+class _FailingSse:
+    def __init__(self, url, headers=None):
+        pass
+
+    async def __aenter__(self):
+        raise ConnectionError("down")
+
+    async def __aexit__(self, *a):
+        return False
+
+
+class _OkSse:
+    def __init__(self, url, headers=None):
+        pass
+
+    async def __aenter__(self):
+        return ("rs", "ws")
+
+    async def __aexit__(self, *a):
+        return False
+
+
+def test_sse_slot_backoff_increases_across_failures_and_resets_on_success():
+    """Backoff must double across failed attempts/acquire() calls and reset
+    to RECONNECT_INITIAL_BACKOFF_S only after a successful connect."""
+    delays = []
+    sess = _session_mock()
+
+    async def _run():
+        slot = _SseSlot(0, "https://cloud.test/mcp/sse", {})
+        sleep_mock = AsyncMock(side_effect=lambda d: delays.append(d))
+        with (
+            patch("botex.mcp_bridge.client.sse_client", _FailingSse),
+            patch("botex.mcp_bridge.client.asyncio.sleep", sleep_mock),
+        ):
+            for _ in range(2):
+                with pytest.raises(ConnectionError):
+                    await slot.acquire()
+        assert slot._backoff == RECONNECT_MAX_BACKOFF_S
+        with (
+            patch("botex.mcp_bridge.client.sse_client", _OkSse),
+            patch("botex.mcp_bridge.client.ClientSession") as CS,
+        ):
+            CS.return_value.__aenter__ = AsyncMock(return_value=sess)
+            CS.return_value.__aexit__ = AsyncMock(return_value=False)
+            got = await slot.acquire()
+            assert got is sess
+            assert slot._backoff == RECONNECT_INITIAL_BACKOFF_S
+            await slot.stop()
+
+    asyncio.run(_run())
+    assert CONNECT_RETRIES == 3
+    assert delays == [1.0, 2.0, 4.0, 8.0, 16.0, 30.0]
+
+
+def test_sse_slot_backoff_caps_at_max():
+    """A hot backoff must cap at RECONNECT_MAX_BACKOFF_S, never above."""
+    delays = []
+
+    async def _run():
+        slot = _SseSlot(0, "https://cloud.test/mcp/sse", {})
+        slot._backoff = 20.0
+        sleep_mock = AsyncMock(side_effect=lambda d: delays.append(d))
+        with (
+            patch("botex.mcp_bridge.client.sse_client", _FailingSse),
+            patch("botex.mcp_bridge.client.asyncio.sleep", sleep_mock),
+        ):
+            with pytest.raises(ConnectionError):
+                await slot.acquire()
+        assert slot._backoff == RECONNECT_MAX_BACKOFF_S
+
+    asyncio.run(_run())
+    assert delays == [20.0, 30.0, 30.0]
 
 
 def test_tools_list_cached_and_headers_forwarded(monkeypatch):

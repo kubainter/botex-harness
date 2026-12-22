@@ -2412,7 +2412,8 @@ async def get_stats(
     """Return USD cost, token usage, and code-line balance summary for executed BoteX tasks."""
     days = 30 if period == "month" else 7
     cutoff = (datetime.now() - timedelta(days=days)).isoformat()
-    records = [r for r in load_analytics() if r.get("timestamp", "") >= cutoff]
+    all_records = await asyncio.to_thread(load_analytics)
+    records = [r for r in all_records if r.get("timestamp", "") >= cutoff]
     if not records:
         return f"No BoteX analytics data recorded in the last {days} days."
 

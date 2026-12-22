@@ -328,6 +328,10 @@ def _unload_ollama_model_sync(model_name: str = "") -> None:
         pass
 
 
+def _load_and_aggregate_analytics_sync(days: Optional[int]) -> Dict[str, Any]:
+    return aggregate_stats(load_analytics(), days)
+
+
 async def _send_ws_json_safe(ws: WebSocket, payload: Dict[str, Any]) -> bool:
     """Send JSON payload to a WebSocket connection serialized under its mutex lock."""
     lock = _ACTIVE_WEBSOCKETS.get(ws)
@@ -1517,7 +1521,7 @@ async def _run_analytics_digest(
     prov_cfg = (cfg.get("providers") or {}).get(prov_name) or {}
     prov_cfg = await asyncio.to_thread(_resolve_local_llm_base_url, prov_name, prov_cfg)
 
-    stats = await asyncio.to_thread(aggregate_stats, load_analytics(), days)
+    stats = await asyncio.to_thread(_load_and_aggregate_analytics_sync, days)
     compact = {
         "days": days,
         "runs": stats["runs"],
@@ -2629,7 +2633,7 @@ async def get_analytics(
     """Aggregated run telemetry: totals, per-model stats, daily series, recent runs."""
     days = {"week": 7, "month": 30, "all": None}.get(period, 7)
     ws = resolve_workspace(workspace_dir)
-    stats = await asyncio.to_thread(aggregate_stats, load_analytics(), days)
+    stats = await asyncio.to_thread(_load_and_aggregate_analytics_sync, days)
     digest = await asyncio.to_thread(_find_latest_digest, ws)
     return {"period": period, "days": days, **stats, "latest_digest": digest}
 
@@ -2991,18 +2995,17 @@ async def create_task(
     botex_server._cleanup_tasks()
     _cleanup_idempotency_cache()
 
-    if idempotency_key:
-        clean_key = sanitize_identifier(idempotency_key)
-        if clean_key and clean_key in _IDEMPOTENCY_CACHE:
-            cached = _IDEMPOTENCY_CACHE[clean_key]
-            existing_tid = cached.get("task_id")
-            if existing_tid and existing_tid in _TASKS:
-                existing_entry = _TASKS[existing_tid]
-                return {
-                    "task_id": existing_tid,
-                    "status": existing_entry.get("status", "QUEUED"),
-                    "idempotent_replay": True,
-                }
+    clean_idem_key = sanitize_identifier(idempotency_key) if idempotency_key else ""
+    if clean_idem_key and clean_idem_key in _IDEMPOTENCY_CACHE:
+        cached = _IDEMPOTENCY_CACHE[clean_idem_key]
+        existing_tid = cached.get("task_id")
+        if existing_tid and existing_tid in _TASKS:
+            existing_entry = _TASKS[existing_tid]
+            return {
+                "task_id": existing_tid,
+                "status": existing_entry.get("status", "QUEUED"),
+                "idempotent_replay": True,
+            }
 
     # Task queue bounding
     max_queued = int(botex_server.load_config().get("engine", {}).get("max_queued_tasks", 32))
@@ -3130,18 +3133,24 @@ async def create_task(
     persist_ws = (
         "" if _resolve_active_edge_executor(req.workspace_dir) is not None else req.workspace_dir
     )
-    await asyncio.to_thread(_save_task_persistent, task_id, entry, persist_ws)
+    # Reserve the key before the first await: a concurrent retry must replay,
+    # not slip past the check above and spawn a duplicate worker.
+    if clean_idem_key:
+        _IDEMPOTENCY_CACHE[clean_idem_key] = {
+            "task_id": task_id,
+            "created_at": time.time(),
+            "response": {"task_id": task_id, "status": "QUEUED"},
+        }
+    try:
+        await asyncio.to_thread(_save_task_persistent, task_id, entry, persist_ws)
+    except BaseException:
+        if clean_idem_key:
+            _IDEMPOTENCY_CACHE.pop(clean_idem_key, None)
+        _TASKS.pop(task_id, None)
+        raise
     worker = asyncio.create_task(_run_task_worker(task_id, req))
     entry["async_task"] = worker
     res_dict = {"task_id": task_id, "status": "QUEUED"}
-    if idempotency_key:
-        clean_key = sanitize_identifier(idempotency_key)
-        if clean_key:
-            _IDEMPOTENCY_CACHE[clean_key] = {
-                "task_id": task_id,
-                "created_at": time.time(),
-                "response": res_dict,
-            }
     return res_dict
 
 
@@ -3281,7 +3290,7 @@ async def cancel_task(task_id: str) -> Dict[str, Any]:
     prov = (req_data.get("provider") or "").lower()
     mod = req_data.get("model") or ""
     if prov == "ollama" or "bielik" in mod.lower() or "ollama" in mod.lower():
-        _unload_ollama_model_sync(mod)
+        await asyncio.to_thread(_unload_ollama_model_sync, mod)
 
     entry["status"] = "CANCELLED"
     entry["result"] = "Task cancelled by operator."
@@ -7056,7 +7065,7 @@ async def abort_chat(
     if prov_norm == "ollama" or any(
         k in model.lower() for k in ("bielik", "nemo", "hermes", "qwen", "llama")
     ):
-        _unload_ollama_model_sync(model)
+        await asyncio.to_thread(_unload_ollama_model_sync, model)
     return {"ok": True, "session_id": session_id, "status": "ABORTED"}
 
 
@@ -7459,7 +7468,7 @@ async def chat_websocket(websocket: WebSocket) -> None:
                 abort_mod = data.get("model", "")
                 abort_prov = (data.get("provider") or "").lower()
                 if abort_prov == "ollama" or "bielik" in abort_mod.lower():
-                    _unload_ollama_model_sync(abort_mod)
+                    await asyncio.to_thread(_unload_ollama_model_sync, abort_mod)
                 await _send_ws_json_safe(
                     websocket, {"type": "done", "finish_reason": "aborted", "content": ""}
                 )
