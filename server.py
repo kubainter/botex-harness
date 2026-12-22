@@ -550,6 +550,7 @@ _TASK_SEMAPHORE = asyncio.Semaphore(
 _TERMINAL_TASK_STATUSES = frozenset({"DONE", "FAILED", "CANCELLED"})
 _TASK_PRUNE_INTERVAL_S = 300.0
 _LAST_TASK_PRUNE_AT: float = 0.0
+_TASK_PRUNE_TASK: asyncio.Task[Any] | None = None
 
 
 def _task_persist_workspace(entry: dict[str, Any]) -> str:
@@ -606,11 +607,26 @@ def _cleanup_tasks() -> None:
     if now - _LAST_TASK_PRUNE_AT >= _TASK_PRUNE_INTERVAL_S:
         # Throttle stamp precedes the scan so a prune failure cannot
         # retry-spin on every status poll.
+        global _TASK_PRUNE_TASK
+        if _TASK_PRUNE_TASK is not None and not _TASK_PRUNE_TASK.done():
+            return
         _LAST_TASK_PRUNE_AT = now
         try:
-            prune_persisted_tasks("")
-        except Exception as exc:
-            logger.warning("Persisted task prune failed: %s", type(exc).__name__)
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            try:
+                prune_persisted_tasks("")
+            except Exception as exc:
+                logger.warning("Persisted task prune failed: %s", type(exc).__name__)
+        else:
+
+            async def _run_prune() -> None:
+                try:
+                    await asyncio.to_thread(prune_persisted_tasks, "")
+                except Exception as exc:
+                    logger.warning("Persisted task prune failed: %s", type(exc).__name__)
+
+            _TASK_PRUNE_TASK = loop.create_task(_run_prune())
 
 
 def _resolve_call_origin(origin: str = "") -> str:

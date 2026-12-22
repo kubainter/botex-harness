@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -52,14 +53,22 @@ def save_task_persistent(task_id: str, entry: Dict[str, Any], workspace_dir: str
             ensure_ascii=False,
         )
         for target in targets:
+            tmp_path: Optional[Path] = None
             try:
                 existing = next(
                     (f for f in target.iterdir() if f.is_file() and f.name == f"{safe_tid}.json"),
                     None,
                 )
                 p = existing if existing is not None else (target / f"{safe_tid}.json")
-                p.write_text(payload, encoding="utf-8")
+                tmp_path = target / f".{safe_tid}.{uuid.uuid4().hex[:8]}.tmp"
+                tmp_path.write_text(payload, encoding="utf-8")
+                os.replace(tmp_path, p)
             except Exception as exc:
+                if tmp_path is not None:
+                    try:
+                        tmp_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 logger.warning("Failed to persist task metadata: %s", type(exc).__name__)
     except Exception as exc:
         logger.warning("Failed to persist task metadata: %s", type(exc).__name__)
@@ -162,9 +171,12 @@ def prune_persisted_tasks(
             data = json.loads(candidate.read_text(encoding="utf-8"))
             if not isinstance(data, dict) or data.get("status") not in _TERMINAL_TASK_STATUSES:
                 continue
-            ts = float(
-                data.get("finished_at") or data.get("created_at") or candidate.stat().st_mtime
-            )
+            raw_ts = data.get("finished_at")
+            if raw_ts is None or raw_ts == "":
+                raw_ts = data.get("created_at")
+            if raw_ts is None or raw_ts == "":
+                raw_ts = candidate.stat().st_mtime
+            ts = float(raw_ts)
             candidates.append((ts, candidate))
         except Exception:
             # Corrupt or vanishing files are never pruned on suspicion.

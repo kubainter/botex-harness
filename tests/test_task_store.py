@@ -390,6 +390,29 @@ def test_cleanup_tasks_throttles_pruning(monkeypatch):
     botex_server._cleanup_tasks()
     assert calls == []
     monkeypatch.setattr(botex_server, "_LAST_TASK_PRUNE_AT", 0.0)
+    monkeypatch.setattr(botex_server, "_TASK_PRUNE_TASK", None)
     botex_server._cleanup_tasks()
     botex_server._cleanup_tasks()
     assert len(calls) == 1
+
+
+def test_cleanup_tasks_offloads_pruning_on_running_loop(monkeypatch):
+    """Inside an active event loop, _cleanup_tasks schedules prune via to_thread."""
+    calls = []
+
+    def _fake_prune(ws=""):
+        calls.append(ws)
+        return 0
+
+    monkeypatch.setattr(botex_server, "prune_persisted_tasks", _fake_prune)
+    monkeypatch.setattr(botex_server, "_LAST_TASK_PRUNE_AT", 0.0)
+    monkeypatch.setattr(botex_server, "_TASK_PRUNE_TASK", None)
+
+    async def _exercise():
+        botex_server._cleanup_tasks()
+        assert botex_server._TASK_PRUNE_TASK is not None
+        assert calls == []  # not executed synchronously on the loop thread
+        await botex_server._TASK_PRUNE_TASK
+        assert calls == [""]
+
+    asyncio.run(_exercise())
