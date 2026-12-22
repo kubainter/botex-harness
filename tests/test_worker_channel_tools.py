@@ -443,6 +443,14 @@ def test_engine_dispatches_channel_messages_and_channel_post_end_to_end(
     monkeypatch.setattr(engine, "resolve_workspace", lambda ws="": str(tmp_path))
     monkeypatch.setattr(engine, "workspace_unmappable_reason", lambda ws="": None)
     monkeypatch.setattr(engine, "_active_workspace_freeze", lambda *a, **k: None)
+    monkeypatch.setattr(
+        engine,
+        "load_config",
+        lambda *a, **k: {
+            "engine": {"require_zdr": False},
+            "providers": {"nvidia": {"models": ["mock/model"]}},
+        },
+    )
 
     res = asyncio.run(
         engine.run_botex_task(
@@ -450,13 +458,15 @@ def test_engine_dispatches_channel_messages_and_channel_post_end_to_end(
             workspace_dir=str(tmp_path),
             provider="nvidia",
             model="mock/model",
+            api_key="test-key",
+            allow_non_zdr=True,
             mode="readonly",
             max_turns=4,
             channel_id="arena-e2e",
             channel_sender_slug="botex-e2e",
         )
     )
-    assert res["ok"] is True
+    assert res["ok"] is True, res
     assert res["status"] == "DONE"
     assert len(seen_prompts) >= 2
     assert "opening brief for e2e test" in seen_prompts[1]
