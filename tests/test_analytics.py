@@ -1255,3 +1255,120 @@ def test_log_run_persists_chain_metadata_when_supplied(tmp_path, monkeypatch):
     assert rows[0]["chain_attempt_index"] == 0
     assert "chain_id" not in rows[1]
     assert "chain_attempt_index" not in rows[1]
+
+
+def test_load_analytics_caches_unchanged_archives(tmp_path, monkeypatch):
+    """Parsed ``.jsonl.gz`` archives are cached per (path, mtime_ns, size);
+    a rewritten archive with new size/mtime re-reads exactly once."""
+    import gzip
+
+    import botex.providers.analytics as analytics_mod
+
+    analytics_file = tmp_path / ".agent_analytics.json"
+    monkeypatch.setattr(analytics_mod, "_cfg_analytics_file", lambda: analytics_file)
+    analytics_mod._ARCHIVE_CACHE.clear()
+
+    archive = tmp_path / "analytics-archive"
+    archive.mkdir()
+    gz = archive / "2025-01.jsonl.gz"
+    with gzip.open(gz, "wt", encoding="utf-8") as fh:
+        fh.write(json.dumps({"task_id": "a1", "timestamp": "2025-01-15T00:00:00"}) + "\n")
+
+    reads: list[str] = []
+    real_read = analytics_mod._read_jsonl
+
+    def _spy(path, strict=False):
+        reads.append(str(path))
+        return real_read(path, strict)
+
+    monkeypatch.setattr(analytics_mod, "_read_jsonl", _spy)
+
+    first = analytics_mod.load_analytics()
+    second = analytics_mod.load_analytics()
+    assert [r["task_id"] for r in first] == ["a1"]
+    assert [r["task_id"] for r in second] == ["a1"]
+    assert reads.count(str(gz)) == 1
+
+    # Rewritten archive (new bytes -> new size/mtime) invalidates the entry.
+    with gzip.open(gz, "wt", encoding="utf-8") as fh:
+        fh.write(json.dumps({"task_id": "a2", "timestamp": "2025-01-16T00:00:00"}) + "\n")
+    st = gz.stat()
+    os.utime(gz, (st.st_atime, st.st_mtime + 2))
+    third = analytics_mod.load_analytics()
+    assert [r["task_id"] for r in third] == ["a2"]
+    assert reads.count(str(gz)) == 2
+
+
+def test_check_budget_limit_skips_prior_month_archives(tmp_path, monkeypatch):
+    """check_budget_limit never opens ``.jsonl.gz`` months strictly older
+    than today's month, while current-month archives and the live ledger
+    still contribute exact same-day spend."""
+    import gzip
+
+    import botex.providers.analytics as analytics_mod
+
+    analytics_file = tmp_path / ".agent_analytics.json"
+    monkeypatch.setattr(analytics_mod, "_cfg_analytics_file", lambda: analytics_file)
+    analytics_mod._ARCHIVE_CACHE.clear()
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    month = today[:7]
+
+    archive = tmp_path / "analytics-archive"
+    archive.mkdir()
+    old_gz = archive / "2024-01.jsonl.gz"
+    with gzip.open(old_gz, "wt", encoding="utf-8") as fh:
+        fh.write(
+            json.dumps(
+                {
+                    "task_id": "old",
+                    "timestamp": "2024-01-05T00:00:00",
+                    "model": "paid/m",
+                    "cost_usd": 99.0,
+                }
+            )
+            + "\n"
+        )
+    cur_gz = archive / f"{month}.jsonl.gz"
+    with gzip.open(cur_gz, "wt", encoding="utf-8") as fh:
+        fh.write(
+            json.dumps(
+                {
+                    "task_id": "cur",
+                    "timestamp": f"{today}T00:30:00",
+                    "model": "paid/m",
+                    "cost_usd": 0.25,
+                }
+            )
+            + "\n"
+        )
+
+    live = tmp_path / ".agent_analytics.jsonl"
+    live.write_text(
+        json.dumps(
+            {
+                "task_id": "live",
+                "timestamp": f"{today}T01:00:00",
+                "model": "paid/m",
+                "cost_usd": 0.5,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    reads: list[str] = []
+    real_read = analytics_mod._read_jsonl
+
+    def _spy(path, strict=False):
+        reads.append(str(path))
+        return real_read(path, strict)
+
+    monkeypatch.setattr(analytics_mod, "_read_jsonl", _spy)
+
+    exceeded, spend = analytics_mod.check_budget_limit(10.0)
+    assert exceeded is False
+    assert spend == pytest.approx(0.75)
+    assert str(old_gz) not in reads
+    assert str(cur_gz) in reads
+    assert str(live) in reads
