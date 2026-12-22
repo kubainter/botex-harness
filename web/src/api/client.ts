@@ -154,25 +154,36 @@ async function request<T>(
     let errorDetail = response.statusText
     let payload: unknown = undefined
     try {
-      const errJson = await response.json()
-      payload = errJson
-      if (typeof errJson.detail === 'string') {
-        errorDetail = errJson.detail
-      } else if (errJson.detail && typeof errJson.detail === 'object') {
-        errorDetail = errJson.detail.error || errJson.detail.message || JSON.stringify(errJson.detail)
-        payload = errJson.detail
-      } else if (errJson.message) {
-        errorDetail = errJson.message
-      } else {
-        errorDetail = JSON.stringify(errJson)
+      const rawText = await response.text()
+      if (rawText) {
+        try {
+          const errJson = JSON.parse(rawText)
+          if (errJson && typeof errJson === 'object') {
+            payload = errJson
+            const rec = errJson as Record<string, unknown>
+            if (typeof rec.detail === 'string') {
+              errorDetail = rec.detail
+            } else if (rec.detail && typeof rec.detail === 'object') {
+              const detailObj = rec.detail as Record<string, unknown>
+              errorDetail =
+                (typeof detailObj.error === 'string' && detailObj.error) ||
+                (typeof detailObj.message === 'string' && detailObj.message) ||
+                JSON.stringify(rec.detail)
+              payload = rec.detail
+            } else if (typeof rec.message === 'string') {
+              errorDetail = rec.message
+            } else {
+              errorDetail = JSON.stringify(errJson)
+            }
+          } else {
+            errorDetail = rawText
+          }
+        } catch {
+          errorDetail = rawText
+        }
       }
     } catch {
-      try {
-        const text = await response.text()
-        if (text) errorDetail = text
-      } catch {
-        // use statusText
-      }
+      // use statusText
     }
     if (response.status === 401 || response.status === 403) {
       authError.value = `HTTP ${response.status}`
