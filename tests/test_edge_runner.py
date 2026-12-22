@@ -1330,3 +1330,125 @@ def test_non_dict_exec_policy_is_ignored(tmp_path, monkeypatch):
     )
     assert seen["git_read"] is False
     assert seen["allowlist"] == ["git", "python"]
+
+
+def _invoke_loopback(target, raw_request: bytes, peer_ip: str = "127.0.0.1") -> tuple[int, dict]:
+    async def _run() -> bytes:
+        reader = asyncio.StreamReader()
+        reader.feed_data(raw_request)
+        reader.feed_eof()
+        w = _FakeLoopbackWriter(peer_ip)
+        await target._handle_loopback_client(reader, w)
+        return bytes(w.buf)
+
+    return _parse_loopback_http(asyncio.run(_run()))
+
+
+class _FakeLoopbackWriter:
+    def __init__(self, peer_ip: str) -> None:
+        self._peer_ip = peer_ip
+        self.buf = bytearray()
+        self.closed = False
+
+    def get_extra_info(self, name: str):
+        return (self._peer_ip, 55000) if name == "peername" else None
+
+    def write(self, data: bytes) -> None:
+        self.buf.extend(data)
+
+    async def drain(self) -> None:
+        return None
+
+    def close(self) -> None:
+        self.closed = True
+
+    async def wait_closed(self) -> None:
+        return None
+
+
+def _parse_loopback_http(buf: bytes) -> tuple[int, dict]:
+    head, _, body = buf.partition(b"\r\n\r\n")
+    status_code = int(head.split(b" ", 2)[1])
+    return status_code, json.loads(body.decode("utf-8"))
+
+
+def test_loopback_preamble_guards_both_runner_and_daemon(tmp_path):
+    from botex.edge.runner import EdgeHostDaemon
+
+    runner = _runner(tmp_path)
+    runner._loopback_port = 18765
+    runner._loopback_token = "tok-secret"
+
+    daemon = EdgeHostDaemon(
+        server_url="wss://cloud.example.test",
+        loopback_port=18766,
+        loopback_token="tok-secret",
+        single_instance=False,
+    )
+    daemon._loopback_port_bound = 18766
+
+    cases = [
+        ("runner", runner, 18765),
+        ("daemon", daemon, 18766),
+    ]
+    for label, target, port in cases:
+        # 1. Non-loopback peer -> 403
+        req = (
+            f"GET /status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            f"X-Loopback-Token: tok-secret\r\n\r\n"
+        ).encode()
+        code, payload = _invoke_loopback(target, req, peer_ip="10.0.0.5")
+        assert (label, code, payload["error"]) == (label, 403, "forbidden_non_loopback")
+
+        # 2. Bad Host (DNS rebinding) -> 403
+        req = b"GET /status HTTP/1.1\r\nHost: evil.example:18765\r\nX-Loopback-Token: tok-secret\r\n\r\n"
+        code, payload = _invoke_loopback(target, req)
+        assert (label, code, payload["error"]) == (label, 403, "forbidden_host_header")
+
+        # 3. Bad Origin -> 403
+        req = (
+            f"GET /status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            f"Origin: https://evil.example\r\nX-Loopback-Token: tok-secret\r\n\r\n"
+        ).encode()
+        code, payload = _invoke_loopback(target, req)
+        assert (label, code, payload["error"]) == (label, 403, "forbidden_origin")
+
+        # 4. Wrong token -> 401
+        req = (
+            f"GET /status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer wrong\r\n\r\n"
+        ).encode()
+        code, payload = _invoke_loopback(target, req)
+        assert (label, code, payload["error"]) == (label, 401, "unauthorized_loopback_token")
+
+        # 5. Non-numeric Content-Length -> 400
+        req = (
+            f"POST /control HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            f"X-Loopback-Token: tok-secret\r\nContent-Length: nope\r\n\r\n"
+        ).encode()
+        code, payload = _invoke_loopback(target, req)
+        assert (label, code, payload["error"]) == (label, 400, "invalid_content_length")
+
+        # 6. Query string stripped via path.partition("?") -> 200 on /status?foo=1
+        req = (
+            f"GET /status?foo=1 HTTP/1.1\r\nHost: localhost:{port}\r\n"
+            f"Origin: http://127.0.0.1:{port}\r\nAuthorization: Bearer tok-secret\r\n\r\n"
+        ).encode()
+        code, payload = _invoke_loopback(target, req)
+        assert (label, code, payload["ok"]) == (label, 200, True)
+
+    # 7. EdgeRunner local_exec stays scoped to TYPED_CONTROL_FRAME_TYPES only.
+    called_local: list[dict] = []
+
+    async def _spy_ctrl(frame):
+        called_local.append(frame)
+        return {"ok": True}
+
+    runner.handle_control_frame = _spy_ctrl  # type: ignore[method-assign]
+    body = json.dumps({"frame": {"type": "ping"}, "local_exec": True}).encode()
+    req = (
+        f"POST /control?src=test HTTP/1.1\r\nHost: 127.0.0.1:18765\r\n"
+        f"X-Loopback-Token: tok-secret\r\nContent-Length: {len(body)}\r\n\r\n"
+    ).encode() + body
+    code, _payload = _invoke_loopback(runner, req)
+    assert code == 200
+    assert called_local == []
