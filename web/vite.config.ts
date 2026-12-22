@@ -53,6 +53,26 @@ export default defineConfig({
       }
     })
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const nid = id.replace(/\\/g, '/')
+          if (nid.includes('node_modules')) {
+            if (nid.includes('/vue/') || nid.includes('/@vue/') || nid.includes('/pinia/')) {
+              return 'vendor-vue'
+            }
+            if (nid.includes('/lucide-vue-next/')) {
+              return 'vendor-icons'
+            }
+            if (nid.includes('/marked/')) {
+              return 'vendor-marked'
+            }
+          }
+        }
+      }
+    }
+  },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src')

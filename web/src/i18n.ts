@@ -1,10 +1,8 @@
 import { ref, computed } from 'vue'
 
 export type UiLang = 'en' | 'pl'
-export type UiTheme = 'dark' | 'light'
 
 const STORAGE_KEY_LANG = 'botex_ui_lang'
-const STORAGE_KEY_THEME = 'botex_theme'
 
 const initialLang = ((): UiLang => {
   if (typeof localStorage !== 'undefined') {
@@ -18,55 +16,7 @@ if (typeof document !== 'undefined') {
   document.documentElement.lang = initialLang
 }
 
-const initialTheme = ((): UiTheme => {
-  if (typeof localStorage !== 'undefined') {
-    const saved = localStorage.getItem(STORAGE_KEY_THEME)
-    if (saved === 'light' || saved === 'dark') return saved
-  }
-  return 'dark'
-})()
-
 export const currentLang = ref<UiLang>(initialLang)
-export const currentTheme = ref<UiTheme>(initialTheme)
-
-export function applyDomTheme(mode: UiTheme) {
-  if (typeof document !== 'undefined') {
-    const root = document.documentElement
-    if (mode === 'light') {
-      root.classList.remove('dark')
-      root.classList.add('light')
-      root.setAttribute('data-skin', 'studio-light')
-    } else {
-      root.classList.remove('light')
-      root.classList.add('dark')
-      const skin = (typeof localStorage !== 'undefined' ? localStorage.getItem('botex_skin') : null) || 'cyber-slate'
-      root.setAttribute('data-skin', skin === 'studio-light' ? 'cyber-slate' : skin)
-    }
-  }
-}
-
-// Apply theme immediately on module load
-applyDomTheme(initialTheme)
-
-export function setTheme(mode: UiTheme) {
-  currentTheme.value = mode
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(STORAGE_KEY_THEME, mode)
-    if (mode === 'light') {
-      localStorage.setItem('botex_skin', 'studio-light')
-    } else {
-      const skin = localStorage.getItem('botex_skin')
-      if (skin === 'studio-light' || !skin) {
-        localStorage.setItem('botex_skin', 'cyber-slate')
-      }
-    }
-  }
-  applyDomTheme(mode)
-}
-
-export function toggleTheme() {
-  setTheme(currentTheme.value === 'dark' ? 'light' : 'dark')
-}
 
 export function setUiLang(lang: UiLang) {
   currentLang.value = lang
@@ -1875,7 +1825,6 @@ const MESSAGES: Record<UiLang, Record<string, string>> = {
 
 export function useI18n() {
   const lang = computed(() => currentLang.value)
-  const theme = computed(() => currentTheme.value)
   function t(key: string): string {
     const val = MESSAGES[currentLang.value]?.[key] ?? MESSAGES.en[key]
     if (val === undefined && import.meta.env.DEV) console.warn('[i18n] missing key:', key)
@@ -1909,11 +1858,8 @@ export function useI18n() {
   return {
     lang,
     locale: lang,
-    theme,
     setUiLang,
     setLocale: setUiLang,
-    setTheme,
-    toggleTheme,
     t,
     tn,
     tc
