@@ -71,11 +71,12 @@ describe('api/client auth & error handling', () => {
     expect(sessionStorage.getItem('botex_access_token')).toBeNull()
   })
 
-  it('extracts structured detail objects and falls back to statusText on non-JSON body', async () => {
+  it('extracts structured detail objects, plain-text bodies, and empty-body statusText fallback', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(jsonResponse({ detail: { error: 'quota_hit', retry_s: 5 } }, 429))
       .mockResolvedValueOnce(new Response('gateway exploded', { status: 502, statusText: 'Bad Gateway' }))
+      .mockResolvedValueOnce(new Response('', { status: 503, statusText: 'Service Unavailable' }))
     vi.stubGlobal('fetch', fetchMock)
 
     await expect(api.getHealth()).rejects.toMatchObject({
@@ -83,11 +84,13 @@ describe('api/client auth & error handling', () => {
       detail: 'quota_hit',
       payload: { error: 'quota_hit', retry_s: 5 }
     })
-    // Current behavior: response.json() consumes the body before fallback response.text(),
-    // so non-JSON errors surface statusText ('Bad Gateway') rather than the raw body.
     await expect(api.getHealth()).rejects.toMatchObject({
       status: 502,
-      detail: 'Bad Gateway'
+      detail: 'gateway exploded'
+    })
+    await expect(api.getHealth()).rejects.toMatchObject({
+      status: 503,
+      detail: 'Service Unavailable'
     })
     // Non-auth errors must not flip authError.
     expect(authError.value).toBeNull()
