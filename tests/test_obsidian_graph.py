@@ -252,3 +252,62 @@ def test_obsidian_vault_initialization(memory_dirs):
     index_text = index_file.read_text(encoding="utf-8")
     assert "# 🧠 BoteX Knowledge Graph & PKM Vault Index" in index_text
     assert f"[[{m1['id']}]]" in index_text
+
+
+def test_memory_canvas_sql_neighborhood_no_full_scan(memory_dirs, monkeypatch):
+    """_fetch_memory_canvas_sync resolves the neighborhood via targeted SQL.
+
+    The canvas output (center + hard + suggested rings) must be built from
+    per-id queries only; _read_vault_graph is rigged to explode so the test
+    fails if the canvas path ever falls back to whole-vault scans.
+    """
+    from botex.server import server_cloud
+
+    ws_dir, _ = memory_dirs
+
+    center = memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="canvas_center",
+        title="Canvas Center",
+        content="Hard link to [[canvas_hard]] and to missing [[ghost_target]].",
+        kind="decision",
+        tags=["alpha"],
+    )
+    memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="canvas_hard",
+        title="Hard Neighbor",
+        content="Links back to [[canvas_center]].",
+        kind="lesson",
+        tags=["beta"],
+    )
+    memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="canvas_suggested",
+        title="Alpha Companion",
+        content="Unlinked note sharing the alpha topic.",
+        kind="context",
+        tags=[],
+    )
+
+    def _no_full_scan(*_args, **_kwargs):
+        raise AssertionError("_read_vault_graph must not run on the canvas path")
+
+    monkeypatch.setattr(server_cloud, "_read_vault_graph", _no_full_scan)
+
+    data = server_cloud._fetch_memory_canvas_sync(Path(ws_dir), "local", center["id"])
+
+    assert data["ok"] is True
+    assert data["center"] == "canvas_center"
+    assert data["hard_neighbors"] == 1
+    assert data["suggested_neighbors"] == 1
+
+    nodes = {n["id"]: n for n in data["canvas"]["nodes"]}
+    assert set(nodes) == {"canvas_center", "canvas_hard", "canvas_suggested"}
+    assert nodes["canvas_suggested"]["color"] == "6"
+    assert "suggested — no [[link]] yet" in nodes["canvas_suggested"]["text"]
+
+    edges = {e["toNode"]: e for e in data["canvas"]["edges"]}
+    assert edges["canvas_hard"]["label"] == "[[link]]"
+    assert edges["canvas_suggested"]["label"] == "suggested"
+    assert edges["canvas_suggested"]["color"] == "6"

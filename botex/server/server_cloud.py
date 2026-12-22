@@ -6619,45 +6619,118 @@ def _fetch_memory_canvas_sync(ws: Path, scope: str, memory_id: str) -> Dict[str,
     """Build a JSON Canvas 1.0 document for one note's hard-link neighborhood
     plus deterministic FTS-based suggested (not-yet-linked) neighbors."""
     search_dirs = _resolve_scope_dirs(ws, scope)
-    nodes_map: Dict[str, Dict[str, Any]] = {}
-    edges_list: List[Dict[str, Any]] = []
-    readable_dirs: List[Tuple[Path, str]] = []
 
+    meta_cols = "id, title, kind, tags, status, compiled_truth, timestamp, project"
+
+    def _row_to_node(r: sqlite3.Row, sc: str) -> Dict[str, Any]:
+        mid = r["id"]
+        return {
+            "id": mid,
+            "title": r["title"] or mid,
+            "kind": r["kind"] or "context",
+            "tags": r["tags"].split() if r["tags"] else [],
+            "status": r["status"] or "active",
+            "compiled_truth": bool(r["compiled_truth"]),
+            "timestamp": r["timestamp"] or "",
+            "project": r["project"] or "",
+            "scope": sc,
+            "in_degree": 0,
+            "out_degree": 0,
+        }
+
+    # Targeted reads only — the canvas needs the center note plus its
+    # incident-edge neighborhood, never whole-vault scans. Each vault's reads
+    # stay all-or-nothing: an index that fails midway contributes nothing,
+    # matching the _read_vault_graph skip semantics.
+    vault_reads: List[Tuple[Path, str, Optional[sqlite3.Row], List[sqlite3.Row]]] = []
     for mem_dir, sc in search_dirs:
         if not mem_dir.exists() or not mem_dir.is_dir():
             continue
         try:
-            dir_nodes, dir_edges = _read_vault_graph(mem_dir, sc)
+            conn = _get_index_db(mem_dir)
+            try:
+                center_row = conn.execute(
+                    f"SELECT {meta_cols} FROM memories_meta WHERE id = ?;",
+                    (memory_id,),
+                ).fetchone()
+                incident = conn.execute(
+                    "SELECT source_id, target_id FROM memories_edges"
+                    " WHERE source_id = ? OR target_id = ?;",
+                    (memory_id, memory_id),
+                ).fetchall()
+            finally:
+                conn.close()
         except (sqlite3.DatabaseError, OSError) as exc:
             if not _is_unreadable_index_error(exc):
                 raise
             continue
-        readable_dirs.append((mem_dir, sc))
-        for mid, node in dir_nodes.items():
-            nodes_map.setdefault(mid, node)
-        edges_list.extend(dir_edges)
+        vault_reads.append((mem_dir, sc, center_row, incident))
 
-    center = nodes_map.get(memory_id)
+    # Hard-link candidates are the far endpoints of the center's incident
+    # edges, unioned across scopes: a cross-vault edge's far node may live in
+    # another scope's index, so metadata and degree counts resolve per vault
+    # over the shared candidate id set. The self-link is dropped — the center
+    # is already emitted once and must not duplicate as its own ring node.
+    candidates = {
+        (r["source_id"] if r["target_id"] == memory_id else r["target_id"])
+        for _dir, _sc, _center, e_rows in vault_reads
+        for r in e_rows
+    }
+    candidates.discard(memory_id)
+
+    nodes_map: Dict[str, Dict[str, Any]] = {}
+    if candidates:
+        ph = ", ".join("?" for _ in candidates)
+        params = sorted(candidates)
+        in_deg: Dict[str, int] = {}
+        out_deg: Dict[str, int] = {}
+        alive: List[Tuple[Path, str, Optional[sqlite3.Row], List[sqlite3.Row]]] = []
+        for mem_dir, sc, center_row, incident in vault_reads:
+            try:
+                conn = _get_index_db(mem_dir)
+                try:
+                    m_rows = conn.execute(
+                        f"SELECT {meta_cols} FROM memories_meta WHERE id IN ({ph});",
+                        params,
+                    ).fetchall()
+                    o_rows = conn.execute(
+                        "SELECT source_id AS mid, COUNT(*) AS c FROM memories_edges"
+                        f" WHERE source_id IN ({ph}) GROUP BY source_id;",
+                        params,
+                    ).fetchall()
+                    i_rows = conn.execute(
+                        "SELECT target_id AS mid, COUNT(*) AS c FROM memories_edges"
+                        f" WHERE target_id IN ({ph}) GROUP BY target_id;",
+                        params,
+                    ).fetchall()
+                finally:
+                    conn.close()
+            except (sqlite3.DatabaseError, OSError) as exc:
+                if not _is_unreadable_index_error(exc):
+                    raise
+                continue
+            for r in m_rows:
+                nodes_map.setdefault(r["id"], _row_to_node(r, sc))
+            for r in o_rows:
+                out_deg[r["mid"]] = out_deg.get(r["mid"], 0) + r["c"]
+            for r in i_rows:
+                in_deg[r["mid"]] = in_deg.get(r["mid"], 0) + r["c"]
+            alive.append((mem_dir, sc, center_row, incident))
+        vault_reads = alive
+        for mid, node in nodes_map.items():
+            node["in_degree"] = in_deg.get(mid, 0)
+            node["out_degree"] = out_deg.get(mid, 0)
+
+    readable_dirs: List[Tuple[Path, str]] = [(d, sc) for d, sc, _c, _e in vault_reads]
+    center = next(
+        (_row_to_node(c_row, sc) for _d, sc, c_row, _e in vault_reads if c_row is not None),
+        None,
+    )
     if center is None:
         return {"ok": False, "error": "memory_not_found"}
 
-    for e in edges_list:
-        s, t = e["source"], e["target"]
-        if s in nodes_map:
-            nodes_map[s]["out_degree"] += 1
-        if t in nodes_map:
-            nodes_map[t]["in_degree"] += 1
-
-    hard_ids: List[str] = []
-    for e in edges_list:
-        # Self-links are excluded: the center is already emitted once, and
-        # re-emitting it as its own ring neighbor would duplicate the node id.
-        if e["source"] == memory_id and e["target"] in nodes_map and e["target"] != memory_id:
-            hard_ids.append(e["target"])
-        elif e["target"] == memory_id and e["source"] in nodes_map and e["source"] != memory_id:
-            hard_ids.append(e["source"])
     hard_ids = sorted(
-        set(hard_ids),
+        (mid for mid in candidates if mid in nodes_map),
         key=lambda mid: (-(nodes_map[mid]["in_degree"] + nodes_map[mid]["out_degree"]), mid),
     )[:12]
     hard_set = set(hard_ids)
@@ -6685,6 +6758,23 @@ def _fetch_memory_canvas_sync(ws: Path, scope: str, memory_id: str) -> Dict[str,
                 rid = row["id"]
                 if rid not in best_rank or row["rank"] < best_rank[rid]:
                     best_rank[rid] = row["rank"]
+        missing = sorted(rid for rid in best_rank if rid not in nodes_map)
+        if missing:
+            ph = ", ".join("?" for _ in missing)
+            for mem_dir, sc in readable_dirs:
+                try:
+                    conn = _get_index_db(mem_dir)
+                    try:
+                        s_rows = conn.execute(
+                            f"SELECT {meta_cols} FROM memories_meta WHERE id IN ({ph});",
+                            missing,
+                        ).fetchall()
+                    finally:
+                        conn.close()
+                except sqlite3.Error:
+                    continue
+                for r in s_rows:
+                    nodes_map.setdefault(r["id"], _row_to_node(r, sc))
         for rid in sorted(best_rank, key=lambda r: (best_rank[r], r)):
             node = nodes_map.get(rid)
             if (
