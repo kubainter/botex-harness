@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -42,6 +43,8 @@ except (ImportError, ValueError):
         sanitize_origin_claim,
         wrap_untrusted_content,
     )
+
+_LOG = logging.getLogger("botex.core.swarm_store")
 
 __all__ = [
     "SWARM_SCHEMA_VERSION",
@@ -2215,7 +2218,9 @@ _MAX_CHANNEL_TOPIC_CHARS = 512
 _MAX_CHANNEL_MESSAGE_CHARS = 8000
 _MAX_CHANNEL_METADATA_CHARS = 4000
 _MAX_CHANNEL_PARTICIPANTS = 256
-_CHANNEL_LIST_SCAN_CAP = 1000
+_CHANNEL_LIST_PAGE_SIZE = 500
+# Hard stop on rows scanned per list_channels call; logged when hit.
+_CHANNEL_LIST_SCAN_CAP = 50_000
 _UNTRUSTED_CHANNEL_TAG = "untrusted_channel_message"
 
 
@@ -2353,28 +2358,75 @@ def list_channels(
         clean_status = _VALID_CHANNEL_STATUSES.get(str(status).strip().lower())
         if clean_status is None:
             return []
-    conn = get_swarm_store_conn(db_path)
-    rows = conn.execute(
-        "SELECT channel_id, name, topic, participants_json, acl_mode,"
-        " created_by, created_at, updated_at, status, summary, conclusion,"
-        " memory_id, closed_at FROM channels"
-        " ORDER BY created_at ASC, channel_id ASC LIMIT ?;",
-        (_CHANNEL_LIST_SCAN_CAP,),
-    ).fetchall()
-    out = [_channel_row_dict(r) for r in rows]
+    clean_p = ""
     if participant is not None and str(participant).strip():
         clean_p = sanitize_identifier(str(participant).strip())
-        out = [c for c in out if clean_p and clean_p in c["participants"]]
-    if clean_status is not None:
-        out = [c for c in out if c.get("status") == clean_status]
+        if not clean_p:
+            return []
+    query_tokens: set[str] = set()
     if topic is not None and str(topic).strip():
         query_tokens = set(_topic_tokens(str(topic)))
-        out = [
-            c
-            for c in out
-            if query_tokens
-            & set(_topic_tokens(str(c.get("name") or "") + " " + str(c.get("topic") or "")))
-        ]
+        if not query_tokens:
+            return []
+    where = " WHERE status = ?" if clean_status is not None else ""
+    base_params: tuple = (clean_status,) if clean_status is not None else ()
+    conn = get_swarm_store_conn(db_path)
+    out: list[dict] = []
+    scanned = 0
+    cursor_created = ""
+    cursor_id = ""
+    first_page = True
+    while len(out) < lim:
+        keyset = ""
+        params: tuple = base_params
+        if first_page:
+            first_page = False
+        else:
+            # COALESCE keeps the keyset domain identical to the ORDER BY domain;
+            # a raw NULL created_at would never satisfy the cursor predicate.
+            keyset = (" AND" if where else " WHERE") + (
+                " (COALESCE(created_at, '') > ?"
+                " OR (COALESCE(created_at, '') = ? AND channel_id > ?))"
+            )
+            params = (*base_params, cursor_created, cursor_created, cursor_id)
+        rows = conn.execute(
+            "SELECT channel_id, name, topic, participants_json, acl_mode,"
+            " created_by, created_at, updated_at, status, summary, conclusion,"
+            " memory_id, closed_at FROM channels"
+            f"{where}{keyset}"
+            " ORDER BY COALESCE(created_at, '') ASC, channel_id ASC LIMIT ?;",
+            (*params, _CHANNEL_LIST_PAGE_SIZE),
+        ).fetchall()
+        if not rows:
+            break
+        scanned += len(rows)
+        for row in rows:
+            item = _channel_row_dict(row)
+            if clean_p and clean_p not in item["participants"]:
+                continue
+            if query_tokens and not (
+                query_tokens
+                & set(
+                    _topic_tokens(str(item.get("name") or "") + " " + str(item.get("topic") or ""))
+                )
+            ):
+                continue
+            out.append(item)
+            if len(out) >= lim:
+                break
+        last = rows[-1]
+        cursor_created = str(last["created_at"] or "")
+        cursor_id = str(last["channel_id"] or "")
+        if len(rows) < _CHANNEL_LIST_PAGE_SIZE:
+            break
+        if scanned >= _CHANNEL_LIST_SCAN_CAP:
+            _LOG.warning(
+                "list_channels scan ceiling hit after %d rows (limit=%d, matches=%d)",
+                scanned,
+                lim,
+                len(out),
+            )
+            break
     return out[:lim]
 
 

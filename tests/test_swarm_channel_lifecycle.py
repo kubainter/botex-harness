@@ -317,3 +317,38 @@ def test_finalize_endpoint_flow(api_client, isolated_vault, monkeypatch):
     # Auth still required.
     assert client.post("/api/swarm/channels/chan-fin/finalize").status_code == 401
     assert client.get("/api/swarm/channels?status=closed").status_code == 401
+
+
+def test_list_channels_filters_reach_beyond_legacy_scan_cap(db_path):
+    """>1000 older closed rows must not hide a newer match (plan 016): ``status``
+    filters in SQL and topic/participant keyset-page past the old LIMIT 1000."""
+    conn = swarm_store.get_swarm_store_conn(db_path)
+    base = datetime.now(timezone.utc) - timedelta(hours=1)
+    for i in range(1100):
+        ts = (base + timedelta(seconds=i)).isoformat()
+        conn.execute(
+            "INSERT INTO channels"
+            " (channel_id, name, topic, participants_json, acl_mode,"
+            "  created_by, created_at, updated_at, status)"
+            " VALUES (?, ?, ?, '[]', 'participants', 'tester', ?, ?, 'closed');",
+            (f"c-old-{i:04d}", f"Old room {i}", "filler", ts, ts),
+        )
+    conn.commit()
+    # The only topic/participant hits live on the newest rows.
+    swarm_store.create_channel(
+        "c-new-open",
+        "Deploy coordination",
+        topic="deploy window",
+        participants=["bot-x"],
+        db_path=db_path,
+    )
+    conn.execute("UPDATE channels SET topic = 'needle topic' WHERE channel_id = 'c-old-1099';")
+    conn.commit()
+
+    open_hits = swarm_store.list_channels(status="open", topic="deploy", db_path=db_path)
+    assert [c["channel_id"] for c in open_hits] == ["c-new-open"]
+    part_hits = swarm_store.list_channels(status="open", participant="bot-x", db_path=db_path)
+    assert [c["channel_id"] for c in part_hits] == ["c-new-open"]
+    # Topic-only scan must keyset-page through all 1100 closed rows.
+    closed_hits = swarm_store.list_channels(status="closed", topic="needle", db_path=db_path)
+    assert [c["channel_id"] for c in closed_hits] == ["c-old-1099"]
