@@ -162,24 +162,20 @@ def _extract_ct_section(raw: str) -> Tuple[Optional[str], str]:
         return None, ""
     header_level = len(re.match(r"^(#{1,6})", match.group(0)).group(1))
     rest = raw[match.end() :]
-    lines = rest.splitlines(keepends=True)
-    in_fence = False
-    fence_marker = ""
+    heading_re = re.compile(rf"^#{{1,{header_level}}}\s+\S")
     end_offset = len(rest)
-    pos = 0
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            marker = stripped[:3]
-            if not in_fence:
-                in_fence = True
-                fence_marker = marker
-            elif marker == fence_marker:
-                in_fence = False
-        elif not in_fence and re.match(rf"^#{{1,{header_level}}}\s+\S", line):
-            end_offset = pos
-            break
-        pos += len(line)
+    for start, end, is_fenced in _mem.iter_fenced_regions(rest):
+        if is_fenced:
+            continue
+        pos = start
+        for line in rest[start:end].splitlines(keepends=True):
+            if heading_re.match(line):
+                end_offset = pos
+                break
+            pos += len(line)
+        else:
+            continue
+        break
     section_text = rest[:end_offset]
     hash_match = re.search(r"<!--\s*curator:ct\s+([0-9a-f]+)\s*-->", section_text)
     cluster_hash = hash_match.group(1) if hash_match else ""
