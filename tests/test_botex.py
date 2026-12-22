@@ -3026,6 +3026,46 @@ def test_mcp_memory_and_stats():
     print("[PASS] MCP Memory & Stats Tests")
 
 
+def test_get_stats_offloads_analytics_load_to_thread():
+    """MCP get_stats must run load_analytics off the event-loop thread."""
+    import asyncio
+    import threading
+    from unittest.mock import patch
+    import server
+
+    load_idents: list = []
+    synthetic_records = [
+        {
+            "task_id": "t1",
+            "timestamp": "2099-01-01T00:00:00",
+            "model": "openrouter/auto",
+            "status": "DONE",
+            "cost_usd": 0.001,
+            "prompt_tokens": 100,
+            "completion_tokens": 50,
+            "cached_tokens": 0,
+            "lines_added": 5,
+            "lines_removed": 2,
+        }
+    ]
+
+    def _spy_load():
+        load_idents.append(threading.get_ident())
+        return synthetic_records
+
+    async def exercise():
+        with patch("server.load_analytics", _spy_load):
+            stats_str = await server.get_stats("week")
+            assert "BOTEX ANALYTICS" in stats_str
+            assert "openrouter/auto" in stats_str
+
+    loop_ident = threading.get_ident()
+    asyncio.run(exercise())
+    assert load_idents, "load_analytics was never invoked"
+    assert all(ident != loop_ident for ident in load_idents)
+    print("[PASS] get_stats Analytics Thread Offload Test")
+
+
 def test_mcp_tool_surface():
     """Offline coverage of the remaining MCP tools (health, snapshots,
     outline, fetch_url, recommend_models) plus a guard that the published
