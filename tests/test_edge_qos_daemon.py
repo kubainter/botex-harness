@@ -2242,3 +2242,69 @@ def test_edge_outbox_compacts_with_hysteresis_not_every_append(
     assert len(replace_calls) <= 3
     seqs = [f["seq"] for f in buf.pending()]
     assert seqs == list(range(50, 150))
+
+
+def test_live_socket_flap_spools_work_order_event_for_replay(tmp_path: Path) -> None:
+    """A ``work_order_event`` queued on a live socket that dies before ``ws.send``
+    completes lands in the durable outbox and replays on the next session; a frame
+    still queued at teardown spools through ``_drain_outbox`` (plan 014)."""
+    ws_root = tmp_path / "ws_a"
+    ws_root.mkdir()
+    swarm_home = tmp_path / "swarm"
+    swarm_home.mkdir()
+    ws_file = tmp_path / "host_workspaces.json"
+    _write_registry(ws_file, [_ws_entry(_WS_A, ws_root)])
+    agent = EdgeWorkspaceAgent(
+        "ws://127.0.0.1:9/api/edge/ws",
+        token="btxd_test.secret",
+        device_id="host_test01",
+        workspace=_ws_entry(_WS_A, ws_root),
+        workspaces_file=ws_file,
+        swarm_home=swarm_home,
+        inventory_service=_FakeInventoryService([]),
+    )
+
+    class _FlappingWebSocket(_DummyWebSocket):
+        async def send(self, raw: str) -> None:
+            raise ConnectionError("socket dropped mid-send")
+
+    def _spooled() -> List[Dict[str, Any]]:
+        return [f for f in agent._outbox_buffer.pending() if f.get("type") == "work_order_event"]
+
+    async def _run() -> None:
+        flap = _FlappingWebSocket()
+        agent._ws = flap
+        agent._session_established = True
+        try:
+            agent.emit_work_order_event("ord-flap", "started", {"n": 1})
+            agent.emit_work_order_event("ord-flap", "progress", {"n": 2})
+            # Live socket -> queued for send, not yet spooled.
+            assert _spooled() == []
+
+            sender = asyncio.create_task(agent._qos_sender_loop(flap, agent._outbox))
+            for _ in range(200):
+                if len(_spooled()) >= 2:
+                    break
+                await asyncio.sleep(0.01)
+            sender.cancel()
+            try:
+                await sender
+            except asyncio.CancelledError:
+                pass
+            assert [f["seq"] for f in _spooled()] == [1, 2]
+
+            agent.emit_work_order_event("ord-flap", "reconciled", {"n": 3})
+            drained = agent._drain_outbox(ConnectionError("edge websocket closed"))
+            assert drained == 1
+            assert [f["seq"] for f in _spooled()] == [1, 2, 3]
+        finally:
+            agent._ws = None
+            agent._session_established = False
+
+        good = _DummyWebSocket()
+        await agent._post_hello_ack(good)
+        replayed = [f for f in good.sent_frames if f.get("type") == "work_order_event"]
+        assert [f["seq"] for f in replayed] == [1, 2, 3]
+        assert agent._outbox_buffer.pending() == []
+
+    asyncio.run(_run())

@@ -2572,7 +2572,11 @@ class EdgeRunner:
                     await ws.send(json.dumps(frame, ensure_ascii=False))
                 if fut is not None and not fut.done():
                     fut.set_result(True)
+            except asyncio.CancelledError:
+                self._spool_unsent_work_order_event(frame)
+                raise
             except Exception as exc:
+                self._spool_unsent_work_order_event(frame)
                 if fut is not None and not fut.done():
                     fut.set_exception(exc)
             finally:
@@ -2625,11 +2629,25 @@ class EdgeRunner:
                 _prio, _seq, _frame, fut = self._outbox.get_nowait()
             except asyncio.QueueEmpty:
                 break
+            self._spool_unsent_work_order_event(_frame)
             if fut is not None and not fut.done():
                 fut.set_exception(exc)
             self._outbox.task_done()
             drained += 1
         return drained
+
+    def _spool_unsent_work_order_event(self, frame: Dict[str, Any]) -> None:
+        """Persist an un-sent ``work_order_event`` for ``_post_hello_ack`` replay.
+
+        Cloud dedups on ``(order_id, seq)``, so re-spooling a frame that is
+        already buffered is safe; non-event frames stay volatile.
+        """
+        if (
+            self._outbox_buffer is not None
+            and isinstance(frame, dict)
+            and frame.get("type") == _WORK_ORDER_EVENT_TYPE
+        ):
+            self._outbox_buffer.append(frame)
 
     async def _send_json(
         self,
