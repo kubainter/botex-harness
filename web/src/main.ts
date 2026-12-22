@@ -2,6 +2,7 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import { registerSW } from 'virtual:pwa-register'
 import App from './App.vue'
+import { applyStoredSkin } from './stores/theme'
 import './style.css'
 
 declare global {
@@ -57,17 +58,8 @@ const updateSW = registerSW({
   }
 })
 
-// Initialize Dark/Light theme mode from localStorage (Dark mode default)
-if (typeof document !== 'undefined') {
-  const savedTheme = localStorage.getItem('botex_theme') || 'dark'
-  if (savedTheme === 'light') {
-    document.documentElement.classList.add('light')
-    document.documentElement.classList.remove('dark')
-  } else {
-    document.documentElement.classList.add('dark')
-    document.documentElement.classList.remove('light')
-  }
-}
+// Re-apply the persisted skin before mount (inline bootstrap in index.html already guards first paint)
+applyStoredSkin()
 
 const app = createApp(App)
 const pinia = createPinia()

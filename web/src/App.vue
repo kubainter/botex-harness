@@ -434,7 +434,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, defineAsyncComponent } from 'vue'
 import { storeToRefs } from 'pinia'
 import { authError } from './api/client'
 import { useAuthStore } from './stores/auth'
@@ -449,15 +449,6 @@ import { useAnnouncer } from './composables/useAnnouncer'
 import { useI18n } from './i18n'
 import { isSkipLinkHash, parseHashRoute } from './utils/hashRoute'
 import ChatView from './views/ChatView.vue'
-import TasksView from './views/TasksView.vue'
-import BotsView from './views/BotsView.vue'
-import HostsView from './views/HostsView.vue'
-import ChannelsView from './views/ChannelsView.vue'
-import ApprovalsView from './views/ApprovalsView.vue'
-import TruthReviewView from './views/TruthReviewView.vue'
-import MemoryView from './views/MemoryView.vue'
-import WalletView from './views/WalletView.vue'
-import SettingsView from './views/SettingsView.vue'
 import ApprovalModal from './components/approvals/ApprovalModal.vue'
 import ToastStack from './components/common/ToastStack.vue'
 import {
@@ -476,6 +467,16 @@ import {
   Moon as MoonIcon,
   Menu as MenuIcon
 } from 'lucide-vue-next'
+
+const TasksView = defineAsyncComponent(() => import('./views/TasksView.vue'))
+const BotsView = defineAsyncComponent(() => import('./views/BotsView.vue'))
+const HostsView = defineAsyncComponent(() => import('./views/HostsView.vue'))
+const ChannelsView = defineAsyncComponent(() => import('./views/ChannelsView.vue'))
+const ApprovalsView = defineAsyncComponent(() => import('./views/ApprovalsView.vue'))
+const TruthReviewView = defineAsyncComponent(() => import('./views/TruthReviewView.vue'))
+const MemoryView = defineAsyncComponent(() => import('./views/MemoryView.vue'))
+const WalletView = defineAsyncComponent(() => import('./views/WalletView.vue'))
+const SettingsView = defineAsyncComponent(() => import('./views/SettingsView.vue'))
 
 const authStore = useAuthStore()
 const approvalsStore = useApprovalsStore()
