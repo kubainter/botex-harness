@@ -923,3 +923,117 @@ def test_resolve_chat_context_length_local_fallback():
     assert _resolve_chat_context_length("Bielik-11B-v3.2-Instruct.Q4_K_M", "ollama", None) == 16384
     assert _resolve_chat_context_length("m", "bielik", {}) == 16384
     assert _resolve_chat_context_length("some-unknown-model-xyz", "openrouter", None) == 65536
+
+
+def _write_session_file(path: Path, session_id: str, messages: list, **extra: Any) -> None:
+    payload = {
+        "session_id": session_id,
+        "workspace_dir": "",
+        "model": "test-model",
+        "provider": "test-provider",
+        "created_at": 1000.0,
+        "updated_at": 2000.0,
+        "messages": messages,
+    }
+    payload.update(extra)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_list_sessions_single_pass_no_transcript_cache(tmp_path: Path, monkeypatch):
+    """Cold list_sessions scans each entry once and never hydrates transcripts."""
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir()
+    monkeypatch.setenv("BOTEX_CHAT_SESSIONS_DIR", str(sessions_dir))
+    for i in range(4):
+        _write_session_file(
+            sessions_dir / f"cold-{i}.json",
+            f"cold-{i}",
+            [
+                {"role": "user", "content": f"Question {i}"},
+                {"role": "assistant", "content": f"Answer {i}"},
+            ],
+            updated_at=2000.0 + i,
+        )
+
+    import botex.chat as chat_mod
+
+    def _forbidden_rescan(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("O(N^2) directory re-enumeration")
+
+    def _forbidden_load(self: Any, *args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("transcript hydration forbidden during list")
+
+    monkeypatch.setattr(chat_mod, "_find_existing_session_file", _forbidden_rescan)
+    monkeypatch.setattr(ChatManager, "_load_session_from_disk", _forbidden_load)
+    mgr = ChatManager()
+    sessions = mgr.list_sessions(str(tmp_path))
+    assert {s["session_id"] for s in sessions} == {f"cold-{i}" for i in range(4)}
+    by_id = {s["session_id"]: s for s in sessions}
+    assert by_id["cold-1"]["message_count"] == 2
+    assert by_id["cold-1"]["title"] == "Question 1"
+    # Listing must not retain hydrated transcripts in the bounded cache
+    assert len(mgr._sessions) == 0
+
+
+def test_chat_manager_sessions_lru_eviction(tmp_path: Path, monkeypatch):
+    """_sessions stays bounded: evicts least-recently-used, keeps accessed and in-flight."""
+    import botex.chat as chat_mod
+
+    monkeypatch.setenv("BOTEX_CHAT_SESSIONS_DIR", str(tmp_path / "sessions"))
+    monkeypatch.setattr(chat_mod, "_MAX_CACHED_SESSIONS", 4)
+    mgr = ChatManager()
+    made = [
+        mgr.get_or_create_session(session_id=f"lru-{i}", workspace_dir=str(tmp_path))
+        for i in range(6)
+    ]
+    assert len(mgr._sessions) == 4
+    assert "lru-0" not in mgr._sessions and "lru-1" not in mgr._sessions
+    assert mgr._sessions["lru-5"] is made[5]
+
+    # A cache hit refreshes recency: lru-2 survives the next insert, lru-3 evicts.
+    assert mgr.get_session("lru-2", str(tmp_path)) is made[2]
+    mgr.get_or_create_session(session_id="lru-6", workspace_dir=str(tmp_path))
+    assert "lru-2" in mgr._sessions
+    assert "lru-3" not in mgr._sessions
+    assert "lru-6" in mgr._sessions
+    assert len(mgr._sessions) == 4
+
+    # In-flight sessions are never evicted, even when least-recently-used.
+    mgr2 = ChatManager()
+    pinned = mgr2.get_or_create_session(session_id="lru-pin", workspace_dir=str(tmp_path))
+    asyncio.run(pinned.lock.acquire())
+    for i in range(6):
+        mgr2.get_or_create_session(session_id=f"pin-{i}", workspace_dir=str(tmp_path))
+    assert "lru-pin" in mgr2._sessions
+    assert len(mgr2._sessions) == 4
+    pinned.lock.release()
+
+
+def test_list_sessions_workspace_filter_and_containment(tmp_path: Path):
+    """Per-workspace dirs stay isolated; files resolving outside the dir are skipped."""
+    ws_a = tmp_path / "ws_a"
+    ws_b = tmp_path / "ws_b"
+    dir_a = ws_a / ".botex" / "chat_sessions"
+    dir_b = ws_b / ".botex" / "chat_sessions"
+    dir_a.mkdir(parents=True)
+    dir_b.mkdir(parents=True)
+    _write_session_file(dir_a / "sess-a.json", "sess-a", [{"role": "user", "content": "A"}])
+    _write_session_file(dir_b / "sess-b.json", "sess-b", [{"role": "user", "content": "B"}])
+    outside = tmp_path / "outside.json"
+    _write_session_file(outside, "outside", [{"role": "user", "content": "nope"}])
+    try:
+        (dir_a / "escape.json").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlink creation not permitted on this host")
+
+    mgr = ChatManager()
+    mgr.get_or_create_session(session_id="mem-b", workspace_dir=str(ws_b))
+    listed_a = {s["session_id"] for s in mgr.list_sessions(str(ws_a))}
+    assert "sess-a" in listed_a
+    assert "sess-b" not in listed_a
+    assert "mem-b" not in listed_a
+    assert "escape" not in listed_a
+    assert "outside" not in listed_a
+    # Empty workspace_dir lists in-memory sessions only (unchanged contract).
+    listed_all = {s["session_id"] for s in mgr.list_sessions()}
+    assert listed_all == {"mem-b"}

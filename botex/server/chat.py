@@ -1328,6 +1328,11 @@ class ChatSession:
             self._lock = asyncio.Lock()
         return self._lock
 
+    @property
+    def in_flight(self) -> bool:
+        """True while a turn/compaction holds the lock; never lazily creates it."""
+        return self._lock is not None and self._lock.locked()
+
     def add_user_message(self, content: str) -> ChatMessage:
         msg = ChatMessage(role="user", content=content)
         self.messages.append(msg)
@@ -1682,11 +1687,110 @@ def _find_existing_session_file(base_dir: Path, safe_id: str) -> Optional[Path]:
     return None
 
 
+_MAX_CACHED_SESSIONS = 128
+
+
+def _session_matches_workspace(sess: "ChatSession", ws: str) -> bool:
+    """Historical listing filter: sessions with an empty workspace_dir always match."""
+    return bool(
+        not ws
+        or not sess.workspace_dir
+        or os.path.abspath(sess.workspace_dir) == os.path.abspath(ws)
+    )
+
+
+def _session_listing_entry(sess: "ChatSession") -> Dict[str, Any]:
+    """Summary row for an already-hydrated session (shape returned by list_sessions)."""
+    return {
+        "session_id": sess.session_id,
+        "title": sess.get_title(),
+        "workspace_dir": sess.workspace_dir,
+        "model": sess.model,
+        "provider": sess.provider,
+        "message_count": len(sess.messages),
+        "created_at": sess.created_at,
+        "updated_at": sess.updated_at,
+    }
+
+
+def _coerce_epoch(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _summarize_session_file(
+    file_path: Path, fallback_sid: str, workspace_dir: str
+) -> Optional[Dict[str, Any]]:
+    """Extract listing metadata from a session JSON without hydrating its transcript."""
+    try:
+        with open(file_path, encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    raw_sid = data.get("session_id")
+    session_id = (
+        (sanitize_identifier(raw_sid) if isinstance(raw_sid, str) else "")
+        or sanitize_identifier(fallback_sid)
+        or f"chat_{uuid.uuid4().hex[:8]}"
+    )
+    messages = data.get("messages")
+    message_count = 0
+    title = ""
+    if isinstance(messages, list):
+        for m in messages:
+            if not isinstance(m, dict) or m.get("role") not in ("user", "assistant", "tool"):
+                continue
+            message_count += 1
+            if title or m.get("role") != "user":
+                continue
+            content = m.get("content")
+            if isinstance(content, str):
+                clean = re.sub(r"\s+", " ", mask_secrets(content)).strip()
+                if clean:
+                    title = coerce_text(clean[:60] + ("..." if len(clean) > 60 else ""))
+    if not title:
+        title = f"Chat {session_id[:8]}"
+    return {
+        "session_id": session_id,
+        "title": title,
+        "workspace_dir": workspace_dir,
+        "model": str(data.get("model") or ""),
+        "provider": str(data.get("provider") or ""),
+        "message_count": message_count,
+        "created_at": _coerce_epoch(data.get("created_at")),
+        "updated_at": _coerce_epoch(data.get("updated_at")),
+    }
+
+
 class ChatManager:
     """Session registry managing concurrent multi-turn chat sessions with disk persistence."""
 
     def __init__(self) -> None:
-        self._sessions: Dict[str, ChatSession] = {}
+        self._sessions: OrderedDict[str, ChatSession] = OrderedDict()
+
+    def _touch_session(self, session_id: str) -> None:
+        """Refresh LRU position of a cached session (no-op if it raced with eviction)."""
+        try:
+            self._sessions.move_to_end(session_id)
+        except KeyError:
+            pass
+
+    def _remember_session(self, sess: ChatSession) -> ChatSession:
+        """Cache a session as most-recently-used, evicting LRU non-active sessions over cap."""
+        self._sessions[sess.session_id] = sess
+        self._sessions.move_to_end(sess.session_id)
+        while len(self._sessions) > _MAX_CACHED_SESSIONS:
+            for old_sid, old_sess in list(self._sessions.items()):
+                if not old_sess.in_flight:
+                    self._sessions.pop(old_sid, None)
+                    break
+            else:
+                break
+        return sess
 
     def _load_session_from_disk(self, session_id: str, workspace_dir: str) -> Optional[ChatSession]:
         safe_id = sanitize_identifier(session_id)
@@ -1759,27 +1863,26 @@ class ChatManager:
         system_prompt: Optional[str] = None,
     ) -> ChatSession:
         ws = resolve_workspace(workspace_dir)
-        if session_id and session_id in self._sessions:
-            sess = self._sessions[session_id]
-            if ws:
-                sess.workspace_dir = ws
-            if model:
-                sess.model = model
-            if provider:
-                sess.provider = provider
-            if profile:
-                sess.profile = profile
-            return sess
-
         if session_id:
+            sess = self._sessions.get(session_id)
+            if sess is not None:
+                self._touch_session(session_id)
+                if ws:
+                    sess.workspace_dir = ws
+                if model:
+                    sess.model = model
+                if provider:
+                    sess.provider = provider
+                if profile:
+                    sess.profile = profile
+                return sess
             loaded = self._load_session_from_disk(session_id, ws)
             if loaded:
                 if model:
                     loaded.model = model
                 if provider:
                     loaded.provider = provider
-                self._sessions[loaded.session_id] = loaded
-                return loaded
+                return self._remember_session(loaded)
 
         sess = ChatSession(
             session_id=session_id,
@@ -1789,16 +1892,17 @@ class ChatManager:
             profile=profile,
             system_prompt=system_prompt,
         )
-        self._sessions[sess.session_id] = sess
-        return sess
+        return self._remember_session(sess)
 
     def get_session(self, session_id: str, workspace_dir: str = "") -> Optional[ChatSession]:
-        if session_id in self._sessions:
-            return self._sessions[session_id]
+        sess = self._sessions.get(session_id)
+        if sess is not None:
+            self._touch_session(session_id)
+            return sess
         sess = self._load_session_from_disk(session_id, workspace_dir)
-        if sess:
-            self._sessions[sess.session_id] = sess
-        return sess
+        if sess is not None:
+            return self._remember_session(sess)
+        return None
 
     def delete_session(self, session_id: str, workspace_dir: str = "") -> bool:
         removed = self._sessions.pop(session_id, None) is not None
@@ -1824,7 +1928,10 @@ class ChatManager:
         return removed
 
     def list_sessions(self, workspace_dir: str = "") -> List[Dict[str, Any]]:
+        """Single-pass cold scan: summaries only, transcripts never hydrate the cache."""
         ws = resolve_workspace(workspace_dir) if workspace_dir else ""
+        results: List[Dict[str, Any]] = []
+        seen: set = set()
         if ws:
             sessions_dir = get_chat_sessions_dir(ws)
             dirs_to_scan = [sessions_dir]
@@ -1832,33 +1939,49 @@ class ChatManager:
             if legacy_dir.is_dir() and legacy_dir.resolve() != sessions_dir.resolve():
                 dirs_to_scan.append(legacy_dir)
             for sdir in dirs_to_scan:
-                if sdir.is_dir():
-                    try:
-                        for entry in sdir.glob("*.json"):
-                            sid = entry.stem
-                            if sid not in self._sessions:
-                                loaded = self._load_session_from_disk(sid, ws)
-                                if loaded:
-                                    self._sessions[loaded.session_id] = loaded
-                    except Exception:
-                        pass
-
-        results = []
-        for s in self._sessions.values():
-            if ws and s.workspace_dir and os.path.abspath(s.workspace_dir) != os.path.abspath(ws):
+                if not sdir.is_dir():
+                    continue
+                try:
+                    resolved_dir = sdir.resolve()
+                except OSError:
+                    continue
+                try:
+                    for entry in sdir.glob("*.json"):
+                        sid = entry.stem
+                        if sid in seen:
+                            continue
+                        cached = self._sessions.get(sid)
+                        if cached is not None:
+                            self._touch_session(sid)
+                            if _session_matches_workspace(cached, ws):
+                                seen.add(sid)
+                                results.append(_session_listing_entry(cached))
+                            continue
+                        try:
+                            resolved_entry = entry.resolve()
+                        except OSError:
+                            continue
+                        if not resolved_entry.is_relative_to(resolved_dir):
+                            continue
+                        if not resolved_entry.is_file():
+                            continue
+                        summary = _summarize_session_file(resolved_entry, sid, ws)
+                        if summary is None:
+                            continue
+                        seen.add(sid)
+                        seen.add(summary["session_id"])
+                        mem = self._sessions.get(summary["session_id"])
+                        if mem is not None and _session_matches_workspace(mem, ws):
+                            self._touch_session(mem.session_id)
+                            summary = _session_listing_entry(mem)
+                        results.append(summary)
+                except Exception:
+                    pass
+        for s in list(self._sessions.values()):
+            if s.session_id in seen or not _session_matches_workspace(s, ws):
                 continue
-            results.append(
-                {
-                    "session_id": s.session_id,
-                    "title": s.get_title(),
-                    "workspace_dir": s.workspace_dir,
-                    "model": s.model,
-                    "provider": s.provider,
-                    "message_count": len(s.messages),
-                    "created_at": s.created_at,
-                    "updated_at": s.updated_at,
-                }
-            )
+            seen.add(s.session_id)
+            results.append(_session_listing_entry(s))
         results.sort(key=lambda x: x["updated_at"], reverse=True)
         return results
 
