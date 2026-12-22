@@ -963,6 +963,44 @@ def test_normalize_ollama_tag():
     assert recall_curator._normalize_ollama_tag("qwen2.5:3b") == "qwen2.5:3b"
 
 
+def test_get_json_uses_shared_sync_client():
+    """_get_json must route through the pooled httpx2 client, never urllib."""
+    resp = MagicMock()
+    resp.json.return_value = {"models": []}
+    client = MagicMock()
+    client.get.return_value = resp
+    with patch("botex.providers.http_pool.get_sync_client", return_value=client) as m_pool:
+        out = recall_curator._get_json("http://h:11434/api/tags", 0.8)
+    assert out == {"models": []}
+    m_pool.assert_called_once_with()
+    client.get.assert_called_once_with("http://h:11434/api/tags", timeout=0.8)
+    resp.raise_for_status.assert_called_once_with()
+
+
+def test_post_json_uses_shared_sync_client():
+    """_post_json posts via the pooled client with json= and timeout kwargs."""
+    resp = MagicMock()
+    resp.json.return_value = {"message": {"content": "ok"}}
+    client = MagicMock()
+    client.post.return_value = resp
+    with patch("botex.providers.http_pool.get_sync_client", return_value=client):
+        out = recall_curator._post_json("http://h:11434/api/chat", {"a": 1}, 2.5)
+    assert out == {"message": {"content": "ok"}}
+    client.post.assert_called_once_with("http://h:11434/api/chat", json={"a": 1}, timeout=2.5)
+    resp.raise_for_status.assert_called_once_with()
+
+
+def test_get_json_http_error_propagates():
+    """Non-2xx surfaces via raise_for_status (callers degrade to probe None)."""
+    resp = MagicMock()
+    resp.raise_for_status.side_effect = RuntimeError("HTTP 503")
+    client = MagicMock()
+    client.get.return_value = resp
+    with patch("botex.providers.http_pool.get_sync_client", return_value=client):
+        with pytest.raises(RuntimeError, match="HTTP 503"):
+            recall_curator._get_json("http://h:11434/api/tags", 0.8)
+
+
 def test_ollama_native_base_strips_v1_and_defaults(monkeypatch):
     monkeypatch.delenv("OLLAMA_HOST", raising=False)
     assert recall_curator._ollama_native_base() == "http://localhost:11434"

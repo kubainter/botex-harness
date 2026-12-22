@@ -323,3 +323,102 @@ def test_mcp_wrapper_forwards_new_arguments() -> None:
         est_tokens=1000,
         exclude_throttled=True,
     )
+
+
+class _FakePoolResponse:
+    def __init__(self, payload: Any) -> None:
+        self._payload = payload
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> Any:
+        return self._payload
+
+
+class _FakePoolClient:
+    """Stand-in for the shared httpx2 pool client; records every GET."""
+
+    def __init__(self, payload: Any = None, exc: Optional[Exception] = None) -> None:
+        self._payload = payload
+        self._exc = exc
+        self.calls: List[Dict[str, Any]] = []
+
+    def get(self, url: str, headers: Any = None, timeout: Any = None) -> Any:
+        self.calls.append({"url": url, "headers": headers, "timeout": timeout})
+        if self._exc is not None:
+            raise self._exc
+        return _FakePoolResponse(self._payload)
+
+
+def test_single_provider_fetch_uses_shared_http_pool() -> None:
+    """Single-provider /models fetch must go through get_sync_client (no urllib)."""
+    client = _FakePoolClient(
+        payload={
+            "data": [
+                {
+                    "id": "vendor/coder",
+                    "context_length": 128000,
+                    "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+                    "supported_parameters": ["tools"],
+                }
+            ]
+        }
+    )
+    with (
+        patch("botex.providers.http_pool.get_sync_client", return_value=client),
+    ):
+        recs = benchmarks.get_recommended_models(
+            task_type="coding",
+            provider="openrouter",
+            api_key="sk-test-key",
+            denylist_filter=_allow_all_filter(),
+            rate_limiter=_FakeLimiter(),
+        )
+    assert recs and recs[0]["id"] == "vendor/coder"
+    assert client.calls
+    first = client.calls[0]
+    assert first["url"].endswith("/models")
+    assert first["headers"]["Authorization"] == "Bearer sk-test-key"
+    assert first["timeout"] == 10.0
+
+
+def test_single_provider_http_error_returns_masked_error() -> None:
+    """A failing pooled fetch returns the masked structured error contract."""
+    client = _FakePoolClient(exc=RuntimeError("boom sk-0123456789abcdefghij leak"))
+    with patch("botex.providers.http_pool.get_sync_client", return_value=client):
+        recs = benchmarks.get_recommended_models(
+            task_type="coding",
+            provider="openrouter",
+            denylist_filter=_allow_all_filter(),
+            rate_limiter=_FakeLimiter(),
+        )
+    assert len(recs) == 1
+    assert "error" in recs[0]
+    assert "sk-0123456789abcdefghij" not in recs[0]["error"]
+    assert "[REDACTED]" in recs[0]["error"]
+
+
+def test_single_provider_non_2xx_triggers_raise_for_status() -> None:
+    """Non-2xx responses must surface through raise_for_status error handling."""
+
+    class _ErrResponse:
+        def raise_for_status(self) -> None:
+            raise RuntimeError("HTTP 503")
+
+        def json(self) -> Any:
+            return {}
+
+    class _ErrClient:
+        def get(self, url: str, headers: Any = None, timeout: Any = None) -> Any:
+            return _ErrResponse()
+
+    with patch("botex.providers.http_pool.get_sync_client", return_value=_ErrClient()):
+        recs = benchmarks.get_recommended_models(
+            task_type="coding",
+            provider="openrouter",
+            denylist_filter=_allow_all_filter(),
+            rate_limiter=_FakeLimiter(),
+        )
+    assert len(recs) == 1
+    assert "Failed to fetch models from" in recs[0]["error"]

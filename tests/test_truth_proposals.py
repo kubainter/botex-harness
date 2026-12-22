@@ -508,3 +508,37 @@ def test_list_proposals_masks_truth_text(tmp_path):
     listing = tp.list_proposals(workspace_dir=ws, status="pending")
     prop = next(p for p in listing["proposals"] if p["id"] == res["id"])
     assert "AKIAIOSFODNN7EXAMPLE" not in prop["truth_text"]
+
+
+def test_list_proposals_scans_vault_dir_once(tmp_path, monkeypatch):
+    """Listing N proposals must enumerate each vault dir at most once."""
+    ws = str(tmp_path)
+    vault = _local_vault(tmp_path)
+    _write_note(
+        vault,
+        "mem_scan",
+        "Body.\n\n## Compiled Truth\n\nStara synteza.\n\n<!-- curator:ct sc1 -->\n",
+    )
+    for i in range(5):
+        tp.create_proposal(
+            workspace_dir=ws,
+            target_id="mem_scan",
+            truth_text=f"Nowa synteza {i}",
+            cluster_hash=f"scan_{i}",
+        )
+
+    real_iterdir = Path.iterdir
+    seen = []
+    vault_resolved = vault.resolve()
+
+    def _counting_iterdir(self):
+        seen.append(self)
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", _counting_iterdir)
+    listing = tp.list_proposals(workspace_dir=ws, status="pending")
+    assert listing["count"] == 5
+    vault_calls = [p for p in seen if p.resolve() == vault_resolved]
+    assert len(vault_calls) == 1
+    # shared target note is read once; every row still gets review context
+    assert all(p.get("current_section_text") for p in listing["proposals"])

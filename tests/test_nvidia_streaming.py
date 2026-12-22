@@ -149,7 +149,7 @@ def test_nvidia_provider_thinking_in_extra_body():
 
 
 def test_benchmarks_nvidia_recommendation():
-    # Mocking urllib.request.urlopen returning models payload for NVIDIA NIM
+    # Mocking the shared http pool client returning models payload for NVIDIA NIM
     mock_models_response = {
         "data": [
             {
@@ -174,10 +174,12 @@ def test_benchmarks_nvidia_recommendation():
     }
 
     mock_resp = MagicMock()
-    mock_resp.read.return_value = json.dumps(mock_models_response).encode("utf-8")
-    mock_resp.__enter__.return_value = mock_resp
+    mock_resp.json.return_value = mock_models_response
+    mock_resp.raise_for_status.return_value = None
+    mock_client = MagicMock()
+    mock_client.get.return_value = mock_resp
 
-    with patch("urllib.request.urlopen", return_value=mock_resp):
+    with patch("botex.providers.http_pool.get_sync_client", return_value=mock_client):
         recs = get_recommended_models(
             task_type="coding",
             provider="nvidia",

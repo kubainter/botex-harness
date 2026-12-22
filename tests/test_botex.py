@@ -3136,12 +3136,25 @@ def test_mcp_tool_surface():
         ]
     }
 
-    class FakeResponse(io.BytesIO):
-        def __enter__(self):
-            return self
+    class FakeHttpResponse:
+        def __init__(self, payload):
+            self._payload = payload
 
-        def __exit__(self, *exc):
-            return False
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    class FakeSyncClient:
+        def __init__(self, payload=None, exc=None):
+            self._payload = payload
+            self._exc = exc
+
+        def get(self, url, headers=None, timeout=None):
+            if self._exc is not None:
+                raise self._exc
+            return FakeHttpResponse(self._payload)
 
     async def exercise():
         tools = await server.mcp.list_tools()
@@ -3172,18 +3185,18 @@ def test_mcp_tool_surface():
         assert calls[0][2] is None and calls[1][2] == 500
         assert isinstance(calls[0][1], dict) and "policy" in calls[0][1]
 
-        payload = _json.dumps(catalog).encode("utf-8")
         with patch(
-            "botex.benchmarks.urllib.request.urlopen", lambda *a, **k: FakeResponse(payload)
+            "botex.providers.http_pool.get_sync_client",
+            return_value=FakeSyncClient(payload=catalog),
         ):
             recs = _json.loads(await server.recommend_models("coding", 5))
         ids = [r["id"] for r in recs]
         assert ids == ["vendor/cheap-coder", "vendor/pricey-coder"], ids
 
-        def offline(*a, **k):
-            raise OSError("offline")
-
-        with patch("botex.benchmarks.urllib.request.urlopen", offline):
+        with patch(
+            "botex.providers.http_pool.get_sync_client",
+            return_value=FakeSyncClient(exc=OSError("offline")),
+        ):
             recs = _json.loads(await server.recommend_models("coding", 5))
         assert "error" in recs[0]
 

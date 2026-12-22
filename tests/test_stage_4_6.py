@@ -45,9 +45,16 @@ from botex.wallet import WalletService, parse_openrouter_payloads
 class _FakeHttpResponse:
     def __init__(self, payload: Dict[str, Any]):
         self._bytes = json.dumps(payload).encode("utf-8")
+        self._payload = payload
 
     def read(self) -> bytes:
         return self._bytes
+
+    def json(self) -> Dict[str, Any]:
+        return self._payload
+
+    def raise_for_status(self) -> None:
+        return None
 
     def __enter__(self):
         return self
@@ -550,12 +557,14 @@ def test_stage_4_6_benchmarks_authenticated_header_and_tier_scoring():
         ]
     }
 
-    def _inspect_urlopen(req, timeout=10):
-        for k, v in req.header_items():
+    def _inspect_get(url, headers=None, timeout=None):
+        for k, v in (headers or {}).items():
             captured_headers[k.lower()] = v
         return _FakeHttpResponse(sample_catalog)
 
-    with patch("urllib.request.urlopen", side_effect=_inspect_urlopen):
+    mock_client = MagicMock()
+    mock_client.get.side_effect = _inspect_get
+    with patch("botex.providers.http_pool.get_sync_client", return_value=mock_client):
         recs_review = get_recommended_models(
             task_type="review",
             limit=3,
@@ -723,7 +732,9 @@ async def test_stage_4_6_edge_cases_and_error_branches(tmp_path: Path):
         ]
     }
     dfilt = DenylistFilter({"engine": {"denylist": ["denied/*"]}})
-    with patch("urllib.request.urlopen", return_value=_FakeHttpResponse(edge_catalog)):
+    edge_client = MagicMock()
+    edge_client.get.return_value = _FakeHttpResponse(edge_catalog)
+    with patch("botex.providers.http_pool.get_sync_client", return_value=edge_client):
         recs = get_recommended_models(
             task_type="fast", api_key="sk-test", denylist_filter=dfilt, require_tools=True
         )
@@ -734,7 +745,9 @@ async def test_stage_4_6_edge_cases_and_error_branches(tmp_path: Path):
     assert "small/ctx-coding" not in [r["id"] for r in recs_coding]
     assert "generic/non-flagship" in [r["id"] for r in recs_coding]
 
-    with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+    offline_client = MagicMock()
+    offline_client.get.side_effect = OSError("offline")
+    with patch("botex.providers.http_pool.get_sync_client", return_value=offline_client):
         err_recs = get_recommended_models(task_type="coding", api_key="sk-test")
     assert "error" in err_recs[0]
 

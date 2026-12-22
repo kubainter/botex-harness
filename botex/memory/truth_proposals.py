@@ -187,7 +187,44 @@ def _extract_ct_section(raw: str) -> Tuple[Optional[str], str]:
     return section_text, cluster_hash
 
 
-def _augment_row_review_context(out: Dict[str, Any], mem_dir: Any) -> None:
+def _current_ct_section(
+    target_path: Any,
+    target_id: str,
+    section_cache: Optional[Dict[Tuple[str, int, int], Optional[str]]] = None,
+) -> Optional[str]:
+    """Return the note's masked Compiled Truth section (None when absent).
+
+    Memoized by (target_id, mtime_ns, size) so proposals sharing one target
+    note re-read the file only when it actually changed.
+    """
+    key: Optional[Tuple[str, int, int]] = None
+    if section_cache is not None:
+        try:
+            st = target_path.stat()
+            key = (target_id, st.st_mtime_ns, st.st_size)
+        except Exception:
+            key = None
+        if key is not None and key in section_cache:
+            return section_cache[key]
+    try:
+        raw = target_path.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return None
+    extracted, _hash = _extract_ct_section(raw)
+    # Display-only fields leave the vault unmasked — secrets inside a live
+    # note section must not ship verbatim to the browser.
+    current = _mem.mask_secrets(extracted) if extracted is not None else None
+    if key is not None and section_cache is not None:
+        section_cache[key] = current
+    return current
+
+
+def _augment_row_review_context(
+    out: Dict[str, Any],
+    mem_dir: Any,
+    files_by_stem: Optional[Dict[str, Any]] = None,
+    section_cache: Optional[Dict[Tuple[str, int, int], Optional[str]]] = None,
+) -> None:
     """Attach current note section text and a unified diff for the review UI.
 
     The diff exists only when the note already carries a Compiled Truth
@@ -195,19 +232,16 @@ def _augment_row_review_context(out: Dict[str, Any], mem_dir: Any) -> None:
     review case. Fresh additions and already-live sections render as plain
     prose in the client instead.
     """
-    target_path = _mem._find_existing_memory_file(mem_dir, out["target_id"])
+    target_id = str(out["target_id"])
+    if files_by_stem is not None:
+        target_path = files_by_stem.get(target_id)
+    else:
+        target_path = _mem._find_existing_memory_file(mem_dir, target_id)
     if target_path is None or not target_path.exists():
         return
-    try:
-        raw = target_path.read_text(encoding="utf-8", errors="replace")
-    except Exception:
-        return
-    current, _hash = _extract_ct_section(raw)
+    current = _current_ct_section(target_path, target_id, section_cache)
     if current is None:
         return
-    # Display-only fields leave the vault unmasked — secrets inside a live
-    # note section must not ship verbatim to the browser.
-    current = _mem.mask_secrets(current)
     proposed = _mem.mask_secrets(str(out["truth_text"]))
     out["current_section_text"] = current
     if current.strip() != proposed.strip():
@@ -380,6 +414,16 @@ def list_proposals(
     for mem_dir, sc in _scope_dirs(workspace_dir, scope):
         if not mem_dir.exists():
             continue
+        # One directory scan per vault — resolving target notes row-by-row
+        # would re-run iterdir() linearly for every listed proposal.
+        files_by_stem: Dict[str, Any] = {}
+        try:
+            for entry in mem_dir.iterdir():
+                if entry.is_file() and entry.suffix == ".md":
+                    files_by_stem[entry.stem] = entry
+        except Exception:
+            pass
+        section_cache: Dict[Tuple[str, int, int], Optional[str]] = {}
         try:
             conn = _mem._get_index_db(mem_dir)
             try:
@@ -396,7 +440,7 @@ def list_proposals(
                     ).fetchall()
                 for row in rows:
                     out = _row_to_dict(row, sc)
-                    _augment_row_review_context(out, mem_dir)
+                    _augment_row_review_context(out, mem_dir, files_by_stem, section_cache)
                     items.append(out)
             finally:
                 conn.close()

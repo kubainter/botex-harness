@@ -17,7 +17,7 @@ import os
 import socket
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -163,6 +163,19 @@ class FakeUrlopenResponse:
 
     def __exit__(self, *args: Any) -> None:
         pass
+
+
+class FakeSyncClient:
+    """Mock for botex.providers.http_pool.get_sync_client() pooled client."""
+
+    def __init__(self, data: bytes) -> None:
+        self._payload = json.loads(data.decode("utf-8"))
+
+    def get(self, url: str, headers: Any = None, timeout: Any = None) -> Any:
+        resp = MagicMock()
+        resp.json.return_value = self._payload
+        resp.raise_for_status.return_value = None
+        return resp
 
 
 def make_sample_models_catalog() -> Dict[str, Any]:
@@ -425,7 +438,7 @@ def test_m4_rec_01_global_denylist_filters_openrouter_recommendations():
     cfg["engine"]["denylist"] = ["openai/gpt-3.5-turbo", "*deprecated*"]
     dfilter = DenylistFilter(cfg)
 
-    with patch("urllib.request.urlopen", return_value=FakeUrlopenResponse(payload)):
+    with patch("botex.providers.http_pool.get_sync_client", return_value=FakeSyncClient(payload)):
         recs = get_recommended_models(task_type="coding", limit=5, denylist_filter=dfilter)
 
     ids = [r["id"] for r in recs]
@@ -441,7 +454,7 @@ def test_m4_rec_02_provider_denylist_filters_recommendations_with_free():
     cfg["providers"]["openrouter"]["denylist"] = ["*:free"]
     dfilter = DenylistFilter(cfg)
 
-    with patch("urllib.request.urlopen", return_value=FakeUrlopenResponse(payload)):
+    with patch("botex.providers.http_pool.get_sync_client", return_value=FakeSyncClient(payload)):
         recs = get_recommended_models(
             task_type="coding",
             limit=5,
@@ -461,7 +474,7 @@ def test_m4_rec_03_regex_denylist_pattern_filters_recommendations():
     cfg["engine"]["denylist"] = ["re:^google/.*-exp(:free)?$"]
     dfilter = DenylistFilter(cfg)
 
-    with patch("urllib.request.urlopen", return_value=FakeUrlopenResponse(payload)):
+    with patch("botex.providers.http_pool.get_sync_client", return_value=FakeSyncClient(payload)):
         recs = get_recommended_models(
             task_type="coding",
             limit=5,
@@ -478,7 +491,7 @@ def test_m4_rec_03_regex_denylist_pattern_filters_recommendations():
 async def test_m4_rec_04_server_mcp_tool_recommend_models():
     """TEST-M4-REC-04: Server MCP tool recommend_models returns valid JSON with denylist applied."""
     payload = json.dumps(make_sample_models_catalog()).encode("utf-8")
-    with patch("urllib.request.urlopen", return_value=FakeUrlopenResponse(payload)):
+    with patch("botex.providers.http_pool.get_sync_client", return_value=FakeSyncClient(payload)):
         json_str = await server.recommend_models(task_type="coding", limit=5)
 
     parsed = json.loads(json_str)
