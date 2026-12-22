@@ -447,6 +447,8 @@ class TaskCreateRequest(BaseModel):
     approval_policy: str = ""
     executor: str = "botex"
     agent_type: str = "default"
+    channel_id: str = ""
+    channel_sender_slug: str = ""
 
 
 class ApprovalDecisionRequest(BaseModel):
@@ -2948,6 +2950,8 @@ async def _run_task_worker(task_id: str, req: TaskCreateRequest) -> None:
                 approval_policy=req.approval_policy or None,
                 progress_cb=lambda kind, **data: em.emit(kind, **data),
                 tool_executor=edge_exec,
+                channel_id=req.channel_id,
+                channel_sender_slug=req.channel_sender_slug,
             )
             res["execution_host"] = execution_host_metadata(edge_exec, host_kind="cloud")
             entry["result_data"] = botex_server.mask_secrets_recursive(res)

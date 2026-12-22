@@ -1053,6 +1053,8 @@ async def start_task(
     ] = False,
     allow_expensive_model: bool = False,
     approval_policy: Annotated[str, Field(description="none|high_risk|mutations|all_risky.")] = "",
+    channel_id: str = "",
+    channel_sender_slug: str = "",
     origin: str = "",
 ) -> dict[str, Any]:
     """Async version of `run_subagent`: queues a task and returns `{task_id, status: "QUEUED"}` for `get_task_status`."""
@@ -1180,6 +1182,8 @@ async def start_task(
         "allow_non_zdr": allow_non_zdr,
         "allow_expensive_model": allow_expensive_model,
         "approval_policy": approval_policy,
+        "channel_id": channel_id,
+        "channel_sender_slug": channel_sender_slug,
         "origin": effective_origin,
     }
     persisted_request = dict(kwargs)
@@ -1412,6 +1416,8 @@ async def run_subagent(
     ] = False,
     allow_expensive_model: bool = False,
     approval_policy: Annotated[str, Field(description="none|high_risk|mutations|all_risky.")] = "",
+    channel_id: str = "",
+    channel_sender_slug: str = "",
     origin: str = "",
 ) -> Annotated[CallToolResult, SubagentTaskResult]:
     """Run BoteX synchronously inside `workspace_dir`; call `recommend_models` first if model is unspecified (`ok` is true only when `status == DONE`)."""
@@ -1563,6 +1569,8 @@ async def run_subagent(
         allow_expensive_model=True if allow_expensive_model else None,
         approval_policy=approval_policy or None,
         tool_executor=edge_exec,
+        channel_id=channel_id,
+        channel_sender_slug=channel_sender_slug,
     )
 
     effective_origin = _resolve_call_origin(origin)
