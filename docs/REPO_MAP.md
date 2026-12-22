@@ -64,7 +64,7 @@ targeted + integration tests.
 | `botex/core/approval.py` | `ActionStatus`, `TaskAbortedError`, `ApprovalPolicy`, `PendingAction`, `ApprovalManager`, `format_action_preview` | `test_approval.py`, `test_edge_delegation_api.py`, `test_server_cloud.py` |
 | `botex/core/blackbox.py` | `normalize_actor_id`, `normalize_workspace_id`, `record_incident`, `get_rap_sheet`, `get_blackbox_stats`, `format_rap_sheet_warning`, `+1 more` | `test_blackbox_penal.py`, `test_chat_security.py`, `test_spiral_guard.py`, `test_swarm_brief.py` |
 | `botex/core/bot_router.py` | `score_order_for_bot`, `resolve_target_harness`, `triage_order`, `auto_dispatch_decision` | `test_bot_router.py` |
-| `botex/core/capabilities.py` | `RiskLevel`, `ToolPolicy`, `resolve_mode_name`, `resolve_capabilities`, `tool_allowed`, `check_agency_policy`, `+1 more` | `test_approval.py`, `test_botex.py`, `test_security_hardening.py`, `test_worker_memory_tools.py` |
+| `botex/core/capabilities.py` | `RiskLevel`, `ToolPolicy`, `resolve_mode_name`, `resolve_capabilities`, `tool_allowed`, `check_agency_policy`, `+1 more` | `test_approval.py`, `test_botex.py`, `test_security_hardening.py`, `test_worker_channel_tools.py`, +1 more |
 | `botex/core/capability_preflight.py` | `CapabilityPreflightResult`, `preflight_task_capabilities`, `preflight_result_payload` | `test_capability_preflight.py`, `test_server.py`, `test_server_cloud.py` |
 | `botex/core/channel_bridge.py` | `worker_channel_messages`, `worker_channel_post` | `test_worker_channel_tools.py` |
 | `botex/core/context_guard.py` | `guard_settings`, `smart_slice_output`, `sanitize_and_vault_output`, `read_scratchpad`, `compact_verification_summary` | `test_context_guard.py` |

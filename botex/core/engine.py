@@ -5230,6 +5230,10 @@ async def _run_botex_task_once_impl(
                     tool_result = await active_executor.execute(
                         "read_scratchpad", args, root_path, task_id=task_id, call_id=tc.id
                     )
+                elif fn_name == "channel_post":
+                    tool_result = await active_executor.execute(
+                        "channel_post", args, root_path, task_id=task_id, call_id=tc.id
+                    )
                 elif fn_name == "apply_patch":
                     target_p = args.get("path", "")
                     norm_p = _normalize_track_path(target_p, root_path)
