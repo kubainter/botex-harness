@@ -546,6 +546,7 @@ _TASKS: dict[str, dict] = {}
 _TASK_SEMAPHORE = asyncio.Semaphore(
     int(load_config().get("engine", {}).get("max_concurrent_tasks", 3))
 )
+_TERMINAL_TASK_STATUSES = frozenset({"DONE", "FAILED", "CANCELLED"})
 
 
 def _task_persist_workspace(entry: dict[str, Any]) -> str:
@@ -569,7 +570,14 @@ async def _background_task(task_id: str, kwargs: dict) -> None:
                 mask_secrets(tool_result.content[0].text) if tool_result.content else ""
             )
             entry["result_data"] = mask_secrets_recursive(tool_result.structured_content or {})
-            entry["status"] = "DONE"
+            structured = entry["result_data"]
+            ok = structured.get("ok") if isinstance(structured, dict) else None
+            if ok is False:
+                entry["status"] = (
+                    "CANCELLED" if structured.get("status") == "CANCELLED" else "FAILED"
+                )
+            else:
+                entry["status"] = "DONE"
     except asyncio.CancelledError:
         entry["status"] = "CANCELLED"
         raise
@@ -586,7 +594,7 @@ def _cleanup_tasks() -> None:
     now = time.time()
     for task_id, entry in list(_TASKS.items()):
         fin = entry.get("restored_at") or entry.get("finished_at") or entry.get("created_at") or 0
-        if entry.get("status") in {"DONE", "FAILED", "CANCELLED"} and (now - fin) > ttl:
+        if entry.get("status") in _TERMINAL_TASK_STATUSES and (now - fin) > ttl:
             _TASKS.pop(task_id, None)
             # arena v2.1.0 F6: evict the event emitter alongside the task —
             # drop_emitter had zero production callers -> unbounded growth.
@@ -1187,7 +1195,7 @@ async def get_task_status(
         return {"ok": False, "status": "NOT_FOUND", "task_id": task_id}
     deadline = time.monotonic() + max(0, min(int(timeout_s), 600))
     while True:
-        if entry.get("status") in {"DONE", "FAILED", "CANCELLED"}:
+        if entry.get("status") in _TERMINAL_TASK_STATUSES:
             result: dict[str, Any] = {
                 "ok": True,
                 "task_id": task_id,
@@ -1237,7 +1245,7 @@ async def list_tasks(
     for tid, entry in entries:
         status = entry.get("status")
         if uncollected_only and (
-            status not in {"DONE", "FAILED", "CANCELLED"} or entry.get("collected") is True
+            status not in _TERMINAL_TASK_STATUSES or entry.get("collected") is True
         ):
             continue
         if origin and entry.get("origin") != origin:

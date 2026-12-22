@@ -902,6 +902,45 @@ def test_async_task_registry():
     print("[PASS] Async Task Registry Tests")
 
 
+def test_async_task_registry_failure_status():
+    """Outer lifecycle status normalizes detailed engine failure statuses."""
+    import asyncio
+    from types import SimpleNamespace
+    import server
+
+    original = server.run_subagent
+    seen_ids = []
+
+    async def exercise():
+        for structured, expected in (
+            ({"ok": False, "status": "VERIFICATION_FAILED"}, "FAILED"),
+            ({"ok": False, "status": "CANCELLED"}, "CANCELLED"),
+        ):
+
+            async def fake_run(_structured=structured, **kwargs):
+                await asyncio.sleep(0)
+                return SimpleNamespace(
+                    content=[SimpleNamespace(text="fake result")],
+                    structured_content=_structured,
+                )
+
+            server.run_subagent = fake_run
+            payload = await server.start_task("failure status test", provider="openrouter")
+            task_id = payload["task_id"]
+            seen_ids.append(task_id)
+            status = await server.get_task_status(task_id, timeout_s=5)
+            assert status["status"] == expected
+            assert status["result_data"]["status"] == structured["status"]
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        server.run_subagent = original
+        for tid in seen_ids:
+            server._TASKS.pop(tid, None)
+    print("[PASS] Async Task Registry Failure Status Tests")
+
+
 def test_dcp_list_tasks_and_collection():
     """DCP Phase 2: list_tasks sweep surface, implicit collection on terminal
     get_task_status delivery, origin filter, deadline-path non-collection."""

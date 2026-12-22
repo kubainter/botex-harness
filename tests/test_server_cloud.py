@@ -707,6 +707,55 @@ def test_run_task_worker_records_cloud_execution_host(monkeypatch):
         server_cloud._TASKS.pop(task_id, None)
 
 
+def test_cloud_task_normalizes_detailed_failure_status(client, monkeypatch):
+    """Outer status stays in the lifecycle enum on detailed engine failures;
+    the engine status string survives in result_data["status"]."""
+    task_id = "apifail01"
+    req = server_cloud.TaskCreateRequest(
+        task="api fail",
+        mode="readonly",
+        provider="openrouter",
+        workspace_dir="",
+    )
+    server_cloud._TASKS[task_id] = {
+        "task_id": task_id,
+        "task": req.task,
+        "request": req.model_dump(exclude_none=True),
+        "status": "QUEUED",
+        "created_at": 0.0,
+        "finished_at": None,
+        "result": None,
+        "result_data": None,
+        "async_task": None,
+    }
+    monkeypatch.setattr(server_cloud, "_save_task_persistent", lambda *a, **k: None)
+
+    async def fake_run(**kwargs):
+        return {"ok": False, "status": "API_ERROR", "message": "boom"}
+
+    monkeypatch.setattr(server_cloud, "run_botex_task", fake_run)
+    try:
+        asyncio.run(server_cloud._run_task_worker(task_id, req))
+        entry = server_cloud._TASKS[task_id]
+        assert entry["status"] == "FAILED"
+        assert entry["result_data"]["status"] == "API_ERROR"
+
+        uncollected = client.get("/api/tasks", params={"uncollected_only": "true"}).json()
+        assert task_id in [t["task_id"] for t in uncollected["tasks"]]
+
+        cancel = client.post(f"/api/tasks/{task_id}/cancel")
+        assert cancel.status_code == 200
+        assert cancel.json()["ok"] is False
+        assert "terminal state" in cancel.json()["message"]
+        assert server_cloud._TASKS[task_id]["status"] == "FAILED"
+
+        detail = client.get(f"/api/tasks/{task_id}")
+        assert detail.status_code == 200
+        assert detail.json()["collected"] is True
+    finally:
+        server_cloud._TASKS.pop(task_id, None)
+
+
 def test_task_detail_get_marks_collected(client):
     """DCP: GET /api/tasks/{id} returning a terminal payload marks the task
     collected (accounting-only) and clears it from the uncollected filter."""
