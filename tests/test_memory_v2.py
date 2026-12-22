@@ -777,3 +777,97 @@ def test_update_lesson_confidence_validates_inputs_and_masks_errors(memory_dirs,
     err_res = memory.update_lesson_confidence(str(ws_dir), "mem_err_mask", 0.1)
     assert err_res["ok"] is False
     assert "sk-1234567890" not in err_res["error"]
+
+
+def test_search_memory_syncs_each_dir_once(memory_dirs, monkeypatch):
+    """sync_memory_index runs at most once per scope dir per search call —
+    the filter pre-pass, FTS pass, and result scan share one sync."""
+    ws_dir, _ = memory_dirs
+    m = memory.save_memory(
+        workspace_dir=str(ws_dir),
+        title="Sync Count Note",
+        content="synccounttoken payload for the sync counter.",
+        kind="context",
+    )
+    assert m["ok"] is True
+
+    sync_calls: list[str] = []
+    real_sync = memory.sync_memory_index
+
+    def _spy(mem_dir):
+        sync_calls.append(str(mem_dir))
+        return real_sync(mem_dir)
+
+    monkeypatch.setattr(memory, "sync_memory_index", _spy)
+
+    # status='active' default activates the filter pre-pass; the query adds
+    # the FTS pass — both must reuse the single per-dir sync.
+    res = memory.search_memory(workspace_dir=str(ws_dir), query="synccounttoken", scope="all")
+    assert res["ok"] is True
+    assert m["id"] in {x["id"] for x in res["memories"]}
+    assert sync_calls, "expected the index sync to run at all"
+    assert len(sync_calls) == len(set(sync_calls)), sync_calls
+
+
+def test_gather_recall_context_batches_backlinks_without_resync_loop(memory_dirs, monkeypatch):
+    """gather_recall_context batches all candidate backlinks into one edge
+    query per dir and never resyncs scope dirs per match."""
+    ws_dir, _ = memory_dirs
+    token = "batchrecalltok"
+    # Only mem_rc_a carries the query token, so with top_k=1 it is the sole
+    # match candidate; b/c must surface via the link/backlink expansion.
+    memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_rc_a",
+        title="Anchor",
+        content=f"{token} anchor body linking [[mem_rc_b]].",
+    )
+    memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_rc_b",
+        title="Linked",
+        content="Plain linked addendum.",
+    )
+    memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_rc_c",
+        title="Referrer",
+        content="Refers to [[mem_rc_a]] and [[mem_rc_b]].",
+    )
+    memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_rc_d",
+        title="Isolated",
+        content="Unrelated filler note.",
+    )
+
+    sync_calls: list[str] = []
+    bl_calls: list[str] = []
+    real_sync = memory.sync_memory_index
+
+    def _sync_spy(mem_dir):
+        sync_calls.append(str(mem_dir))
+        return real_sync(mem_dir)
+
+    def _bl_spy(**kwargs):
+        bl_calls.append(str(kwargs.get("memory_id") or ""))
+        return {"ok": True, "backlinks": []}
+
+    monkeypatch.setattr(memory, "sync_memory_index", _sync_spy)
+    monkeypatch.setattr(memory, "get_backlinks", _bl_spy)
+
+    res = memory.gather_recall_context(workspace_dir=str(ws_dir), query=token, scope="all", top_k=1)
+    assert res["ok"] is True
+    by_id = {n["id"]: n for n in res["nodes"]}
+    # top_k=1 keeps a single match; the rest of the component arrives via
+    # link/backlink expansion (mem_rc_c is a pure backlink: no query token).
+    assert set(by_id) == {"mem_rc_a", "mem_rc_b", "mem_rc_c"}
+    assert "mem_rc_d" not in by_id
+    assert sum(1 for n in res["nodes"] if n["relation"] == "match") == 1
+    assert "backlink" in {n["relation"] for n in res["nodes"]}
+
+    # Backlinks came from the batched edge query, not per-match get_backlinks.
+    assert not bl_calls
+    # Each scope dir was synced exactly once (search_memory's shared sync).
+    assert sync_calls, "expected the index sync to run at all"
+    assert len(sync_calls) == len(set(sync_calls)), sync_calls

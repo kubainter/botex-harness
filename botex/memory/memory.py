@@ -1206,6 +1206,15 @@ def search_memory(
         results = []
         seen_ids = set()
 
+        # The SQLite index is refreshed at most once per scope directory per
+        # call — the filter pre-pass, FTS pass, and result scan all share it.
+        synced_dirs: set[Path] = set()
+
+        def _ensure_synced(mem_dir: Path) -> None:
+            if mem_dir not in synced_dirs:
+                sync_memory_index(mem_dir)
+                synced_dirs.add(mem_dir)
+
         # Chronological / confidence / project pre-filter resolved through the SQLite index.
         filters_active = (
             since_dt is not None
@@ -1222,7 +1231,7 @@ def search_memory(
                 ids_set: Optional[set] = None
                 if mem_dir.is_dir():
                     try:
-                        sync_memory_index(mem_dir)
+                        _ensure_synced(mem_dir)
                         conn = _get_index_db(mem_dir)
                         try:
                             rows = conn.execute(
@@ -1261,7 +1270,7 @@ def search_memory(
                 if not mem_dir.exists():
                     continue
                 try:
-                    sync_memory_index(mem_dir)
+                    _ensure_synced(mem_dir)
                     conn = _get_index_db(mem_dir)
                     try:
                         safe_q = _sanitize_fts_query(query)
@@ -1323,121 +1332,205 @@ def search_memory(
                 nid: idx for idx, (nid, _) in enumerate(ordered[:MAX_SPREAD_ACTIVATION])
             }
 
+        def _consider_entry(
+            sc: str,
+            mem_dir: Path,
+            file_name: str,
+            entry_id: str,
+            entry_title: str,
+            entry_kind: str,
+            entry_tags: Any,
+            entry_links: Any,
+            entry_ts: str,
+            entry_status: str,
+            entry_compiled: bool,
+            entry_conf: float,
+            entry_project: str,
+            body: str,
+        ) -> None:
+            # Cross-vault shadowing fix: dedup is per (scope, id) —
+            # a global note may no longer hide a same-stem local one.
+            if (sc, entry_id) in seen_ids:
+                return
+
+            # Filter by kind
+            if kind_lower and entry_kind != kind_lower:
+                return
+
+            # Lifecycle gate: candidate/deprecated/superseded entries
+            # never leak into status-scoped searches, regardless of
+            # whether the SQLite pre-filter was reachable.
+            if status_filter is not None and entry_status != status_filter:
+                return
+
+            # Filter by tag
+            if tag_lower:
+                tags_lower = [str(t).lower() for t in entry_tags]
+                if tag_lower not in tags_lower:
+                    return
+
+            # Filter by project
+            if target_project is not None and entry_project != target_project:
+                return
+
+            # Chronological / confidence gate (SQL pre-filter with
+            # frontmatter fallback when the index is unavailable)
+            if filters_active:
+                allow_set = allowed_by_dir.get(mem_dir)
+                if allow_set is None:
+                    entry_ts_dt = _parse_timestamp_safe(entry_ts)
+                    if since_dt and (entry_ts_dt is None or entry_ts_dt < since_dt):
+                        return
+                    if until_dt and (entry_ts_dt is None or entry_ts_dt > until_dt):
+                        return
+                    if min_conf_val is not None and entry_conf < min_conf_val:
+                        return
+                elif entry_id not in allow_set:
+                    return
+
+            # Filter by query: FTS (OR-ranked) / graph activation /
+            # coverage-based admission gate. Admission needs >=2
+            # DISTINCT matched tokens; the single-token exemption
+            # applies ONLY to 1-token queries (Agy review blocker #4
+            # — multi-token queries matching a single token stay out).
+            if q_lower and entry_id not in activation_candidates:
+                searchable = f"{entry_title} {body} {' '.join(str(t) for t in entry_tags)}".lower()
+                q_tokens = [tok for tok in re.findall(r"[\w]+", q_lower) if tok]
+                if q_tokens:
+                    matched_set = {tok for tok in q_tokens if tok in searchable}
+                    if len(matched_set) >= _RECALL_MIN_COVERAGE:
+                        pass
+                    elif (
+                        len(q_tokens) == 1
+                        and matched_set
+                        and not (matched_set <= _RECALL_STOP_TOKENS)
+                    ):
+                        pass
+                    else:
+                        return
+                elif q_lower not in searchable:
+                    return
+
+            seen_ids.add((sc, entry_id))
+            preview = _match_centered_preview(body, q_lower)
+            if sc == "global":
+                path_str = f"~/.botex/memory/{file_name}"
+            elif sc == "swarm":
+                path_str = f"swarm memory/{file_name}"
+            else:
+                path_str = f".botex/memory/{file_name}"
+            results.append(
+                {
+                    "id": entry_id,
+                    "title": entry_title,
+                    "kind": entry_kind,
+                    "tags": entry_tags,
+                    "links": entry_links,
+                    "status": entry_status,
+                    "compiled_truth": entry_compiled,
+                    "confidence": entry_conf,
+                    "project": entry_project,
+                    "activated": entry_id in activation_candidates,
+                    "timestamp": entry_ts,
+                    "preview": preview,
+                    "content": body,
+                    "path": path_str,
+                    "scope": sc,
+                }
+            )
+
+        def _consider_file(sc: str, mem_dir: Path, file_p: Path) -> None:
+            meta, body = _parse_frontmatter(file_p.read_text(encoding="utf-8", errors="replace"))
+            entry_project = _normalize_project_slug(meta.get("project"))
+            if entry_project == "_unassigned":
+                entry_project = ""
+            _consider_entry(
+                sc,
+                mem_dir,
+                file_p.name,
+                file_p.stem,
+                meta.get("title") or file_p.stem,
+                str(meta.get("kind") or "context").lower(),
+                meta.get("tags") or [],
+                meta.get("links") or [],
+                meta.get("timestamp") or "",
+                str(meta.get("status") or "active").lower(),
+                bool(meta.get("compiled_truth")),
+                _coerce_confidence(meta.get("confidence")),
+                entry_project,
+                body,
+            )
+
         for mem_dir, sc in search_dirs:
             if not mem_dir.exists() or not mem_dir.is_dir():
                 continue
-            for file_p in mem_dir.glob("*.md"):
-                if not file_p.is_file():
-                    continue
+            # Serve matched rows from the SQLite index; the disk scan is
+            # retained strictly as an index-failure fallback.
+            index_rows = None
+            try:
+                _ensure_synced(mem_dir)
+                conn = _get_index_db(mem_dir)
                 try:
-                    raw_text = file_p.read_text(encoding="utf-8", errors="replace")
-                    meta, body = _parse_frontmatter(raw_text)
-                    entry_id = file_p.stem
-                    # Cross-vault shadowing fix: dedup is per (scope, id) —
-                    # a global note may no longer hide a same-stem local one.
-                    if (sc, entry_id) in seen_ids:
-                        continue
-                    entry_title = meta.get("title") or entry_id
-                    entry_kind = str(meta.get("kind") or "context").lower()
-                    entry_tags = meta.get("tags") or []
-                    entry_links = meta.get("links") or []
-                    entry_ts = meta.get("timestamp") or ""
-                    entry_status = str(meta.get("status") or "active").lower()
-                    entry_compiled = bool(meta.get("compiled_truth"))
-                    entry_conf = _coerce_confidence(meta.get("confidence"))
-                    entry_project = _normalize_project_slug(meta.get("project"))
-                    if entry_project == "_unassigned":
-                        entry_project = ""
+                    index_rows = conn.execute(
+                        """
+                        SELECT m.id, m.title, m.kind, m.tags, m.links, m.timestamp,
+                               m.status, m.compiled_truth, m.confidence, m.project,
+                               f.content AS body
+                        FROM memories_meta m
+                        LEFT JOIN memories_fts f ON f.id = m.id
+                        ORDER BY m.rowid;
+                        """
+                    ).fetchall()
+                finally:
+                    conn.close()
+            except Exception:
+                index_rows = None
 
-                    # Filter by kind
-                    if kind_lower and entry_kind != kind_lower:
-                        continue
-
-                    # Lifecycle gate: candidate/deprecated/superseded entries
-                    # never leak into status-scoped searches, regardless of
-                    # whether the SQLite pre-filter was reachable.
-                    if status_filter is not None and entry_status != status_filter:
-                        continue
-
-                    # Filter by tag
-                    if tag_lower:
-                        tags_lower = [str(t).lower() for t in entry_tags]
-                        if tag_lower not in tags_lower:
+            if index_rows is not None:
+                for row in index_rows:
+                    try:
+                        entry_id = str(row["id"] or "")
+                        if not entry_id:
                             continue
-
-                    # Filter by project
-                    if target_project is not None and entry_project != target_project:
-                        continue
-
-                    # Chronological / confidence gate (SQL pre-filter with
-                    # frontmatter fallback when the index is unavailable)
-                    if filters_active:
-                        allow_set = allowed_by_dir.get(mem_dir)
-                        if allow_set is None:
-                            entry_ts_dt = _parse_timestamp_safe(entry_ts)
-                            if since_dt and (entry_ts_dt is None or entry_ts_dt < since_dt):
-                                continue
-                            if until_dt and (entry_ts_dt is None or entry_ts_dt > until_dt):
-                                continue
-                            if min_conf_val is not None and entry_conf < min_conf_val:
-                                continue
-                        elif entry_id not in allow_set:
-                            continue
-
-                    # Filter by query: FTS (OR-ranked) / graph activation /
-                    # coverage-based admission gate. Admission needs >=2
-                    # DISTINCT matched tokens; the single-token exemption
-                    # applies ONLY to 1-token queries (Agy review blocker #4
-                    # — multi-token queries matching a single token stay out).
-                    if q_lower and entry_id not in activation_candidates:
-                        searchable = (
-                            f"{entry_title} {body} {' '.join(str(t) for t in entry_tags)}".lower()
+                        entry_project = _normalize_project_slug(row["project"])
+                        if entry_project == "_unassigned":
+                            entry_project = ""
+                        _consider_entry(
+                            sc,
+                            mem_dir,
+                            f"{entry_id}.md",
+                            entry_id,
+                            row["title"] or entry_id,
+                            str(row["kind"] or "context").lower(),
+                            [t for t in str(row["tags"] or "").split(" ") if t],
+                            [l for l in str(row["links"] or "").split(" ") if l],
+                            row["timestamp"] or "",
+                            str(row["status"] or "active").lower(),
+                            bool(row["compiled_truth"]),
+                            _coerce_confidence(row["confidence"]),
+                            entry_project,
+                            row["body"] or "",
                         )
-                        q_tokens = [tok for tok in re.findall(r"[\w]+", q_lower) if tok]
-                        if q_tokens:
-                            matched_set = {tok for tok in q_tokens if tok in searchable}
-                            if len(matched_set) >= _RECALL_MIN_COVERAGE:
-                                pass
-                            elif (
-                                len(q_tokens) == 1
-                                and matched_set
-                                and not (matched_set <= _RECALL_STOP_TOKENS)
-                            ):
-                                pass
-                            else:
-                                continue
-                        elif q_lower not in searchable:
-                            continue
-
-                    seen_ids.add((sc, entry_id))
-                    preview = _match_centered_preview(body, q_lower)
-                    if sc == "global":
-                        path_str = f"~/.botex/memory/{file_p.name}"
-                    elif sc == "swarm":
-                        path_str = f"swarm memory/{file_p.name}"
-                    else:
-                        path_str = f".botex/memory/{file_p.name}"
-                    results.append(
-                        {
-                            "id": entry_id,
-                            "title": entry_title,
-                            "kind": entry_kind,
-                            "tags": entry_tags,
-                            "links": entry_links,
-                            "status": entry_status,
-                            "compiled_truth": entry_compiled,
-                            "confidence": entry_conf,
-                            "project": entry_project,
-                            "activated": entry_id in activation_candidates,
-                            "timestamp": entry_ts,
-                            "preview": preview,
-                            "content": body,
-                            "path": path_str,
-                            "scope": sc,
-                        }
-                    )
-                except Exception:
-                    continue
+                    except Exception:
+                        continue
+                # Underscore-prefixed files (e.g. _GRAPH_INDEX.md) are never
+                # indexed; the legacy disk scan still surfaced them, so keep
+                # reading them for identical results.
+                for file_p in mem_dir.glob("_*.md"):
+                    if not file_p.is_file():
+                        continue
+                    try:
+                        _consider_file(sc, mem_dir, file_p)
+                    except Exception:
+                        continue
+            else:
+                for file_p in mem_dir.glob("*.md"):
+                    if not file_p.is_file():
+                        continue
+                    try:
+                        _consider_file(sc, mem_dir, file_p)
+                    except Exception:
+                        continue
 
         # Sort: if query produced FTS/graph candidates, order by fused
         # Reciprocal Rank Fusion score; otherwise newest first
@@ -1859,6 +1952,69 @@ def get_backlinks(
         }
     except Exception as exc:
         return {"ok": False, "error": f"Failed to retrieve backlinks: {exc}"}
+
+
+def _get_backlinks_batch(
+    mem_dirs: list[tuple[Path, str]],
+    target_ids: List[str],
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Fetch backlinks for many targets in one chunked edge query per dir.
+
+    Returns ``{sanitized_target_id: [backlink rows]}`` in
+    ``get_backlinks`` row shape. Callers must sync each scope dir's index
+    first — this helper never calls ``sync_memory_index`` itself.
+    """
+    clean_targets: List[str] = []
+    for tid in target_ids:
+        cid = sanitize_for_storage(str(tid).strip())
+        if cid and cid not in clean_targets:
+            clean_targets.append(cid)
+    out: Dict[str, List[Dict[str, Any]]] = {cid: [] for cid in clean_targets}
+    if not clean_targets:
+        return out
+    seen_sources: Dict[str, set] = {cid: set() for cid in clean_targets}
+
+    for mem_dir, sc in mem_dirs:
+        if not mem_dir.exists():
+            continue
+        try:
+            conn = _get_index_db(mem_dir)
+            try:
+                for i in range(0, len(clean_targets), _SPREAD_EDGE_CHUNK_SIZE):
+                    chunk = clean_targets[i : i + _SPREAD_EDGE_CHUNK_SIZE]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        "SELECT e.target_id, e.source_id, m.title, m.kind, m.tags, "
+                        "m.status, m.compiled_truth, m.timestamp "
+                        "FROM memories_edges e "
+                        "LEFT JOIN memories_meta m ON e.source_id = m.id "
+                        f"WHERE e.target_id IN ({placeholders}) "
+                        "ORDER BY m.timestamp DESC;",
+                        tuple(chunk),
+                    ).fetchall()
+                    for r in rows:
+                        sid = r["source_id"]
+                        tid = str(r["target_id"] or "")
+                        if not sid or tid not in out or sid in seen_sources[tid]:
+                            continue
+                        seen_sources[tid].add(sid)
+                        out[tid].append(
+                            {
+                                "id": sid,
+                                "title": r["title"] or sid,
+                                "kind": r["kind"] or "context",
+                                "tags": r["tags"].split() if r["tags"] else [],
+                                "status": r["status"] or "active",
+                                "compiled_truth": bool(r["compiled_truth"]),
+                                "timestamp": r["timestamp"] or "",
+                                "scope": sc,
+                            }
+                        )
+            finally:
+                conn.close()
+        except Exception:
+            continue
+    return out
 
 
 def _demote_compiled_truth_headings(text: str) -> str:
@@ -2545,33 +2701,54 @@ def _estimate_tokens(text: str) -> int:
     return max(1, math.ceil(len(text) / 4)) if text else 0
 
 
-def _load_recall_node(workspace_dir: str, memory_id: str, scope: str) -> Optional[Dict[str, Any]]:
-    """Load a raw (unwrapped) memory body for recall context, or None."""
+def _load_recall_node(
+    workspace_dir: str,
+    memory_id: str,
+    scope: str,
+    dir_maps: Optional[List[tuple[Path, str, Dict[str, Path]]]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Load a raw (unwrapped) memory body for recall context, or None.
+
+    ``dir_maps`` optionally carries pre-resolved ``(mem_dir, scope,
+    {stem: path})`` triples so batched callers avoid re-resolving scope
+    dirs and re-scanning directories per neighbour.
+    """
     try:
         mid = _sanitize_id(memory_id)
     except Exception:
         return None
-    for mem_dir, sc in _resolve_scope_dirs(workspace_dir, scope):
-        path = _find_existing_memory_file(mem_dir, mid)
-        if path is None:
-            continue
-        try:
-            meta, body = _parse_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
-        except Exception:
-            return None
-        raw_tags = meta.get("tags") or []
-        if isinstance(raw_tags, str):
-            raw_tags = [t.strip() for t in raw_tags.strip("[]").split(",") if t.strip()]
-        return {
-            "id": mid,
-            "title": str(meta.get("title") or mid),
-            "kind": str(meta.get("kind") or "context"),
-            "status": str(meta.get("status") or "active"),
-            "scope": sc,
-            "content": body,
-            "tags": [str(t) for t in raw_tags],
-        }
-    return None
+    hit: Optional[tuple[str, Path]] = None
+    if dir_maps is not None:
+        for _mem_dir, scope_tag, fmap in dir_maps:
+            found = fmap.get(mid)
+            if found is not None:
+                hit = (scope_tag, found)
+                break
+    else:
+        for mem_dir, scope_tag in _resolve_scope_dirs(workspace_dir, scope):
+            found = _find_existing_memory_file(mem_dir, mid)
+            if found is not None:
+                hit = (scope_tag, found)
+                break
+    if hit is None:
+        return None
+    sc, path = hit
+    try:
+        meta, body = _parse_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return None
+    raw_tags = meta.get("tags") or []
+    if isinstance(raw_tags, str):
+        raw_tags = [t.strip() for t in raw_tags.strip("[]").split(",") if t.strip()]
+    return {
+        "id": mid,
+        "title": str(meta.get("title") or mid),
+        "kind": str(meta.get("kind") or "context"),
+        "status": str(meta.get("status") or "active"),
+        "scope": sc,
+        "content": body,
+        "tags": [str(t) for t in raw_tags],
+    }
 
 
 def gather_recall_context(
@@ -2638,23 +2815,47 @@ def gather_recall_context(
                 }
             )
 
+        # Graph expansion prep: resolve scope dirs once, sync each index
+        # once (get_backlinks used to resync every dir per candidate), and
+        # pre-build per-dir stem maps so neighbour loads skip iterdir scans.
+        bl_dirs = _resolve_scope_dirs(workspace_dir, "all" if norm_scope == "local" else norm_scope)
+        search_synced = {d for d, _s in _resolve_scope_dirs(workspace_dir, norm_scope)}
+        for mem_dir, _s in bl_dirs:
+            if mem_dir in search_synced or not mem_dir.is_dir():
+                continue
+            try:
+                sync_memory_index(mem_dir)
+            except Exception:
+                pass
+
+        dir_maps: List[tuple[Path, str, Dict[str, Path]]] = []
+        for mem_dir, sc in _resolve_scope_dirs(workspace_dir, norm_scope):
+            if not mem_dir.is_dir():
+                continue
+            try:
+                fmap = {e.stem: e for e in mem_dir.iterdir() if e.is_file() and e.suffix == ".md"}
+            except Exception:
+                fmap = {}
+            dir_maps.append((mem_dir, sc, fmap))
+
+        backlinks_map = _get_backlinks_batch(bl_dirs, [n["id"] for n in candidates])
+
         neighbours: List[Dict[str, Any]] = []
         for node in list(candidates):
             for target in extract_wikilinks(node["content"]):
                 if target in seen:
                     continue
-                loaded = _load_recall_node(workspace_dir, target, norm_scope)
+                loaded = _load_recall_node(workspace_dir, target, norm_scope, dir_maps)
                 if loaded is None or loaded["status"] != "active":
                     continue
                 seen.add(loaded["id"])
                 loaded["relation"] = "link"
                 neighbours.append(loaded)
-            bl = get_backlinks(workspace_dir=workspace_dir, memory_id=node["id"], scope=norm_scope)
-            for b in bl.get("backlinks") or [] if bl.get("ok") else []:
+            for b in backlinks_map.get(sanitize_for_storage(str(node["id"]).strip()), []):
                 bid = str(b.get("id") or "")
                 if not bid or bid in seen or (b.get("status") or "active") != "active":
                     continue
-                loaded = _load_recall_node(workspace_dir, bid, norm_scope)
+                loaded = _load_recall_node(workspace_dir, bid, norm_scope, dir_maps)
                 if loaded is None:
                     continue
                 seen.add(loaded["id"])

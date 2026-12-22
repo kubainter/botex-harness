@@ -335,6 +335,65 @@ def _read_jsonl(path: Path, strict: bool = False) -> List[Dict[str, Any]]:
         return []
 
 
+_ARCHIVE_CACHE_MAX = 48
+_ARCHIVE_CACHE: Dict[str, tuple[tuple[int, int], List[Dict[str, Any]]]] = {}
+_ARCHIVE_MONTH_RE = re.compile(r"\d{4}-\d{2}")
+
+
+def _read_archive_cached(gz: Path) -> List[Dict[str, Any]]:
+    """Parse a rotated ``.jsonl.gz`` once per (path, mtime_ns, size).
+
+    Archives are immutable rollups; a changed size/mtime invalidates.
+    Returned rows are shallow copies so callers cannot poison the cache.
+    """
+    try:
+        st = gz.stat()
+    except OSError:
+        return []
+    key = str(gz)
+    stamp = (st.st_mtime_ns, st.st_size)
+    cached = _ARCHIVE_CACHE.get(key)
+    if cached is None or cached[0] != stamp:
+        records = _read_jsonl(gz)
+        if len(_ARCHIVE_CACHE) >= _ARCHIVE_CACHE_MAX:
+            _ARCHIVE_CACHE.pop(next(iter(_ARCHIVE_CACHE)))
+        _ARCHIVE_CACHE[key] = (stamp, records)
+        cached = (stamp, records)
+    return [dict(r) for r in cached[1]]
+
+
+def _dedup_analytics_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """First-wins dedup on (task_id, timestamp), order preserved."""
+    seen: set = set()
+    out: List[Dict[str, Any]] = []
+    for r in records:
+        tid = r.get("task_id")
+        ts = r.get("timestamp")
+        # Only dedup rows carrying both identifiers — legacy rows without
+        # either field would all collapse onto the (None, None) key.
+        if tid and ts:
+            key = (tid, ts)
+            if key in seen:
+                continue
+            seen.add(key)
+        out.append(r)
+    return out
+
+
+def _archive_month_key(name: str) -> Optional[str]:
+    """Return the ``YYYY-MM`` encoded in an archive filename, or None."""
+    if not name.endswith(".jsonl.gz"):
+        return None
+    base = name[: -len(".jsonl.gz")]
+    if _ARCHIVE_MONTH_RE.fullmatch(base) is None:
+        return None
+    try:
+        datetime.strptime(base, "%Y-%m")
+    except ValueError:
+        return None
+    return base
+
+
 def load_analytics() -> List[Dict[str, Any]]:
     """Load all run records: monthly archives + legacy .json + live .jsonl.
 
@@ -347,7 +406,7 @@ def load_analytics() -> List[Dict[str, Any]]:
     archive = _ledger_archive_dir()
     if archive.is_dir():
         for gz in sorted(archive.glob("*.jsonl.gz")):
-            records.extend(_read_jsonl(gz))
+            records.extend(_read_archive_cached(gz))
 
     target_file = _cfg_analytics_file()
     if target_file.exists():
@@ -363,21 +422,43 @@ def load_analytics() -> List[Dict[str, Any]]:
         if rot_file.exists():
             records.extend(_read_jsonl(rot_file))
     records.extend(_read_jsonl(live))
+    return _dedup_analytics_records(records)
 
-    seen: set = set()
-    out: List[Dict[str, Any]] = []
-    for r in records:
-        tid = r.get("task_id")
-        ts = r.get("timestamp")
-        # Only dedup rows carrying both identifiers — legacy rows without
-        # either field would all collapse onto the (None, None) key.
-        if tid and ts:
-            key = (tid, ts)
-            if key in seen:
+
+def _load_recent_analytics_for_day(day_prefix: str) -> List[Dict[str, Any]]:
+    """``load_analytics`` bounded to sources that can contain ``day_prefix``.
+
+    ``rotate_analytics_ledger`` names every archive ``YYYY-MM.jsonl.gz``
+    after the single record month it holds, so months strictly earlier
+    than ``day_prefix[:7]`` cannot contain rows for that day and are
+    skipped. Unparseable names, the legacy ``.json``, and live segments
+    are always read; dedup is identical to ``load_analytics``.
+    """
+    month_prefix = str(day_prefix or "")[:7]
+    records: List[Dict[str, Any]] = []
+    archive = _ledger_archive_dir()
+    if archive.is_dir():
+        for gz in sorted(archive.glob("*.jsonl.gz")):
+            month_key = _archive_month_key(gz.name)
+            if month_key is not None and month_key < month_prefix:
                 continue
-            seen.add(key)
-        out.append(r)
-    return out
+            records.extend(_read_archive_cached(gz))
+
+    target_file = _cfg_analytics_file()
+    if target_file.exists():
+        try:
+            data = json.loads(target_file.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                records.extend(r for r in data if isinstance(r, dict))
+        except Exception:
+            pass
+    live = _ledger_jsonl()
+    for rot_suffix in (".rotating", ".rotating2"):
+        rot_file = live.with_suffix(live.suffix + rot_suffix)
+        if rot_file.exists():
+            records.extend(_read_jsonl(rot_file))
+    records.extend(_read_jsonl(live))
+    return _dedup_analytics_records(records)
 
 
 def save_analytics(records: List[Dict[str, Any]]):
@@ -677,7 +758,7 @@ def check_budget_limit(daily_limit_usd: float) -> tuple[bool, float]:
         return False, 0.0
 
     today_str = datetime.now().strftime("%Y-%m-%d")
-    records = load_analytics()
+    records = _load_recent_analytics_for_day(today_str)
     today_spend = sum(
         _effective_record_cost_usd(r)
         for r in records
