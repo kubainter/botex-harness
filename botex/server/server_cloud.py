@@ -191,6 +191,7 @@ from botex.security import (
     sanitize_identifier,
     sanitize_origin_claim,
 )
+from botex.server._scrub import mask_secrets_recursive, mask_stream_chunk
 from botex.server.pwa_gate import (
     GATE_COOKIE,
     GATE_PAGE_HTML,
@@ -362,7 +363,7 @@ def _spawn_bg_task(
 def _broadcast_approval_request(action: PendingAction) -> None:
     """Notify connected WebSockets and live Edge Daemons when an action requires approval."""
     # Zero Data Retention: mask secrets in approval preview and params (CWE-312)
-    masked_action = botex_server.mask_secrets_recursive(action.to_dict())
+    masked_action = mask_secrets_recursive(action.to_dict())
     action_id = str(masked_action.get("id") or masked_action.get("action_id") or "").strip()
     tool_name = str(masked_action.get("tool") or masked_action.get("name") or "akcja").strip()
     _emit_swarm_watch_to_edge(
@@ -394,7 +395,7 @@ default_approval_manager.add_listener(_broadcast_approval_request)
 
 def _broadcast_swarm_event(event_type: str, payload: Dict[str, Any]) -> None:
     """Best-effort fan-out of a realtime swarm event to connected PWA WebSockets and Edge Watch."""
-    masked = botex_server.mask_secrets_recursive(payload)
+    masked = mask_secrets_recursive(payload)
     _maybe_emit_swarm_watch_from_broadcast(event_type, masked if isinstance(masked, dict) else {})
     if not _ACTIVE_WEBSOCKETS:
         return
@@ -2954,7 +2955,7 @@ async def _run_task_worker(task_id: str, req: TaskCreateRequest) -> None:
                 channel_sender_slug=req.channel_sender_slug,
             )
             res["execution_host"] = execution_host_metadata(edge_exec, host_kind="cloud")
-            entry["result_data"] = botex_server.mask_secrets_recursive(res)
+            entry["result_data"] = mask_secrets_recursive(res)
             entry["result"] = mask_secrets(res.get("summary") or res.get("message") or "")
             if res.get("ok"):
                 entry["status"] = "DONE"
@@ -3131,7 +3132,7 @@ async def create_task(
         "task": mask_secrets(req.task),  # ZDR: scrub sensitive tokens
         "origin": _request_origin(request),
         # Original request params (masked) — enables retry/clone from the PWA.
-        "request": botex_server.mask_secrets_recursive(req.model_dump(exclude_none=True)),
+        "request": mask_secrets_recursive(req.model_dump(exclude_none=True)),
         "status": "QUEUED",
         "created_at": time.time(),
         "finished_at": None,
@@ -3365,7 +3366,7 @@ def _public_workspace_freeze(rec: Dict[str, Any]) -> Dict[str, Any]:
 @app.get("/api/edge/freezes")
 async def list_edge_workspace_freezes() -> Dict[str, Any]:
     freezes = await asyncio.to_thread(list_workspace_freezes)
-    public = [botex_server.mask_secrets_recursive(_public_workspace_freeze(rec)) for rec in freezes]
+    public = [mask_secrets_recursive(_public_workspace_freeze(rec)) for rec in freezes]
     return {"freezes": public, "count": len(public)}
 
 
@@ -3391,7 +3392,7 @@ async def operator_unfreeze_edge_workspace(freeze_id: str, request: Request) -> 
     return {
         "ok": True,
         "cleared_by": "operator_pwa",
-        "unfrozen": botex_server.mask_secrets_recursive(_public_workspace_freeze(rec)),
+        "unfrozen": mask_secrets_recursive(_public_workspace_freeze(rec)),
     }
 
 
@@ -3438,7 +3439,7 @@ async def sentinel_unfreeze_verify(
         justification=body.justification,
         edge_probe_fn=_edge_stat_probe_for_freeze,
     )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 # ---------------------------------------------------------------------------
@@ -3451,7 +3452,7 @@ async def list_approvals(task_id: Optional[str] = Query(default=None)) -> Dict[s
     """List pending actions awaiting human operator decision."""
     clean_tid = sanitize_identifier(task_id) if task_id else None
     actions = default_approval_manager.get_pending_actions(task_id=clean_tid)
-    masked_actions = [botex_server.mask_secrets_recursive(a) for a in actions]
+    masked_actions = [mask_secrets_recursive(a) for a in actions]
     return {"pending_actions": masked_actions, "count": len(masked_actions)}
 
 
@@ -3508,7 +3509,7 @@ async def get_memory_projects_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to list memory projects.",
         )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.get("/api/memory")
@@ -3539,7 +3540,7 @@ async def get_memory(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Memory entry '{clean_mid}' not found.",
             )
-        return botex_server.mask_secrets_recursive(res)
+        return mask_secrets_recursive(res)
 
     res = await asyncio.to_thread(
         search_memory,
@@ -3556,7 +3557,7 @@ async def get_memory(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to search memory entries.",
         )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 _TRUSTED_CONSTITUTION_ORIGINS = frozenset({"human", "human-curated", "operator"})
@@ -3665,7 +3666,7 @@ async def post_memory(body: MemorySaveRequest, request: Request) -> Dict[str, An
             await asyncio.to_thread(record_bot_domain_turn, norm_proj)
         except Exception:
             logger.debug("record_bot_domain_turn skipped for project", exc_info=True)
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.delete("/api/memory/{memory_id}")
@@ -3696,7 +3697,7 @@ async def delete_memory_endpoint(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Memory entry '{clean_mid}' not found.",
         )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 # ---------------------------------------------------------------------------
@@ -3708,7 +3709,7 @@ async def delete_memory_endpoint(
 async def get_skills_catalog() -> Dict[str, Any]:
     """List all installed server-side skills in the BoteX Skill Vault."""
     res = await asyncio.to_thread(list_skills)
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.get("/api/skills/{skill_name}")
@@ -3726,7 +3727,7 @@ async def get_skill_detail(skill_name: str) -> Dict[str, Any]:
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Skill '{clean_name}' not found.",
         )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.post("/api/skills")
@@ -3745,7 +3746,7 @@ async def post_install_skill(body: SkillInstallRequest) -> Dict[str, Any]:
     if not res.get("ok"):
         audit_status = res.get("audit_status")
         if audit_status == "REJECT":
-            masked_detail = botex_server.mask_secrets_recursive(
+            masked_detail = mask_secrets_recursive(
                 {"error": res.get("error"), "audit": res.get("audit")}
             )
             raise HTTPException(
@@ -3753,7 +3754,7 @@ async def post_install_skill(body: SkillInstallRequest) -> Dict[str, Any]:
                 detail=masked_detail,
             )
         if audit_status == "SCANNER_ERROR":
-            masked_detail = botex_server.mask_secrets_recursive(
+            masked_detail = mask_secrets_recursive(
                 {
                     "error": res.get("error")
                     or "Skill security scanner failed or timed out. Installation aborted."
@@ -3768,7 +3769,7 @@ async def post_install_skill(body: SkillInstallRequest) -> Dict[str, Any]:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=err_msg,
         )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.delete("/api/skills/{skill_name}")
@@ -3786,7 +3787,7 @@ async def delete_skill_endpoint(skill_name: str) -> Dict[str, Any]:
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Skill '{clean_name}' not found.",
         )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 # ---------------------------------------------------------------------------
@@ -3855,7 +3856,7 @@ async def list_registered_bots(
     """List registered Tethered Bots and active lease count."""
     bots = await asyncio.to_thread(list_bots, namespace=namespace, status=status_filter)
     leases = await asyncio.to_thread(get_active_leases)
-    return botex_server.mask_secrets_recursive(
+    return mask_secrets_recursive(
         {
             "ok": True,
             "schema_version": SWARM_SCHEMA_VERSION,
@@ -3893,7 +3894,7 @@ async def create_or_update_bot(body: BotCreateRequest) -> Dict[str, Any]:
     _broadcast_swarm_event(
         "bot_status", {"slug": res.get("slug"), "status": res.get("status"), "bot": res}
     )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.get("/api/bots/{slug}")
@@ -3912,7 +3913,7 @@ async def get_bot_detail(slug: str) -> Dict[str, Any]:
             detail=f"Bot '{clean_slug}' not found.",
         )
     leases = await asyncio.to_thread(get_active_leases, bot_slug=clean_slug)
-    return botex_server.mask_secrets_recursive({"ok": True, "bot": bot, "leases": leases})
+    return mask_secrets_recursive({"ok": True, "bot": bot, "leases": leases})
 
 
 @app.get("/api/bots/{slug}/brief")
@@ -3943,7 +3944,7 @@ async def get_bot_brief_endpoint(
     etag_hdr = f'"{etag}"' if etag else ""
     if etag and _if_none_match_hits(if_none_match, etag):
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag_hdr})
-    payload = botex_server.mask_secrets_recursive(
+    payload = mask_secrets_recursive(
         {
             "ok": True,
             "namespace": bot["namespace"],
@@ -4034,12 +4035,12 @@ async def put_bot_brief_endpoint(
         if err in ("ETAG_MISMATCH", "CURATOR_SKIPPED_PINNED"):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=botex_server.mask_secrets_recursive(res),
+                detail=mask_secrets_recursive(res),
             )
         if err in ("INJECTION_DETECTED", "BRIEF_TOO_LARGE"):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=botex_server.mask_secrets_recursive(res),
+                detail=mask_secrets_recursive(res),
             )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -4049,7 +4050,7 @@ async def put_bot_brief_endpoint(
     etag_hdr = f'"{etag}"' if etag else ""
     _fanout_brief_result(res)
     return JSONResponse(
-        content=botex_server.mask_secrets_recursive(res),
+        content=mask_secrets_recursive(res),
         headers={"ETag": etag_hdr} if etag_hdr else {},
     )
 
@@ -4086,7 +4087,7 @@ async def refresh_bot_brief_endpoint(
         etag_hdr = f'"{etag}"' if etag else ""
         _fanout_brief_result(res)
         return JSONResponse(
-            content=botex_server.mask_secrets_recursive(res),
+            content=mask_secrets_recursive(res),
             headers={"ETag": etag_hdr} if etag_hdr else {},
         )
     err_code = str(res.get("error") or res.get("status") or "")
@@ -4098,19 +4099,19 @@ async def refresh_bot_brief_endpoint(
     if err_code in ("BOT_INACTIVE", "CURATOR_SKIPPED_PINNED", "ETAG_MISMATCH", "already_running"):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=botex_server.mask_secrets_recursive(res),
+            detail=mask_secrets_recursive(res),
         )
     if err_code == "llm_unavailable":
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=botex_server.mask_secrets_recursive(res),
+            detail=mask_secrets_recursive(res),
         )
     if err_code in ("INJECTION_DETECTED", "EMPTY_BRIEF", "INVALID_BRIEF", "BRIEF_TOO_LARGE"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=botex_server.mask_secrets_recursive(res),
+            detail=mask_secrets_recursive(res),
         )
-    return JSONResponse(content=botex_server.mask_secrets_recursive(res))
+    return JSONResponse(content=mask_secrets_recursive(res))
 
 
 _VALID_FENCE_STATUSES: Dict[str, str] = {
@@ -4251,13 +4252,13 @@ async def renew_swarm_lease_endpoint(body: SwarmLeaseRenewRequest) -> Dict[str, 
         if err_code in ("stale_epoch", "lease_held", "bot_inactive"):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=botex_server.mask_secrets_recursive(res),
+                detail=mask_secrets_recursive(res),
             )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=botex_server.mask_secrets_recursive(res),
+            detail=mask_secrets_recursive(res),
         )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.post("/api/swarm/orders/{order_id}/fence")
@@ -4307,7 +4308,7 @@ async def fence_swarm_order_endpoint(
     if not res.get("ok"):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=botex_server.mask_secrets_recursive(res),
+            detail=mask_secrets_recursive(res),
         )
     _broadcast_swarm_event(
         "work_order_update",
@@ -4318,7 +4319,7 @@ async def fence_swarm_order_endpoint(
             "order": res,
         },
     )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 _ALLOWED_EDGE_CONTROL_ACTIONS = frozenset(
@@ -4458,7 +4459,7 @@ async def dispatch_edge_control_frame(
         return {
             "dispatched": True,
             "request_id": req_id,
-            "reply": botex_server.mask_secrets_recursive(reply),
+            "reply": mask_secrets_recursive(reply),
         }
     except asyncio.TimeoutError:
         return {"dispatched": True, "request_id": req_id, "reason": "ack_timeout"}
@@ -4497,7 +4498,7 @@ async def dispatch_work_order_frame(
     ):
         return {"dispatched": False, "ok": False, "reason": "host_offline"}
 
-    masked_order = botex_server.mask_secrets_recursive(dict(order_payload or {}))
+    masked_order = mask_secrets_recursive(dict(order_payload or {}))
     if isinstance(masked_order, dict):
         masked_order.pop("root", None)
     clean_token = coerce_text(mask_secrets(str(fencing_token or ""))).strip()
@@ -4521,7 +4522,7 @@ async def dispatch_work_order_frame(
     try:
         await session.send_frame(frame, priority=0)
         reply = await asyncio.wait_for(fut, timeout=timeout_s)
-        masked_reply = botex_server.mask_secrets_recursive(reply) if isinstance(reply, dict) else {}
+        masked_reply = mask_secrets_recursive(reply) if isinstance(reply, dict) else {}
         ack_ok = bool(
             isinstance(masked_reply, dict)
             and masked_reply.get("type") == "control_ack"
@@ -4556,7 +4557,7 @@ def _raise_for_order_mutation_error(res: Dict[str, Any]) -> None:
     if err_code == "ORDER_NOT_FOUND":
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=botex_server.mask_secrets_recursive(res),
+            detail=mask_secrets_recursive(res),
         )
     if err_code in (
         "EPOCH_MISMATCH",
@@ -4567,11 +4568,11 @@ def _raise_for_order_mutation_error(res: Dict[str, Any]) -> None:
     ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=botex_server.mask_secrets_recursive(res),
+            detail=mask_secrets_recursive(res),
         )
     raise HTTPException(
         status_code=status.HTTP_400_BAD_REQUEST,
-        detail=botex_server.mask_secrets_recursive(res),
+        detail=mask_secrets_recursive(res),
     )
 
 
@@ -4649,7 +4650,7 @@ async def _transition_order_and_dispatch(
             workspace_id=target_ws or None,
         )
         if control_dispatch.get("reason") == "ack_timeout":
-            return botex_server.mask_secrets_recursive(
+            return mask_secrets_recursive(
                 {
                     "ok": True,
                     "dispatch": "unconfirmed",
@@ -4668,7 +4669,7 @@ async def _transition_order_and_dispatch(
             is_nack = bool(reply.get("type") == "control_nack" or reply.get("ok") is False)
             raise HTTPException(
                 status_code=(status.HTTP_409_CONFLICT if is_nack else status.HTTP_502_BAD_GATEWAY),
-                detail=botex_server.mask_secrets_recursive(
+                detail=mask_secrets_recursive(
                     {
                         "ok": False,
                         "error": "CONTROL_REJECTED" if is_nack else "CONTROL_DISPATCH_FAILED",
@@ -4698,7 +4699,7 @@ async def _transition_order_and_dispatch(
                 "order": updated_order if isinstance(updated_order, dict) else res,
             },
         )
-        return botex_server.mask_secrets_recursive(res)
+        return mask_secrets_recursive(res)
 
     res = await asyncio.to_thread(
         update_work_order_status,
@@ -4743,7 +4744,7 @@ async def _transition_order_and_dispatch(
             "order": order_obj,
         },
     )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 def _finalize_dispatched_work_order_sync(
@@ -4792,7 +4793,7 @@ def _finalize_dispatched_work_order_sync(
             payload["harness_id"] = harness_id
             payload["fence_id"] = fencing_token
             payload["pid"] = pid
-            masked_payload = botex_server.mask_secrets_recursive(payload)
+            masked_payload = mask_secrets_recursive(payload)
             conn.execute(
                 "UPDATE work_orders SET payload_json = ? WHERE order_id = ?;",
                 (
@@ -4895,7 +4896,7 @@ async def list_backlog_endpoint(
         status=str(status_filter or ""),
         limit=limit,
     )
-    return botex_server.mask_secrets_recursive({"ok": True, "items": items, "count": len(items)})
+    return mask_secrets_recursive({"ok": True, "items": items, "count": len(items)})
 
 
 @app.post("/api/backlog", status_code=status.HTTP_201_CREATED)
@@ -4930,7 +4931,7 @@ async def create_backlog_endpoint(
     )
     if not res.get("ok"):
         _raise_backlog_mutation_error(res)
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.patch("/api/backlog/{item_id}")
@@ -4957,7 +4958,7 @@ async def patch_backlog_endpoint(
     res = await asyncio.to_thread(update_backlog_item, item_id, updates)
     if not res.get("ok"):
         _raise_backlog_mutation_error(res)
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.delete("/api/backlog/{item_id}")
@@ -4967,7 +4968,7 @@ async def delete_backlog_endpoint(item_id: str, request: Request) -> Dict[str, A
     res = await asyncio.to_thread(delete_backlog_item, item_id)
     if not res.get("ok"):
         _raise_backlog_mutation_error(res)
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.get("/api/swarm/orders")
@@ -4982,7 +4983,7 @@ async def list_swarm_orders_endpoint(
         bot_slug=bot_slug,
         limit=limit,
     )
-    return botex_server.mask_secrets_recursive({"ok": True, "orders": orders, "count": len(orders)})
+    return mask_secrets_recursive({"ok": True, "orders": orders, "count": len(orders)})
 
 
 @app.post("/api/swarm/orders", status_code=status.HTTP_201_CREATED)
@@ -5031,7 +5032,7 @@ async def create_swarm_order_endpoint(body: SwarmOrderCreateRequest) -> Dict[str
         except Exception as exc:
             res = dict(res)
             res["triage_error"] = coerce_text(mask_secrets(str(exc)))
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 def _triage_and_assign_order_sync(
@@ -5080,7 +5081,7 @@ def _triage_and_assign_order_sync(
                 existing_harness = str(payload.get("target_harness") or "").strip().lower()
                 if resolved_harness and (not existing_harness or existing_harness == "auto"):
                     payload["target_harness"] = resolved_harness
-                masked_payload = botex_server.mask_secrets_recursive(payload)
+                masked_payload = mask_secrets_recursive(payload)
                 conn.execute(
                     "UPDATE work_orders SET bot_slug = ?, payload_json = ? WHERE order_id = ?;",
                     (
@@ -5322,7 +5323,7 @@ async def triage_swarm_order_endpoint(order_id: str) -> Dict[str, Any]:
             detail="Invalid order_id format.",
         )
     res = await _run_swarm_order_triage(clean_order)
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.post("/api/swarm/orders/reconcile")
@@ -5367,7 +5368,7 @@ async def reconcile_swarm_orders_endpoint(
                         "error": str(res.get("error") or res.get("reason") or "update_failed"),
                     }
                 )
-    return botex_server.mask_secrets_recursive(
+    return mask_secrets_recursive(
         {
             "ok": not errors,
             "scanned": len(candidate_ids),
@@ -5415,7 +5416,7 @@ async def get_swarm_order_endpoint(order_id: str) -> Dict[str, Any]:
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"WorkOrder '{clean_order}' not found.",
         )
-    return botex_server.mask_secrets_recursive({"ok": True, "order": order, "events": events})
+    return mask_secrets_recursive({"ok": True, "order": order, "events": events})
 
 
 @app.post("/api/swarm/orders/{order_id}/pause")
@@ -5483,7 +5484,7 @@ async def dispatch_swarm_order_endpoint(
     if not work_orders.can_transition(cur_status, "RUNNING"):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=botex_server.mask_secrets_recursive(
+            detail=mask_secrets_recursive(
                 {
                     "ok": False,
                     "reason": "illegal_transition",
@@ -5557,7 +5558,7 @@ async def dispatch_swarm_order_endpoint(
         err_status = status.HTTP_409_CONFLICT if is_nack else status.HTTP_502_BAD_GATEWAY
         raise HTTPException(
             status_code=err_status,
-            detail=botex_server.mask_secrets_recursive(
+            detail=mask_secrets_recursive(
                 {
                     "ok": False,
                     "error": "DISPATCH_REJECTED" if is_nack else "DISPATCH_GATEWAY_FAILURE",
@@ -5606,7 +5607,7 @@ async def dispatch_swarm_order_endpoint(
             "order": final_res.get("order"),
         },
     )
-    return botex_server.mask_secrets_recursive(final_res)
+    return mask_secrets_recursive(final_res)
 
 
 # ---------------------------------------------------------------------------
@@ -5746,7 +5747,7 @@ def _build_swarm_brief_payload() -> Dict[str, Any]:
     open_channels = int(ch_summary.get("open") or 0)
     recent_channels = list(ch_summary.get("recent") or [])
 
-    body_for_hash: Dict[str, Any] = botex_server.mask_secrets_recursive(
+    body_for_hash: Dict[str, Any] = mask_secrets_recursive(
         {
             "ok": True,
             "swarm": {"host_hint": "", "vault": "scope=global project=swarm (cloud)"},
@@ -5786,7 +5787,7 @@ def _build_swarm_brief_payload() -> Dict[str, Any]:
 async def get_swarm_brief_endpoint() -> Dict[str, Any]:
     """Return the cached day-one Swarm Brief (guardians, constitution, BlackBox, channels)."""
     payload = await asyncio.to_thread(_build_swarm_brief_payload)
-    return botex_server.mask_secrets_recursive(payload)
+    return mask_secrets_recursive(payload)
 
 
 @app.get("/api/swarm/channels")
@@ -5800,9 +5801,7 @@ async def list_swarm_channels_endpoint(
     channels = await asyncio.to_thread(
         list_channels, participant=participant, status=status, limit=limit
     )
-    return botex_server.mask_secrets_recursive(
-        {"ok": True, "channels": channels, "count": len(channels)}
-    )
+    return mask_secrets_recursive({"ok": True, "channels": channels, "count": len(channels)})
 
 
 async def _swarm_vault_recall(topic: str) -> List[Dict[str, Any]]:
@@ -5867,7 +5866,7 @@ async def related_swarm_channels_endpoint(
     norm = " ".join(str(topic).split())
     channels = await asyncio.to_thread(list_channels, topic=norm, limit=10)
     vault = await _swarm_vault_recall(norm)
-    return botex_server.mask_secrets_recursive(
+    return mask_secrets_recursive(
         {
             "ok": True,
             "topic": norm,
@@ -5899,7 +5898,7 @@ async def create_swarm_channel_endpoint(body: SwarmChannelCreateRequest) -> Dict
             if res.get("error") == "CHANNEL_EXISTS"
             else status.HTTP_400_BAD_REQUEST
         )
-        raise HTTPException(status_code=code, detail=botex_server.mask_secrets_recursive(res))
+        raise HTTPException(status_code=code, detail=mask_secrets_recursive(res))
     rel_topic = str(body.topic or "") or str(body.name or "")
     rel_channels = await asyncio.to_thread(list_channels, topic=rel_topic, limit=5)
     rel_channels = [c for c in rel_channels if c.get("channel_id") != res.get("channel_id")]
@@ -5909,7 +5908,7 @@ async def create_swarm_channel_endpoint(body: SwarmChannelCreateRequest) -> Dict
         "vault": rel_vault,
         "count": len(rel_channels) + len(rel_vault),
     }
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.get("/api/swarm/channels/{channel_id}/messages")
@@ -5934,7 +5933,7 @@ async def list_swarm_channel_messages_endpoint(
         before=before,
         after=after,
     )
-    return botex_server.mask_secrets_recursive(
+    return mask_secrets_recursive(
         {"ok": True, "channel_id": clean_chan, "messages": messages, "count": len(messages)}
     )
 
@@ -5969,9 +5968,9 @@ async def post_swarm_channel_message_endpoint(
             code = status.HTTP_403_FORBIDDEN
         else:
             code = status.HTTP_400_BAD_REQUEST
-        raise HTTPException(status_code=code, detail=botex_server.mask_secrets_recursive(res))
+        raise HTTPException(status_code=code, detail=mask_secrets_recursive(res))
     _broadcast_channel_message(clean_chan, res)
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.post("/api/swarm/channels/{channel_id}/finalize")
@@ -5992,7 +5991,7 @@ async def finalize_swarm_channel_endpoint(channel_id: str) -> Dict[str, Any]:
             detail=f"Channel '{clean_chan}' not found.",
         )
     if channel.get("status") == "closed" and channel.get("memory_id"):
-        return botex_server.mask_secrets_recursive(
+        return mask_secrets_recursive(
             {
                 "ok": True,
                 "already": True,
@@ -6010,10 +6009,10 @@ async def finalize_swarm_channel_endpoint(channel_id: str) -> Dict[str, Any]:
             code = status.HTTP_503_SERVICE_UNAVAILABLE
         else:
             code = status.HTTP_400_BAD_REQUEST
-        raise HTTPException(status_code=code, detail=botex_server.mask_secrets_recursive(res))
+        raise HTTPException(status_code=code, detail=mask_secrets_recursive(res))
     updated = await asyncio.to_thread(get_channel, clean_chan)
     _broadcast_swarm_event("channel_update", {"channel_id": clean_chan, "channel": updated or {}})
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.post("/api/bots/{slug}/pause")
@@ -6032,11 +6031,11 @@ async def pause_bot_endpoint(slug: str, request: Request) -> Dict[str, Any]:
             if res.get("error") == "BOT_NOT_FOUND"
             else status.HTTP_409_CONFLICT
         )
-        raise HTTPException(status_code=code, detail=botex_server.mask_secrets_recursive(res))
+        raise HTTPException(status_code=code, detail=mask_secrets_recursive(res))
     _broadcast_swarm_event(
         "bot_status", {"slug": res.get("slug"), "status": res.get("status"), "bot": res}
     )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.post("/api/bots/{slug}/resume")
@@ -6055,11 +6054,11 @@ async def resume_bot_endpoint(slug: str, request: Request) -> Dict[str, Any]:
             if res.get("error") == "BOT_NOT_FOUND"
             else status.HTTP_409_CONFLICT
         )
-        raise HTTPException(status_code=code, detail=botex_server.mask_secrets_recursive(res))
+        raise HTTPException(status_code=code, detail=mask_secrets_recursive(res))
     _broadcast_swarm_event(
         "bot_status", {"slug": res.get("slug"), "status": res.get("status"), "bot": res}
     )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 _VALID_EDGE_WORKSPACE_STATES: Dict[str, str] = {
@@ -6111,7 +6110,7 @@ async def list_edge_host_harnesses_endpoint(
         host_id=clean_host,
         stale_after_s=stale_after_s,
     )
-    return botex_server.mask_secrets_recursive(
+    return mask_secrets_recursive(
         {"ok": True, "host_id": clean_host, "harnesses": harnesses, "count": len(harnesses)}
     )
 
@@ -6144,7 +6143,7 @@ async def list_edge_host_workspaces_endpoint(host_id: str) -> Dict[str, Any]:
                 "last_seen": coerce_text(mask_secrets(str(row.get("last_seen") or ""))).strip(),
             }
         )
-    return botex_server.mask_secrets_recursive(
+    return mask_secrets_recursive(
         {"ok": True, "host_id": clean_host, "workspaces": workspaces, "count": len(workspaces)}
     )
 
@@ -6591,7 +6590,7 @@ async def get_memory_graph(
     """Retrieve full knowledge graph nodes, wikilink edges, and health integrity report."""
     ws = resolve_workspace(workspace_dir)
     res = await asyncio.to_thread(_fetch_memory_graph_sync, ws, scope)
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 def _canvas_side(dx: float, dy: float) -> str:
@@ -6872,7 +6871,7 @@ async def get_memory_canvas(
         )
     ws = resolve_workspace(workspace_dir)
     res = await asyncio.to_thread(_fetch_memory_canvas_sync, ws, scope, clean_mid)
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.get("/api/memory/backlinks")
@@ -6890,7 +6889,7 @@ async def get_memory_backlinks_endpoint(
         )
     ws = resolve_workspace(workspace_dir)
     res = await asyncio.to_thread(get_backlinks, workspace_dir=ws, memory_id=clean_mid, scope=scope)
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 # ---------------------------------------------------------------------------
@@ -6907,7 +6906,7 @@ async def get_curator_status_endpoint(
 
     ws = resolve_workspace(workspace_dir)
     res = get_curator_status(workspace_dir=ws)
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.post("/api/curator/run")
@@ -6927,7 +6926,7 @@ async def trigger_curator_run_endpoint(
         notify_telegram=body.notify_telegram,
         max_batches=1,
     )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 # ---------------------------------------------------------------------------
@@ -6953,7 +6952,7 @@ async def list_truth_proposals_endpoint(
         status=status,
         limit=limit,
     )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.get("/api/truth-proposals/stats")
@@ -6982,7 +6981,7 @@ async def truth_proposals_stats_endpoint(
         float(curator_cfg.get("truth_auto_revoke_rate", 0.5) or 0.5),
     )
     stats["gate"] = gate
-    return botex_server.mask_secrets_recursive(stats)
+    return mask_secrets_recursive(stats)
 
 
 @app.post("/api/truth-proposals/seed-legacy")
@@ -6992,7 +6991,7 @@ async def seed_legacy_truth_proposals_endpoint(body: TruthProposalSeedRequest) -
 
     ws = resolve_workspace(body.workspace_dir)
     res = await asyncio.to_thread(truth_proposals.seed_legacy, workspace_dir=ws, scope=body.scope)
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.post("/api/truth-proposals/{proposal_id}/decide")
@@ -7019,7 +7018,7 @@ async def decide_truth_proposal_endpoint(
             else status.HTTP_400_BAD_REQUEST
         )
         raise HTTPException(status_code=code, detail="Truth proposal decision failed.")
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 # ---------------------------------------------------------------------------
@@ -7137,7 +7136,7 @@ async def get_learning_status_endpoint(
     """Expose real self-improvement loop telemetry: lessons, proposals, ledger, curator."""
     ws = resolve_workspace(workspace_dir)
     res = await asyncio.to_thread(_collect_learning_status_sync, ws)
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 # ---------------------------------------------------------------------------
@@ -7238,7 +7237,7 @@ async def compact_chat_session(
         )
     async with sess.lock:
         res = await compact_session(sess, manual=True)
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.post("/api/chat/sessions/{session_id}/save_to_memory")
@@ -7268,7 +7267,7 @@ async def save_chat_session_to_memory(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Failed to save chat transcript to memory vault.",
         )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 # ---------------------------------------------------------------------------
@@ -7354,7 +7353,7 @@ async def report_blackbox_incident(
         rec.get("actor_agent"),
         rec.get("violation_code"),
     )
-    return botex_server.mask_secrets_recursive({"ok": True, **rec})
+    return mask_secrets_recursive({"ok": True, **rec})
 
 
 @app.get("/api/blackbox/rap-sheet")
@@ -7380,7 +7379,7 @@ async def get_blackbox_rap_sheet(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
-    return botex_server.mask_secrets_recursive(sheet)
+    return mask_secrets_recursive(sheet)
 
 
 # ---------------------------------------------------------------------------
@@ -7441,7 +7440,7 @@ async def post_chat(
                 async for chunk in stream_chat_turn(session, user_input=body.message):
                     seq_num += 1
                     ev_id = f"{session.session_id}_{int(time.time() * 1000)}_{seq_num}"
-                    masked_chunk, carry = botex_server.mask_stream_chunk(chunk, carry)
+                    masked_chunk, carry = mask_stream_chunk(chunk, carry)
                     ev_type = masked_chunk.get("type", "message")
                     _record_sse_event(session.session_id, ev_id, ev_type, masked_chunk)
                     yield ServerSentEvent(
@@ -7602,7 +7601,7 @@ async def chat_websocket(websocket: WebSocket) -> None:
                 async with session.lock:
                     carry = ""
                     async for chunk in stream_chat_turn(session, user_input=content):
-                        masked_chunk, carry = botex_server.mask_stream_chunk(chunk, carry)
+                        masked_chunk, carry = mask_stream_chunk(chunk, carry)
                         await _send_ws_json_safe(websocket, masked_chunk)
     except WebSocketDisconnect:
         pass
@@ -7629,7 +7628,7 @@ async def list_plugins_endpoint(
     local_plugins = [p.to_dict() for p in vault.load_vault_plugins(scope="local")]
     global_plugins = [p.to_dict() for p in vault.load_vault_plugins(scope="global")]
     staged_plugins = [p.to_dict() for p in vault.list_staged_plugins()]
-    return botex_server.mask_secrets_recursive(
+    return mask_secrets_recursive(
         {
             "ok": True,
             "plugins": {
@@ -7667,7 +7666,7 @@ async def resolve_plugin_endpoint(body: PluginResolveRequest) -> Dict[str, Any]:
             status_code=status.HTTP_404_NOT_FOUND,
             detail=coerce_text(mask_secrets(str(res.get("error") or "Resolve failed."))),
         )
-    return botex_server.mask_secrets_recursive(res)
+    return mask_secrets_recursive(res)
 
 
 @app.post("/api/vision/inspect")
@@ -7709,7 +7708,7 @@ async def vision_inspect_endpoint(body: VisionInspectRequest) -> Dict[str, Any]:
         clean_tid = sanitize_identifier(body.task_id) if body.task_id else ""
         if clean_tid:
             res.setdefault("task_id", clean_tid)
-        return botex_server.mask_secrets_recursive(res)
+        return mask_secrets_recursive(res)
     return {"ok": True, "result": coerce_text(mask_secrets(str(res)))}
 
 
@@ -7935,7 +7934,7 @@ async def _run_edge_delegate_worker(
                 skill=skill_name,
                 device_id=sess.device_id,
             )
-            masked_params = botex_server.mask_secrets_recursive(params)
+            masked_params = mask_secrets_recursive(params)
             preview = (
                 f"Remote Skill: {skill_name}\n"
                 f"Device: {sess.device_id} ({sess.workspace_id})\n"
@@ -7993,7 +7992,7 @@ async def _run_edge_delegate_worker(
             task_id=task_id,
         )
         masked_res = (
-            botex_server.mask_secrets_recursive(res)
+            mask_secrets_recursive(res)
             if isinstance(res, dict)
             else {"ok": False, "error": "Invalid response from edge device."}
         )
@@ -8125,7 +8124,7 @@ async def delegate_to_edge_device(body: EdgeDelegateRequest) -> Dict[str, Any]:
         "workspace_id": sess.workspace_id,
         "skill": clean_skill,
         "sha256": policy_sha,
-        "request": botex_server.mask_secrets_recursive(body.model_dump(exclude_none=True)),
+        "request": mask_secrets_recursive(body.model_dump(exclude_none=True)),
         "status": "QUEUED",
         "created_at": time.time(),
         "finished_at": None,
@@ -8869,11 +8868,7 @@ async def edge_bridge_websocket(websocket: WebSocket) -> None:
                 ev_kind = coerce_text(mask_secrets(str(frame.get("kind") or ""))).strip()[:64]
                 ev_ts = coerce_text(mask_secrets(str(frame.get("ts") or ""))).strip()[:64] or None
                 raw_data = frame.get("data")
-                masked_data = (
-                    botex_server.mask_secrets_recursive(raw_data)
-                    if isinstance(raw_data, dict)
-                    else {}
-                )
+                masked_data = mask_secrets_recursive(raw_data) if isinstance(raw_data, dict) else {}
                 if isinstance(masked_data, dict):
                     masked_data.pop("root", None)
                 if ev_order_id and ev_kind and seq_val is not None:
@@ -8945,7 +8940,7 @@ async def edge_bridge_websocket(websocket: WebSocket) -> None:
                             "seq": ev_res["seq"],
                             "kind": ev_res["kind"],
                             "ts": ev_res["ts"],
-                            "data": botex_server.mask_secrets_recursive(ev_res.get("data") or {}),
+                            "data": mask_secrets_recursive(ev_res.get("data") or {}),
                         }
                         if str(ev_res["kind"]).lower() in ("exited", "completed", "done"):
                             masked_event["verification_pending"] = True
