@@ -1428,6 +1428,105 @@ def _loopback_host_allowed(host_hdr: str, port: int) -> bool:
     return normalized in {f"127.0.0.1:{int(port)}", f"localhost:{int(port)}"}
 
 
+async def _read_and_auth_loopback_request(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    *,
+    bound_port: int,
+    expected_token: str,
+    write_http: Any,
+    handle_json_line: Any,
+) -> Optional[tuple[str, str, Dict[str, List[str]], Dict[str, str], Dict[str, Any]]]:
+    """Validate peer, headers, Host, Origin, token, and body for loopback IPC."""
+    peer = writer.get_extra_info("peername")
+    peer_ip = str(peer[0]) if isinstance(peer, tuple) and peer else ""
+    if peer_ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        await write_http(writer, 403, {"ok": False, "error": "forbidden_non_loopback"})
+        return None
+
+    max_line_bytes = 8192
+    max_headers = 64
+    first_line = await asyncio.wait_for(reader.readline(), timeout=5.0)
+    if not first_line:
+        return None
+    if len(first_line) > max_line_bytes:
+        await write_http(writer, 413, {"ok": False, "error": "request_line_too_long"})
+        return None
+    line_str = first_line.decode("utf-8", errors="replace").strip()
+
+    # Support raw JSON-line IPC as well as minimal HTTP/1.1 requests.
+    if line_str.startswith("{"):
+        await handle_json_line(line_str, writer)
+        return None
+
+    parts = line_str.split()
+    method = parts[0].upper() if parts else "GET"
+    path = parts[1] if len(parts) > 1 else "/status"
+    headers: Dict[str, str] = {}
+    header_count = 0
+    while True:
+        hline = await asyncio.wait_for(reader.readline(), timeout=5.0)
+        if len(hline) > max_line_bytes:
+            await write_http(writer, 413, {"ok": False, "error": "header_line_too_long"})
+            return None
+        if not hline or hline in (b"\r\n", b"\n"):
+            break
+        header_count += 1
+        if header_count > max_headers:
+            await write_http(writer, 413, {"ok": False, "error": "too_many_headers"})
+            return None
+        hstr = hline.decode("utf-8", errors="replace").strip()
+        if ":" in hstr:
+            hk, hv = hstr.split(":", 1)
+            headers[hk.strip().lower()] = hv.strip()
+
+    # F3: DNS-rebinding guard — Host must be exactly the bound loopback.
+    if not _loopback_host_allowed(headers.get("host", ""), int(bound_port or 0)):
+        await write_http(writer, 403, {"ok": False, "error": "forbidden_host_header"})
+        return None
+
+    origin = headers.get("origin", "").strip()
+    if origin:
+        parsed_orig = urllib.parse.urlparse(origin)
+        if parsed_orig.hostname not in ("127.0.0.1", "localhost"):
+            await write_http(writer, 403, {"ok": False, "error": "forbidden_origin"})
+            return None
+
+    provided_tok = headers.get("x-loopback-token", "").strip()
+    if not provided_tok:
+        auth_hdr = headers.get("authorization", "").strip()
+        if auth_hdr.lower().startswith("bearer "):
+            provided_tok = auth_hdr[7:].strip()
+
+    # F7: constant-time token check on ALL loopback routes.
+    if not expected_token or not secrets.compare_digest(provided_tok, expected_token):
+        await write_http(writer, 401, {"ok": False, "error": "unauthorized_loopback_token"})
+        return None
+
+    try:
+        content_len = int(headers.get("content-length") or 0)
+    except (ValueError, TypeError):
+        await write_http(writer, 400, {"ok": False, "error": "invalid_content_length"})
+        return None
+    if content_len < 0 or content_len > 65536:
+        await write_http(writer, 413, {"ok": False, "error": "body_too_large"})
+        return None
+
+    body_obj: Dict[str, Any] = {}
+    if content_len > 0:
+        raw_body = await asyncio.wait_for(reader.readexactly(content_len), timeout=5.0)
+        try:
+            parsed_body = json.loads(raw_body.decode("utf-8", errors="replace"))
+            if isinstance(parsed_body, dict):
+                body_obj = parsed_body
+        except json.JSONDecodeError:
+            pass
+
+    path_only, _, query_str = path.partition("?")
+    query = urllib.parse.parse_qs(query_str)
+    return method, path_only, query, headers, body_obj
+
+
 @dataclass
 class EdgeCapabilities:
     """Local capability ceiling advertised to and enforced against the cloud."""
@@ -3157,122 +3256,19 @@ class EdgeRunner:
         writer: asyncio.StreamWriter,
     ) -> None:
         try:
-            peer = writer.get_extra_info("peername")
-            peer_ip = str(peer[0]) if isinstance(peer, tuple) and peer else ""
-            if peer_ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
-                await self._write_loopback_http(
-                    writer,
-                    403,
-                    {"ok": False, "error": "forbidden_non_loopback"},
-                )
+            parsed = await _read_and_auth_loopback_request(
+                reader,
+                writer,
+                bound_port=int(self._loopback_port or 0),
+                expected_token=self._loopback_token,
+                write_http=self._write_loopback_http,
+                handle_json_line=self._handle_loopback_json_line,
+            )
+            if parsed is None:
                 return
+            method, path_only, _query, _headers, body_obj = parsed
 
-            max_line_bytes = 8192
-            max_headers = 64
-            first_line = await asyncio.wait_for(reader.readline(), timeout=5.0)
-            if not first_line:
-                return
-            if len(first_line) > max_line_bytes:
-                await self._write_loopback_http(
-                    writer,
-                    413,
-                    {"ok": False, "error": "request_line_too_long"},
-                )
-                return
-            line_str = first_line.decode("utf-8", errors="replace").strip()
-
-            # Support raw JSON-line IPC as well as minimal HTTP/1.1 requests.
-            if line_str.startswith("{"):
-                await self._handle_loopback_json_line(line_str, writer)
-                return
-
-            parts = line_str.split()
-            method = parts[0].upper() if parts else "GET"
-            path = parts[1] if len(parts) > 1 else "/status"
-            headers: Dict[str, str] = {}
-            header_count = 0
-            while True:
-                hline = await asyncio.wait_for(reader.readline(), timeout=5.0)
-                if len(hline) > max_line_bytes:
-                    await self._write_loopback_http(
-                        writer,
-                        413,
-                        {"ok": False, "error": "header_line_too_long"},
-                    )
-                    return
-                if not hline or hline in (b"\r\n", b"\n"):
-                    break
-                header_count += 1
-                if header_count > max_headers:
-                    await self._write_loopback_http(
-                        writer,
-                        413,
-                        {"ok": False, "error": "too_many_headers"},
-                    )
-                    return
-                hstr = hline.decode("utf-8", errors="replace").strip()
-                if ":" in hstr:
-                    hk, hv = hstr.split(":", 1)
-                    headers[hk.strip().lower()] = hv.strip()
-
-            # F3: DNS-rebinding guard — Host must be exactly the bound loopback.
-            if not _loopback_host_allowed(headers.get("host", ""), int(self._loopback_port or 0)):
-                await self._write_loopback_http(
-                    writer,
-                    403,
-                    {"ok": False, "error": "forbidden_host_header"},
-                )
-                return
-
-            origin = headers.get("origin", "").strip()
-            if origin:
-                parsed_orig = urllib.parse.urlparse(origin)
-                if parsed_orig.hostname not in ("127.0.0.1", "localhost"):
-                    await self._write_loopback_http(
-                        writer,
-                        403,
-                        {"ok": False, "error": "forbidden_origin"},
-                    )
-                    return
-
-            provided_tok = headers.get("x-loopback-token", "").strip()
-            if not provided_tok:
-                auth_hdr = headers.get("authorization", "").strip()
-                if auth_hdr.lower().startswith("bearer "):
-                    provided_tok = auth_hdr[7:].strip()
-
-            if not self._loopback_token or not secrets.compare_digest(
-                provided_tok, self._loopback_token
-            ):
-                await self._write_loopback_http(
-                    writer,
-                    401,
-                    {"ok": False, "error": "unauthorized_loopback_token"},
-                )
-                return
-
-            content_len = int(headers.get("content-length") or 0)
-            if content_len > 65536:
-                await self._write_loopback_http(
-                    writer,
-                    413,
-                    {"ok": False, "error": "body_too_large"},
-                )
-                return
-            body_obj: Dict[str, Any] = {}
-            if content_len > 0:
-                raw_body = await asyncio.wait_for(
-                    reader.readexactly(content_len),
-                    timeout=5.0,
-                )
-                try:
-                    parsed_body = json.loads(raw_body.decode("utf-8", errors="replace"))
-                    if isinstance(parsed_body, dict):
-                        body_obj = parsed_body
-                except json.JSONDecodeError:
-                    pass
-
-            if path.startswith("/status") or (method == "GET" and path == "/"):
+            if path_only.startswith("/status") or (method == "GET" and path_only == "/"):
                 await self._write_loopback_http(
                     writer,
                     200,
@@ -3288,7 +3284,7 @@ class EdgeRunner:
                 )
                 return
 
-            if method == "POST" and path.startswith("/control"):
+            if method == "POST" and path_only.startswith("/control"):
                 frame = body_obj.get("frame")
                 ftype = (
                     str(frame.get("type") or "").strip().lower() if isinstance(frame, dict) else ""
@@ -4819,109 +4815,17 @@ class EdgeHostDaemon:
         writer: asyncio.StreamWriter,
     ) -> None:
         try:
-            peer = writer.get_extra_info("peername")
-            peer_ip = str(peer[0]) if isinstance(peer, tuple) and peer else ""
-            if peer_ip not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
-                await _write_loopback_http_response(
-                    writer, 403, {"ok": False, "error": "forbidden_non_loopback"}
-                )
+            parsed = await _read_and_auth_loopback_request(
+                reader,
+                writer,
+                bound_port=int(self._loopback_port_bound or 0),
+                expected_token=self._loopback_token,
+                write_http=_write_loopback_http_response,
+                handle_json_line=self._handle_loopback_json_line,
+            )
+            if parsed is None:
                 return
-
-            max_line_bytes = 8192
-            max_headers = 64
-            first_line = await asyncio.wait_for(reader.readline(), timeout=5.0)
-            if not first_line:
-                return
-            if len(first_line) > max_line_bytes:
-                await _write_loopback_http_response(
-                    writer, 413, {"ok": False, "error": "request_line_too_long"}
-                )
-                return
-            line_str = first_line.decode("utf-8", errors="replace").strip()
-
-            if line_str.startswith("{"):
-                await self._handle_loopback_json_line(line_str, writer)
-                return
-
-            parts = line_str.split()
-            method = parts[0].upper() if parts else "GET"
-            path = parts[1] if len(parts) > 1 else "/status"
-            headers: Dict[str, str] = {}
-            header_count = 0
-            while True:
-                hline = await asyncio.wait_for(reader.readline(), timeout=5.0)
-                if len(hline) > max_line_bytes:
-                    await _write_loopback_http_response(
-                        writer, 413, {"ok": False, "error": "header_line_too_long"}
-                    )
-                    return
-                if not hline or hline in (b"\r\n", b"\n"):
-                    break
-                header_count += 1
-                if header_count > max_headers:
-                    await _write_loopback_http_response(
-                        writer, 413, {"ok": False, "error": "too_many_headers"}
-                    )
-                    return
-                hstr = hline.decode("utf-8", errors="replace").strip()
-                if ":" in hstr:
-                    hk, hv = hstr.split(":", 1)
-                    headers[hk.strip().lower()] = hv.strip()
-
-            # F3: DNS-rebinding guard — Host must be exactly the bound loopback.
-            if not _loopback_host_allowed(
-                headers.get("host", ""), int(self._loopback_port_bound or 0)
-            ):
-                await _write_loopback_http_response(
-                    writer, 403, {"ok": False, "error": "forbidden_host_header"}
-                )
-                return
-
-            origin = headers.get("origin", "").strip()
-            if origin:
-                parsed_orig = urllib.parse.urlparse(origin)
-                if parsed_orig.hostname not in ("127.0.0.1", "localhost"):
-                    await _write_loopback_http_response(
-                        writer, 403, {"ok": False, "error": "forbidden_origin"}
-                    )
-                    return
-
-            provided_tok = headers.get("x-loopback-token", "").strip()
-            if not provided_tok:
-                auth_hdr = headers.get("authorization", "").strip()
-                if auth_hdr.lower().startswith("bearer "):
-                    provided_tok = auth_hdr[7:].strip()
-
-            # F7: constant-time token check on ALL loopback routes.
-            if not self._loopback_token or not secrets.compare_digest(
-                provided_tok, self._loopback_token
-            ):
-                await _write_loopback_http_response(
-                    writer, 401, {"ok": False, "error": "unauthorized_loopback_token"}
-                )
-                return
-
-            content_len = int(headers.get("content-length") or 0)
-            if content_len > 65536:
-                await _write_loopback_http_response(
-                    writer, 413, {"ok": False, "error": "body_too_large"}
-                )
-                return
-            body_obj: Dict[str, Any] = {}
-            if content_len > 0:
-                raw_body = await asyncio.wait_for(
-                    reader.readexactly(content_len),
-                    timeout=5.0,
-                )
-                try:
-                    parsed_body = json.loads(raw_body.decode("utf-8", errors="replace"))
-                    if isinstance(parsed_body, dict):
-                        body_obj = parsed_body
-                except json.JSONDecodeError:
-                    pass
-
-            path_only, _, query_str = path.partition("?")
-            query = urllib.parse.parse_qs(query_str)
+            method, path_only, query, headers, body_obj = parsed
 
             if path_only.startswith("/status") or (method == "GET" and path_only == "/"):
                 await _write_loopback_http_response(
