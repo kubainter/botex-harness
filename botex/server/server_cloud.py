@@ -217,6 +217,7 @@ START_TIME: float = time.time()
 
 # Shared reference to task repository in server
 _TASKS: Dict[str, Dict[str, Any]] = botex_server._TASKS
+_TERMINAL_TASK_STATUSES = botex_server._TERMINAL_TASK_STATUSES
 
 
 def _save_task_persistent(task_id: str, entry: Dict[str, Any], workspace_dir: str = "") -> None:
@@ -2951,7 +2952,12 @@ async def _run_task_worker(task_id: str, req: TaskCreateRequest) -> None:
             res["execution_host"] = execution_host_metadata(edge_exec, host_kind="cloud")
             entry["result_data"] = botex_server.mask_secrets_recursive(res)
             entry["result"] = mask_secrets(res.get("summary") or res.get("message") or "")
-            entry["status"] = "DONE" if res.get("ok") else res.get("status", "FAILED")
+            if res.get("ok"):
+                entry["status"] = "DONE"
+            elif res.get("status") == "CANCELLED":
+                entry["status"] = "CANCELLED"
+            else:
+                entry["status"] = "FAILED"
             _note_provider_result(provider_name, res)
     except asyncio.CancelledError:
         entry["status"] = "CANCELLED"
@@ -3173,7 +3179,7 @@ async def list_tasks(
     tasks = []
     for tid, entry in list(merged.items()):
         status = entry.get("status")
-        terminal = status in {"DONE", "FAILED", "CANCELLED"}
+        terminal = status in _TERMINAL_TASK_STATUSES
         if uncollected_only and (not terminal or entry.get("collected") is True):
             continue
         if origin and entry.get("origin") != origin:
@@ -3213,10 +3219,7 @@ async def get_task(task_id: str, request: Request) -> Dict[str, Any]:
     if clean_tid not in _TASKS:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     entry = _TASKS[clean_tid]
-    if (
-        entry.get("status") in {"DONE", "FAILED", "CANCELLED"}
-        and entry.get("collected") is not True
-    ):
+    if entry.get("status") in _TERMINAL_TASK_STATUSES and entry.get("collected") is not True:
         # Mark only as the terminal payload is actually returned.
         entry["collected"] = True
         entry["collected_at"] = time.time()
@@ -3270,7 +3273,7 @@ async def cancel_task(task_id: str) -> Dict[str, Any]:
     entry = _TASKS[clean_tid]
 
     current_status = entry.get("status")
-    if current_status in {"DONE", "FAILED", "CANCELLED"}:
+    if current_status in _TERMINAL_TASK_STATUSES:
         return {
             "ok": False,
             "task_id": clean_tid,

@@ -536,7 +536,9 @@ def test_worker_rate_limited_result_opens_cooldown(client):
             "/api/tasks",
             json={"task": "t", "mode": "readonly", "provider": "openrouter-free"},
         )
-        assert _wait_terminal(client, resp.json()["task_id"]) == "API_ERROR"
+        task_id = resp.json()["task_id"]
+        assert _wait_terminal(client, task_id) == "FAILED"
+        assert client.get(f"/api/tasks/{task_id}").json()["result_data"]["status"] == "API_ERROR"
     lim.report_limited.assert_called_once_with("openrouter-free", retry_after_s=None)
 
 
