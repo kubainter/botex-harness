@@ -15,7 +15,6 @@ import logging
 import math
 import os
 import re
-import shutil
 import sqlite3
 import tempfile
 import threading
@@ -718,37 +717,6 @@ def reset_memory_index_cache() -> None:
         _THREAD_CONNS.conns.clear()
 
 
-# On Windows, wrap shutil.rmtree to automatically release open SQLite file locks
-# if a directory containing a pooled database is being deleted (e.g. TemporaryDirectory in tests).
-_orig_rmtree = shutil.rmtree
-
-
-def _safe_rmtree(path: Any, *args: Any, **kwargs: Any) -> Any:
-    try:
-        resolved = str(Path(path).resolve())
-        with _CONNS_LOCK:
-            conns = list(_ALL_CONNS)
-        for c in conns:
-            db_p = getattr(c, "_db_path", None)
-            if db_p and (db_p == resolved or db_p.startswith(resolved + os.sep)):
-                try:
-                    c.force_close()
-                except Exception:
-                    pass
-                with _CONNS_LOCK:
-                    _ALL_CONNS.discard(c)
-                with _SCHEMA_LOCK:
-                    _SCHEMA_READY.discard(db_p)
-                if hasattr(_THREAD_CONNS, "conns"):
-                    _THREAD_CONNS.conns.pop(db_p, None)
-    except Exception:
-        pass
-    return _orig_rmtree(path, *args, **kwargs)
-
-
-shutil.rmtree = _safe_rmtree
-
-
 def _sanitize_fts_query(q: str) -> str:
     """Convert raw text to safe FTS5 OR-match prefix tokens.
 
@@ -1051,8 +1019,16 @@ def save_memory(
         if timeline:
             metadata["timeline"] = [str(item) for item in timeline]
 
-        # Final barrier: the serialized document is sanitized again before the file sink.
-        full_text = sanitize_for_storage(_serialize_frontmatter(metadata, masked_content))
+        # Final barrier: the serialized frontmatter is sanitized again before the
+        # file sink; the body was already sanitized above, so appending it
+        # verbatim keeps the write to one sanitize pass over the document.
+        # `_serialize_frontmatter(metadata, "")` ends "---\n\n\n"; trimming the
+        # last newline yields exactly the document header before the body.
+        full_text = (
+            sanitize_for_storage(_serialize_frontmatter(metadata, "")[:-1])
+            + masked_content.rstrip()
+            + "\n"
+        )
         # codeql[py/clear-text-storage-sensitive-data]
         file_path.write_text(
             full_text, encoding="utf-8"

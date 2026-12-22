@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import socket
 import tempfile
 from typing import Any
@@ -163,3 +164,32 @@ def reset_circuit_breaker_state():
     reset_circuit_breaker()
     yield
     reset_circuit_breaker()
+
+
+# On Windows a pooled SQLite connection keeps its .db file locked, so deleting
+# a directory that held one (e.g. TemporaryDirectory/tmp_path teardown) fails.
+# Tests wrap shutil.rmtree to release the pools first; production modules must
+# not install this side-effect at import time.
+if not getattr(shutil.rmtree, "_botex_test_safe", False):
+    _orig_rmtree = shutil.rmtree
+
+    def _close_pooled_dbs() -> None:
+        try:
+            from botex import memory as _mem
+
+            _mem.close_index_dbs()
+        except Exception:
+            pass
+        try:
+            from botex.core import swarm_store as _swarm
+
+            _swarm.close_swarm_store_dbs()
+        except Exception:
+            pass
+
+    def _safe_rmtree(path: Any, *args: Any, **kwargs: Any) -> Any:
+        _close_pooled_dbs()
+        return _orig_rmtree(path, *args, **kwargs)
+
+    _safe_rmtree._botex_test_safe = True  # type: ignore[attr-defined]
+    shutil.rmtree = _safe_rmtree

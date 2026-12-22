@@ -82,10 +82,12 @@ def test_benchmarks_atomic_cache_and_stale_fallback(
     }
 
     mock_resp = MagicMock()
-    mock_resp.read.return_value = json.dumps(mock_payload).encode("utf-8")
-    mock_resp.__enter__.return_value = mock_resp
+    mock_resp.json.return_value = mock_payload
+    mock_resp.raise_for_status.return_value = None
+    mock_client = MagicMock()
+    mock_client.get.return_value = mock_resp
 
-    with patch("urllib.request.urlopen", return_value=mock_resp):
+    with patch("botex.providers.http_pool.get_sync_client", return_value=mock_client):
         data = fetch_openrouter_benchmarks(cache_ttl_hours=24.0)
         assert "anthropic/claude-3.5-sonnet" in data
         assert data["anthropic/claude-3.5-sonnet"]["coding_index"] == 82.5
@@ -93,8 +95,10 @@ def test_benchmarks_atomic_cache_and_stale_fallback(
 
     assert cache_file.is_file()
 
-    # 2. Verify cache hit without calling urlopen
-    with patch("urllib.request.urlopen", side_effect=RuntimeError("Should not be called")):
+    # 2. Verify cache hit without calling the http pool client
+    boom_client = MagicMock()
+    boom_client.get.side_effect = RuntimeError("Should not be called")
+    with patch("botex.providers.http_pool.get_sync_client", return_value=boom_client):
         cached = fetch_openrouter_benchmarks(cache_ttl_hours=24.0)
         assert cached == data
 
@@ -105,7 +109,9 @@ def test_benchmarks_atomic_cache_and_stale_fallback(
 
     os.utime(cache_file, (old_time, old_time))
 
-    with patch("urllib.request.urlopen", side_effect=Exception("Network error 429")):
+    fail_client = MagicMock()
+    fail_client.get.side_effect = Exception("Network error 429")
+    with patch("botex.providers.http_pool.get_sync_client", return_value=fail_client):
         stale = fetch_openrouter_benchmarks(cache_ttl_hours=24.0)
         assert "anthropic/claude-3.5-sonnet" in stale
 
@@ -148,10 +154,12 @@ def test_recommend_models_with_recipe_weights(tmp_path: Path, monkeypatch: pytes
     }
 
     mock_resp = MagicMock()
-    mock_resp.read.return_value = json.dumps(models_payload).encode("utf-8")
-    mock_resp.__enter__.return_value = mock_resp
+    mock_resp.json.return_value = models_payload
+    mock_resp.raise_for_status.return_value = None
+    mock_client = MagicMock()
+    mock_client.get.return_value = mock_resp
 
-    with patch("urllib.request.urlopen", return_value=mock_resp):
+    with patch("botex.providers.http_pool.get_sync_client", return_value=mock_client):
         # 1. Recommend for ui-craftsman recipe
         rec_ui = get_recommended_models(task_type="coding", recipe="ui-craftsman")
         assert len(rec_ui) > 0
@@ -188,10 +196,12 @@ def test_cloud_endpoints_recipes_and_recommendations():
         ]
     }
     mock_resp = MagicMock()
-    mock_resp.read.return_value = json.dumps(mock_models).encode("utf-8")
-    mock_resp.__enter__.return_value = mock_resp
+    mock_resp.json.return_value = mock_models
+    mock_resp.raise_for_status.return_value = None
+    mock_client = MagicMock()
+    mock_client.get.return_value = mock_resp
 
-    with patch("urllib.request.urlopen", return_value=mock_resp):
+    with patch("botex.providers.http_pool.get_sync_client", return_value=mock_client):
         rec_resp = client.get("/api/models/recommended?recipe=ui-craftsman&task_type=coding")
         assert rec_resp.status_code == 200
         recs = rec_resp.json()

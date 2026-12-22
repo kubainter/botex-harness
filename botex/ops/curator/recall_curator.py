@@ -40,7 +40,6 @@ import os
 import re
 import socket
 import time
-import urllib.request
 import weakref
 from collections import OrderedDict
 from typing import Any, Callable, Coroutine, Dict, List, Optional
@@ -183,21 +182,21 @@ def _ollama_native_base() -> str:
 
 
 def _get_json(url: str, timeout_s: float) -> dict:
-    """Synchronous JSON GET (run via asyncio.to_thread by callers)."""
-    with urllib.request.urlopen(url, timeout=timeout_s) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    """Synchronous JSON GET via shared httpx2 pool (run via asyncio.to_thread by callers)."""
+    from botex.providers.http_pool import get_sync_client
+
+    resp = get_sync_client().get(url, timeout=timeout_s)
+    resp.raise_for_status()
+    return resp.json()
 
 
 def _post_json(url: str, payload: dict, timeout_s: float) -> dict:
-    """Synchronous JSON POST (run via asyncio.to_thread by callers)."""
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    """Synchronous JSON POST via shared httpx2 pool (run via asyncio.to_thread by callers)."""
+    from botex.providers.http_pool import get_sync_client
+
+    resp = get_sync_client().post(url, json=payload, timeout=timeout_s)
+    resp.raise_for_status()
+    return resp.json()
 
 
 def _normalize_ollama_tag(name: str) -> str:

@@ -192,6 +192,22 @@ class FakeUrlopenResponse:
         pass
 
 
+class FakeSyncClient:
+    """Mock for botex.providers.http_pool.get_sync_client() pooled client."""
+
+    def __init__(self, data: bytes = b"", exc: Optional[Exception] = None) -> None:
+        self._payload = json.loads(data.decode("utf-8")) if data else None
+        self._exc = exc
+
+    def get(self, url: str, headers: Any = None, timeout: Any = None) -> Any:
+        if self._exc is not None:
+            raise self._exc
+        resp = MagicMock()
+        resp.json.return_value = self._payload
+        resp.raise_for_status.return_value = None
+        return resp
+
+
 def make_test_catalog_payload() -> Dict[str, Any]:
     """Sample OpenRouter /api/v1/models response payload."""
     return {
@@ -448,7 +464,10 @@ def test_m5_rec_01_recommend_models_with_denylist_filtering():
     cfg["engine"]["denylist"] = ["qwen/*", "deepseek/*"]
     dfilter = DenylistFilter(cfg)
 
-    with patch("urllib.request.urlopen", return_value=FakeUrlopenResponse(catalog_bytes)):
+    with patch(
+        "botex.providers.http_pool.get_sync_client",
+        return_value=FakeSyncClient(catalog_bytes),
+    ):
         recs = get_recommended_models(
             task_type="coding",
             limit=5,
@@ -466,7 +485,10 @@ def test_m5_rec_02_recommend_models_require_tools_parameter():
     """Verify get_recommended_models filters models lacking tool-calling capability."""
     catalog_bytes = json.dumps(make_test_catalog_payload()).encode("utf-8")
 
-    with patch("urllib.request.urlopen", return_value=FakeUrlopenResponse(catalog_bytes)):
+    with patch(
+        "botex.providers.http_pool.get_sync_client",
+        return_value=FakeSyncClient(catalog_bytes),
+    ):
         recs = get_recommended_models(
             task_type="coding",
             limit=10,
@@ -481,8 +503,8 @@ def test_m5_rec_02_recommend_models_require_tools_parameter():
 def test_m5_rec_03_recommend_models_upstream_error_resilience():
     """Verify get_recommended_models returns structured error object on network failure."""
     with patch(
-        "urllib.request.urlopen",
-        side_effect=urllib.error.URLError("Simulated connection timeout"),
+        "botex.providers.http_pool.get_sync_client",
+        return_value=FakeSyncClient(exc=urllib.error.URLError("Simulated connection timeout")),
     ):
         recs = get_recommended_models(task_type="coding")
 
@@ -496,7 +518,10 @@ async def test_m5_rec_04_server_mcp_tool_recommend_models_returns_valid_json():
     """Verify server.py recommend_models MCP tool returns JSON string formatted properly."""
     catalog_bytes = json.dumps(make_test_catalog_payload()).encode("utf-8")
 
-    with patch("urllib.request.urlopen", return_value=FakeUrlopenResponse(catalog_bytes)):
+    with patch(
+        "botex.providers.http_pool.get_sync_client",
+        return_value=FakeSyncClient(catalog_bytes),
+    ):
         raw_json = await server.recommend_models(task_type="coding", limit=3)
 
     parsed = json.loads(raw_json)

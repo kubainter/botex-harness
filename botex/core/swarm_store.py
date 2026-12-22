@@ -15,9 +15,7 @@ import hashlib
 import json
 import logging
 import math
-import os
 import re
-import shutil
 import sqlite3
 import threading
 import time
@@ -489,37 +487,6 @@ def close_swarm_store_dbs() -> None:
         _SWARM_SCHEMA_READY.clear()
     if hasattr(_SWARM_CONNS, "conns"):
         _SWARM_CONNS.conns.clear()
-
-
-# On Windows, wrap shutil.rmtree to release pooled SQLite file locks when a
-# directory holding a swarm store is deleted (e.g. TemporaryDirectory in tests).
-if not getattr(shutil.rmtree, "_botex_swarm_safe", False):
-    _orig_rmtree = shutil.rmtree
-
-    def _safe_rmtree(path: Any, *args: Any, **kwargs: Any) -> Any:
-        try:
-            resolved = str(Path(path).resolve())
-            with _SWARM_LOCK:
-                conns = list(_ALL_SWARM_CONNS)
-            for c in conns:
-                db_p = getattr(c, "_db_path", None)
-                if db_p and (db_p == resolved or db_p.startswith(resolved + os.sep)):
-                    try:
-                        c.force_close()
-                    except Exception:
-                        pass
-                    with _SWARM_LOCK:
-                        _ALL_SWARM_CONNS.discard(c)
-                    with _SWARM_SCHEMA_LOCK:
-                        _SWARM_SCHEMA_READY.discard(db_p)
-                    if hasattr(_SWARM_CONNS, "conns"):
-                        _SWARM_CONNS.conns.pop(db_p, None)
-        except Exception:
-            pass
-        return _orig_rmtree(path, *args, **kwargs)
-
-    _safe_rmtree._botex_swarm_safe = True  # type: ignore[attr-defined]
-    shutil.rmtree = _safe_rmtree
 
 
 # ============================================================================

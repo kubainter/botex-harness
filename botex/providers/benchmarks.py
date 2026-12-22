@@ -2,7 +2,6 @@
 # Copyright 2026 Jakub Grzesiak (jg-webtech.pl)
 import json
 import time
-import urllib.request
 from typing import Any, Dict, List, Optional
 
 try:
@@ -137,66 +136,68 @@ def fetch_openrouter_benchmarks(
     if resolved_key:
         headers["Authorization"] = f"Bearer {resolved_key}"
 
-    req = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            raw_data = json.loads(resp.read().decode("utf-8"))
-            items = raw_data.get("data", []) if isinstance(raw_data, dict) else raw_data
-            parsed: Dict[str, Dict[str, float]] = {}
-            if isinstance(items, list):
-                for item in items:
-                    if not isinstance(item, dict):
-                        continue
-                    slug = (
-                        str(
-                            item.get("model_id")
-                            or item.get("id")
-                            or item.get("slug")
-                            or item.get("model")
-                            or ""
-                        )
-                        .strip()
-                        .lower()
-                    )
-                    if not slug:
-                        continue
-                    speed = item.get("speed")
-                    tps = 0.0
-                    if isinstance(speed, dict):
-                        tps = float(
-                            speed.get("tokens_per_second")
-                            or speed.get("throughput")
-                            or speed.get("tps")
-                            or 0.0
-                        )
-                    elif isinstance(speed, (int, float)):
-                        tps = float(speed)
-                    else:
-                        tps = float(
-                            item.get("tokens_per_second")
-                            or item.get("throughput")
-                            or item.get("tps")
-                            or 0.0
-                        )
+        from botex.providers.http_pool import get_sync_client
 
-                    coding = float(
-                        item.get("coding_index")
-                        or item.get("code")
-                        or item.get("overall_index")
-                        or item.get("score")
+        resp = get_sync_client().get(url, headers=headers, timeout=10.0)
+        resp.raise_for_status()
+        raw_data = resp.json()
+        items = raw_data.get("data", []) if isinstance(raw_data, dict) else raw_data
+        parsed: Dict[str, Dict[str, float]] = {}
+        if isinstance(items, list):
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                slug = (
+                    str(
+                        item.get("model_id")
+                        or item.get("id")
+                        or item.get("slug")
+                        or item.get("model")
+                        or ""
+                    )
+                    .strip()
+                    .lower()
+                )
+                if not slug:
+                    continue
+                speed = item.get("speed")
+                tps = 0.0
+                if isinstance(speed, dict):
+                    tps = float(
+                        speed.get("tokens_per_second")
+                        or speed.get("throughput")
+                        or speed.get("tps")
                         or 0.0
                     )
-                    parsed[slug] = {
-                        "coding_index": coding,
-                        "tokens_per_second": tps,
-                    }
+                elif isinstance(speed, (int, float)):
+                    tps = float(speed)
+                else:
+                    tps = float(
+                        item.get("tokens_per_second")
+                        or item.get("throughput")
+                        or item.get("tps")
+                        or 0.0
+                    )
 
-            # Atomic save to cache
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_file = cache_path.with_suffix(".tmp")
-            tmp_file.write_text(json.dumps(parsed, indent=2), encoding="utf-8")
-            tmp_file.replace(cache_path)
-            return parsed
+                coding = float(
+                    item.get("coding_index")
+                    or item.get("code")
+                    or item.get("overall_index")
+                    or item.get("score")
+                    or 0.0
+                )
+                parsed[slug] = {
+                    "coding_index": coding,
+                    "tokens_per_second": tps,
+                }
+
+        # Atomic save to cache
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file = cache_path.with_suffix(".tmp")
+        tmp_file.write_text(json.dumps(parsed, indent=2), encoding="utf-8")
+        tmp_file.replace(cache_path)
+        return parsed
     except Exception:
         # Fallback to stale cache if it exists
         if cache_path.is_file():
@@ -481,11 +482,12 @@ def get_recommended_models(
         if resolved_key:
             headers["Authorization"] = f"Bearer {resolved_key}"
 
-        req = urllib.request.Request(url, headers=headers)
-
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+            from botex.providers.http_pool import get_sync_client
+
+            resp = get_sync_client().get(url, headers=headers, timeout=10.0)
+            resp.raise_for_status()
+            data = resp.json()
         except Exception as e:
             prov_label = (
                 "OpenRouter"
