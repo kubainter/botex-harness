@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 from collections import OrderedDict
@@ -1771,25 +1772,30 @@ class ChatManager:
 
     def __init__(self) -> None:
         self._sessions: OrderedDict[str, ChatSession] = OrderedDict()
+        # Guards OrderedDict mutations/iteration across event-loop callers and
+        # asyncio.to_thread() handlers (get_session / list_sessions).
+        self._sessions_lock = threading.RLock()
 
     def _touch_session(self, session_id: str) -> None:
         """Refresh LRU position of a cached session (no-op if it raced with eviction)."""
-        try:
-            self._sessions.move_to_end(session_id)
-        except KeyError:
-            pass
+        with self._sessions_lock:
+            try:
+                self._sessions.move_to_end(session_id)
+            except KeyError:
+                pass
 
     def _remember_session(self, sess: ChatSession) -> ChatSession:
         """Cache a session as most-recently-used, evicting LRU non-active sessions over cap."""
-        self._sessions[sess.session_id] = sess
-        self._sessions.move_to_end(sess.session_id)
-        while len(self._sessions) > _MAX_CACHED_SESSIONS:
-            for old_sid, old_sess in list(self._sessions.items()):
-                if not old_sess.in_flight:
-                    self._sessions.pop(old_sid, None)
+        with self._sessions_lock:
+            self._sessions[sess.session_id] = sess
+            self._sessions.move_to_end(sess.session_id)
+            while len(self._sessions) > _MAX_CACHED_SESSIONS:
+                for old_sid, old_sess in list(self._sessions.items()):
+                    if not old_sess.in_flight:
+                        self._sessions.pop(old_sid, None)
+                        break
+                else:
                     break
-            else:
-                break
         return sess
 
     def _load_session_from_disk(self, session_id: str, workspace_dir: str) -> Optional[ChatSession]:
@@ -1864,9 +1870,11 @@ class ChatManager:
     ) -> ChatSession:
         ws = resolve_workspace(workspace_dir)
         if session_id:
-            sess = self._sessions.get(session_id)
+            with self._sessions_lock:
+                sess = self._sessions.get(session_id)
+                if sess is not None:
+                    self._touch_session(session_id)
             if sess is not None:
-                self._touch_session(session_id)
                 if ws:
                     sess.workspace_dir = ws
                 if model:
@@ -1895,17 +1903,19 @@ class ChatManager:
         return self._remember_session(sess)
 
     def get_session(self, session_id: str, workspace_dir: str = "") -> Optional[ChatSession]:
-        sess = self._sessions.get(session_id)
-        if sess is not None:
-            self._touch_session(session_id)
-            return sess
+        with self._sessions_lock:
+            sess = self._sessions.get(session_id)
+            if sess is not None:
+                self._touch_session(session_id)
+                return sess
         sess = self._load_session_from_disk(session_id, workspace_dir)
         if sess is not None:
             return self._remember_session(sess)
         return None
 
     def delete_session(self, session_id: str, workspace_dir: str = "") -> bool:
-        removed = self._sessions.pop(session_id, None) is not None
+        with self._sessions_lock:
+            removed = self._sessions.pop(session_id, None) is not None
         safe_id = sanitize_identifier(session_id)
         if safe_id:
             ws = resolve_workspace(workspace_dir)
@@ -1950,9 +1960,11 @@ class ChatManager:
                         sid = entry.stem
                         if sid in seen:
                             continue
-                        cached = self._sessions.get(sid)
+                        with self._sessions_lock:
+                            cached = self._sessions.get(sid)
+                            if cached is not None:
+                                self._touch_session(sid)
                         if cached is not None:
-                            self._touch_session(sid)
                             if _session_matches_workspace(cached, ws):
                                 seen.add(sid)
                                 results.append(_session_listing_entry(cached))
@@ -1968,16 +1980,25 @@ class ChatManager:
                         summary = _summarize_session_file(resolved_entry, sid, ws)
                         if summary is None:
                             continue
+                        if summary["session_id"] in seen:
+                            seen.add(sid)
+                            continue
                         seen.add(sid)
                         seen.add(summary["session_id"])
-                        mem = self._sessions.get(summary["session_id"])
-                        if mem is not None and _session_matches_workspace(mem, ws):
-                            self._touch_session(mem.session_id)
+                        with self._sessions_lock:
+                            mem = self._sessions.get(summary["session_id"])
+                            if mem is not None and _session_matches_workspace(mem, ws):
+                                self._touch_session(mem.session_id)
+                            else:
+                                mem = None
+                        if mem is not None:
                             summary = _session_listing_entry(mem)
                         results.append(summary)
                 except Exception:
                     pass
-        for s in list(self._sessions.values()):
+        with self._sessions_lock:
+            snapshot = list(self._sessions.values())
+        for s in snapshot:
             if s.session_id in seen or not _session_matches_workspace(s, ws):
                 continue
             seen.add(s.session_id)
@@ -2040,7 +2061,8 @@ class ChatManager:
         return res
 
     def clear(self) -> None:
-        self._sessions.clear()
+        with self._sessions_lock:
+            self._sessions.clear()
 
 
 default_chat_manager = ChatManager()
