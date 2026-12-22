@@ -17,13 +17,14 @@ import os
 import re
 import shutil
 import sqlite3
+import tempfile
 import threading
 import uuid
 import warnings
 import weakref
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from botex.tools.security import (
@@ -767,12 +768,20 @@ def _index_memory_file(
     conn: sqlite3.Connection,
     file_p: Path,
     known_ids: Optional[set[str]] = None,
+    preloaded_text: Optional[str] = None,
 ) -> None:
-    """Index or update a single memory markdown file in SQLite."""
+    """Index or update a single memory markdown file in SQLite.
+
+    ``preloaded_text`` lets callers that just serialized the document skip the
+    redundant disk read (the file is still stat'ed for mtime).
+    """
     if file_p.name.startswith("_"):
         return
     try:
-        raw_text = file_p.read_text(encoding="utf-8", errors="replace")
+        if preloaded_text is None:
+            raw_text = file_p.read_text(encoding="utf-8", errors="replace")
+        else:
+            raw_text = preloaded_text
         meta, body = _parse_frontmatter(raw_text)
         mid = file_p.stem
         title = meta.get("title") or mid
@@ -2044,6 +2053,33 @@ def _demote_compiled_truth_headings(text: str) -> str:
     return "\n".join(out_lines)
 
 
+def _next_section_boundary(body: str, start_idx: int, header_level: int) -> int:
+    """Return the offset (relative to ``start_idx``) where a Markdown section ends:
+    the next header of level <= ``header_level`` outside code fences, or the
+    remaining body length when no such header exists."""
+    lines = body[start_idx:].splitlines(keepends=True)
+    in_fence = False
+    fence_marker = ""
+    current_pos = 0
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            marker = stripped[:3]
+            if not in_fence:
+                in_fence = True
+                fence_marker = marker
+            elif marker == fence_marker:
+                in_fence = False
+        elif not in_fence:
+            h_match = re.match(r"^(#{1," + str(header_level) + r"})\s+\S", line)
+            if h_match:
+                return current_pos
+        current_pos += len(line)
+
+    return len(body) - start_idx
+
+
 def patch_memory_section(
     workspace_dir: str = ".",
     memory_id: str = "",
@@ -2105,30 +2141,7 @@ def patch_memory_section(
             header_level = len(match.group(1))
             start_idx = match.end()
 
-            # Find next header boundary respecting code fences (``` or ~~~) and header level <= header_level
-            lines = body[start_idx:].splitlines(keepends=True)
-            in_fence = False
-            fence_marker = ""
-            end_offset = len(body[start_idx:])
-            current_pos = 0
-
-            for line in lines:
-                stripped = line.strip()
-                if stripped.startswith("```") or stripped.startswith("~~~"):
-                    marker = stripped[:3]
-                    if not in_fence:
-                        in_fence = True
-                        fence_marker = marker
-                    elif marker == fence_marker:
-                        in_fence = False
-                elif not in_fence:
-                    h_match = re.match(r"^(#{1," + str(header_level) + r"})\s+\S", line)
-                    if h_match:
-                        end_offset = current_pos
-                        break
-                current_pos += len(line)
-
-            end_idx = start_idx + end_offset
+            end_idx = start_idx + _next_section_boundary(body, start_idx, header_level)
             if remove:
                 eol = "\r\n" if "\r\n" in body else "\n"
                 head = body[: match.start()].rstrip("\r\n")
@@ -2205,6 +2218,72 @@ def _is_ledger_node(node: Dict[str, Any]) -> bool:
     return bool(tags & _LEDGER_TAGS)
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` atomically via a same-dir temp file + os.replace."""
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _update_note_frontmatter_and_timeline(
+    target_path: Path,
+    mutate: Callable[[Dict[str, Any]], Optional[str]],
+) -> Dict[str, Any]:
+    """Single-pass note update: one read -> mutate -> sanitize -> atomic write -> re-index.
+
+    ``mutate`` receives the parsed frontmatter dict, mutates it in place, and
+    returns the Timeline audit line to append (or ``None`` to skip). Timeline
+    stays append-only with the same semantics as ``patch_memory_section``: the
+    sanitized line is appended inside an existing ``## Timeline`` section
+    (respecting code fences and same-or-higher header boundaries) or a new
+    section is appended at the end of the body. When a line is appended,
+    ``meta["links"]`` is refreshed from the mutated body exactly like
+    ``patch_memory_section`` does. Returns the final frontmatter dict.
+    """
+    raw_text = target_path.read_text(encoding="utf-8", errors="replace")
+    meta, body = _parse_frontmatter(raw_text)
+
+    timeline_line = mutate(meta)
+
+    if timeline_line is not None:
+        clean_line = sanitize_for_storage(timeline_line.strip())
+        timeline_match = re.search(r"^(#{1,6})\s+Timeline\b.*$", body, re.MULTILINE | re.IGNORECASE)
+        if timeline_match:
+            header_level = len(timeline_match.group(1))
+            start_idx = timeline_match.end()
+            end_idx = start_idx + _next_section_boundary(body, start_idx, header_level)
+            existing_sec = body[start_idx:end_idx].rstrip()
+            new_body = body[:start_idx] + f"{existing_sec}\n\n{clean_line}\n\n" + body[end_idx:]
+        else:
+            new_body = body.rstrip() + f"\n\n## Timeline\n\n{clean_line}\n"
+        meta["links"] = extract_wikilinks(new_body)
+    else:
+        new_body = body
+
+    new_doc = sanitize_for_storage(_serialize_frontmatter(meta, new_body))
+    _atomic_write_text(target_path, new_doc)
+
+    mem_dir = target_path.parent
+    try:
+        conn = _get_index_db(mem_dir)
+        try:
+            _index_memory_file(mem_dir, conn, target_path, preloaded_text=new_doc)
+        finally:
+            conn.close()
+    except Exception as exc:
+        logger.debug("Failed to re-index memory note after update: %s", type(exc).__name__)
+
+    return meta
+
+
 def set_memory_status(
     workspace_dir: str,
     memory_id: str,
@@ -2235,7 +2314,6 @@ def set_memory_status(
         logger.warning("set_memory_status: Note '%s' not found", clean_id)
         return False
 
-    mem_dir = target_path.parent
     try:
         timeline_msg = f"Status updated to '{norm_status}'."
         if superseded_by:
@@ -2247,38 +2325,13 @@ def set_memory_status(
         today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         audit_line = f"- {today_str}: {timeline_msg}"
 
-        # 1. Append audit line to Timeline section using patch_memory_section
-        patch_res = patch_memory_section(
-            workspace_dir=workspace_dir,
-            memory_id=clean_id,
-            section="Timeline",
-            new_content=audit_line,
-            append=True,
-            scope=scope,
-        )
-        if not patch_res.get("ok"):
-            logger.warning(
-                "set_memory_status: patch_memory_section failed for %s: %s",
-                clean_id,
-                patch_res.get("error"),
-            )
-            return False
+        def _mutate(meta: Dict[str, Any]) -> Optional[str]:
+            meta["status"] = norm_status
+            if superseded_by:
+                meta["superseded_by"] = _sanitize_id(superseded_by.strip("[]"))
+            return audit_line
 
-        # 2. Update status in frontmatter preserving all keys & original timestamp
-        updated_raw = target_path.read_text(encoding="utf-8", errors="replace")
-        up_meta, up_body = _parse_frontmatter(updated_raw)
-        up_meta["status"] = norm_status
-        if superseded_by:
-            up_meta["superseded_by"] = _sanitize_id(superseded_by.strip("[]"))
-
-        new_doc = sanitize_for_storage(_serialize_frontmatter(up_meta, up_body))
-        target_path.write_text(new_doc, encoding="utf-8")
-
-        conn = _get_index_db(mem_dir)
-        try:
-            _index_memory_file(mem_dir, conn, target_path)
-        finally:
-            conn.close()
+        _update_note_frontmatter_and_timeline(target_path, _mutate)
 
         logger.info("set_memory_status: Note '%s' updated to status='%s'", clean_id, norm_status)
         return True
@@ -2349,56 +2402,37 @@ def update_lesson_confidence(
     if target_path is None or not target_path.exists():
         return {"ok": False, "error": f"Memory entry '{clean_id}' not found."}
 
-    mem_dir = target_path.parent
     try:
-        raw_text = target_path.read_text(encoding="utf-8", errors="replace")
-        meta, body = _parse_frontmatter(raw_text)
-        old_conf = _coerce_confidence(meta.get("confidence"))
-        new_conf = round(min(max(old_conf + dval, 0.0), 1.0), 4)
-        old_status = _VALID_STATUSES_MAP.get(
-            str(meta.get("status") or "active").strip().lower(), "active"
-        )
-        new_status = "deprecated" if new_conf < threshold else old_status
+        computed: Dict[str, Any] = {}
 
-        if new_status == "deprecated" and old_status != "deprecated":
-            today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            audit_line = (
-                f"- {today_str}: Confidence {old_conf:.4f} -> {new_conf:.4f} "
-                f"fell below {threshold:.4f}; status updated to 'deprecated'."
+        def _mutate(meta: Dict[str, Any]) -> Optional[str]:
+            old_conf = _coerce_confidence(meta.get("confidence"))
+            new_conf = round(min(max(old_conf + dval, 0.0), 1.0), 4)
+            old_status = _VALID_STATUSES_MAP.get(
+                str(meta.get("status") or "active").strip().lower(), "active"
             )
-            patch_res = patch_memory_section(
-                workspace_dir=workspace_dir,
-                memory_id=clean_id,
-                section="Timeline",
-                new_content=audit_line,
-                append=True,
-                scope=norm_scope,
-            )
-            if not patch_res.get("ok"):
-                return {
-                    "ok": False,
-                    "error": f"Timeline audit failed: {patch_res.get('error')}",
-                }
-            raw_text = target_path.read_text(encoding="utf-8", errors="replace")
-            meta, body = _parse_frontmatter(raw_text)
+            new_status = "deprecated" if new_conf < threshold else old_status
+            meta["confidence"] = new_conf
+            meta["status"] = new_status
+            computed["old_confidence"] = old_conf
+            computed["new_confidence"] = new_conf
+            computed["status"] = new_status
+            if new_status == "deprecated" and old_status != "deprecated":
+                today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                return (
+                    f"- {today_str}: Confidence {old_conf:.4f} -> {new_conf:.4f} "
+                    f"fell below {threshold:.4f}; status updated to 'deprecated'."
+                )
+            return None
 
-        meta["confidence"] = new_conf
-        meta["status"] = new_status
-        new_doc = sanitize_for_storage(_serialize_frontmatter(meta, body))
-        target_path.write_text(new_doc, encoding="utf-8")
-
-        conn = _get_index_db(mem_dir)
-        try:
-            _index_memory_file(mem_dir, conn, target_path)
-        finally:
-            conn.close()
+        _update_note_frontmatter_and_timeline(target_path, _mutate)
 
         return {
             "ok": True,
             "id": clean_id,
-            "old_confidence": old_conf,
-            "new_confidence": new_conf,
-            "status": new_status,
+            "old_confidence": computed["old_confidence"],
+            "new_confidence": computed["new_confidence"],
+            "status": computed["status"],
         }
     except Exception as exc:
         return {
