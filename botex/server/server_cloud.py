@@ -7076,7 +7076,7 @@ async def abort_chat(
 async def list_chat_sessions(workspace_dir: str = Query("")) -> Dict[str, Any]:
     """List historical multi-turn chat sessions stored in memory and on disk."""
     ws = resolve_workspace(workspace_dir)
-    sessions = default_chat_manager.list_sessions(workspace_dir=ws)
+    sessions = await asyncio.to_thread(default_chat_manager.list_sessions, workspace_dir=ws)
     return {"sessions": sessions, "count": len(sessions)}
 
 
@@ -7090,7 +7090,7 @@ async def get_chat_session(session_id: str, workspace_dir: str = Query("")) -> D
             detail="Invalid session_id format.",
         )
     ws = resolve_workspace(workspace_dir)
-    sess = default_chat_manager.get_session(clean_sid, workspace_dir=ws)
+    sess = await asyncio.to_thread(default_chat_manager.get_session, clean_sid, workspace_dir=ws)
     if not sess:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
