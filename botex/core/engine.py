@@ -1790,6 +1790,8 @@ async def run_botex_task(
     handoff_context: str = "",
     files_read_out: Optional[set] = None,
     tool_executor: Optional[ToolExecutor] = None,
+    channel_id: str = "",
+    channel_sender_slug: str = "",
 ) -> Dict[str, Any]:
     """Run one task, using configured model failover only before any write."""
     # An explicit executor (Edge Bridge) owns a logical workspace id — local
@@ -2131,6 +2133,10 @@ async def run_botex_task(
                     _extra_once_kw["in_flight_state"] = in_flight_state
                     _extra_once_kw["chain_id"] = chain_task_id
                     _extra_once_kw["chain_attempt_index"] = candidate_idx
+                    if channel_id and str(channel_id).strip():
+                        _extra_once_kw["channel_id"] = str(channel_id).strip()
+                        if channel_sender_slug and str(channel_sender_slug).strip():
+                            _extra_once_kw["channel_sender_slug"] = str(channel_sender_slug).strip()
                     _cand_src = "static"
                     if _norm_model_key(candidate) in _pinned_fb_keys:
                         _cand_src = "pinned_fallback"
