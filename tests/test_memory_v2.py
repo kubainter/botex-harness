@@ -930,3 +930,61 @@ def test_gather_recall_context_batches_backlinks_without_resync_loop(memory_dirs
     # Each scope dir was synced exactly once (search_memory's shared sync).
     assert sync_calls, "expected the index sync to run at all"
     assert len(sync_calls) == len(set(sync_calls)), sync_calls
+
+
+def test_unified_code_fence_helpers_and_call_sites():
+    """Shared fence parser handles ~~~, 4-backtick outer fences, and unclosed fences."""
+    from botex.memory import truth_proposals
+    from botex.ops import maintenance
+
+    corpus = (
+        "before [[live_a]]\n"
+        "````markdown\n"
+        "## inner heading inside 4-backtick\n"
+        "```\n"
+        "[[nested_dead]]\n"
+        "```\n"
+        "````\n"
+        "middle [[live_b]]\n"
+        "~~~\n"
+        "## inner heading inside tilde\n"
+        "[[tilde_dead]]\n"
+        "~~~\n"
+        "after\n"
+    )
+    regions = memory.iter_fenced_regions(corpus)
+    assert "".join(corpus[s:e] for s, e, _ in regions) == corpus
+
+    # _strip_code_spans drops both 4-backtick nested block and tilde block.
+    stripped = memory._strip_code_spans(corpus)
+    assert "[[live_a]]" in stripped and "[[live_b]]" in stripped
+    assert "[[nested_dead]]" not in stripped and "[[tilde_dead]]" not in stripped
+
+    # _demote_compiled_truth_headings keeps fenced headings untouched, demotes real ones.
+    ct_body = "## Real Heading\n" + corpus
+    demoted = memory._demote_compiled_truth_headings(ct_body)
+    assert demoted.startswith("### Real Heading\n")
+    assert "## inner heading inside 4-backtick" in demoted
+    assert "## inner heading inside tilde" in demoted
+
+    # _next_section_boundary and _extract_ct_section ignore inner fenced headings.
+    note = "## Compiled Truth\n" + corpus + "## Next Section\ntail\n"
+    rel_end = memory._next_section_boundary(note, note.index("\n") + 1, 2)
+    assert note[note.index("\n") + 1 + rel_end :].startswith("## Next Section")
+    ct_text, _ = truth_proposals._extract_ct_section(note)
+    assert ct_text is not None and "middle [[live_b]]" in ct_text
+    assert "## Next Section" not in ct_text
+
+    # maintenance helpers respect 4-backtick, ~~~, and unclosed fences.
+    assert maintenance._contains_outside_fences(corpus, "[[live_a]]") is True
+    assert maintenance._contains_outside_fences(corpus, "[[nested_dead]]") is False
+    assert maintenance._contains_outside_fences(corpus, "[[tilde_dead]]") is False
+    replaced = maintenance._replace_outside_fences(corpus, "[[tilde_dead]]", "[[fixed]]")
+    assert replaced == corpus
+    replaced_live = maintenance._replace_outside_fences(corpus, "[[live_b]]", "[[live_c]]")
+    assert "[[live_c]]" in replaced_live and "[[nested_dead]]" in replaced_live
+
+    unclosed = "ok [[a]]\n```\n[[unclosed_inside]]\n## still fenced\n"
+    assert maintenance._contains_outside_fences(unclosed, "[[unclosed_inside]]") is False
+    assert memory._next_section_boundary(unclosed, 0, 2) == len(unclosed)
+    assert "[[unclosed_inside]]" not in memory._strip_code_spans(unclosed)
