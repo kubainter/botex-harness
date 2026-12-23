@@ -1120,10 +1120,12 @@ class OpenRouterProvider(BaseProvider):
                 isinstance(p, dict) and p.get("id") == "context-compression" for p in plugins
             ):
                 plugins.append({"id": "context-compression", "enabled": True})
-        # Only attach reasoning budget when model supports reasoning or when
-        # require_parameters is not active (otherwise OpenRouter rejects
-        # non-reasoning endpoints with HTTP 404).
-        if prov_prefs.get("require_parameters") and model and not is_reasoning_capable_slug(model):
+        # Strip reasoning for non-reasoning slugs unconditionally: OpenRouter
+        # translates `reasoning` into provider-specific fields (e.g.
+        # reasoning_budget) that non-reasoning upstreams reject with HTTP 400.
+        # require_parameters is not a reliable gate — callers without tools
+        # (e.g. /api/chat) never set it.
+        if model and not is_reasoning_capable_slug(model):
             extra.pop("reasoning", None)
         elif "reasoning" not in extra:
             extra["reasoning"] = {"max_tokens": 4000}
