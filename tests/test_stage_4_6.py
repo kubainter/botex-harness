@@ -257,6 +257,31 @@ def test_stage_4_6_openrouter_extra_body_and_reasoning_filter():
     assert "models" not in eb_meta
 
 
+def test_stage_4_6_chat_path_reasoning_stripped_without_require_parameters():
+    """Regression: /api/chat calls get_extra_body without has_tools or
+    has_response_format, so require_parameters is never set. A non-reasoning
+    slug must still not leak `reasoning` — OpenRouter translates it into
+    reasoning_budget and upstreams reject it with HTTP 400."""
+    prov = OpenRouterProvider(
+        "openrouter-free",
+        {
+            "extra_body": {"reasoning": {"max_tokens": 4000}},
+            "zdr": {"enabled": False},
+        },
+    )
+    # Chat-path call shape: no has_tools / has_response_format.
+    eb_non_reasoning = prov.get_extra_body(model="nvidia/nemotron-3.5-lightning:free")
+    assert "require_parameters" not in eb_non_reasoning["provider"]
+    assert "reasoning" not in eb_non_reasoning
+
+    eb_reasoning = prov.get_extra_body(model="deepseek/deepseek-r1:free")
+    assert eb_reasoning["reasoning"] == {"max_tokens": 4000}
+
+    # Empty model (meta-router resolution) keeps the configured budget.
+    eb_empty = prov.get_extra_body(model="")
+    assert eb_empty["reasoning"] == {"max_tokens": 4000}
+
+
 @pytest.mark.anyio
 async def test_stage_4_6_fetch_openrouter_generations_async_with_404_retry():
     calls = {"gen-1": 0, "gen-2": 0}
