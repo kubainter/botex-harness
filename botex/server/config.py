@@ -149,7 +149,7 @@ DEFAULTS: Dict[str, Any] = {
         "openrouter-free": {
             "default": False,
             "base_url": "https://openrouter.ai/api/v1",
-            "api_key_env": "OPENROUTER_API_KEY",
+            "api_key_env": "OPENROUTER_API_FREE_KEY",
             "extra_body": {
                 "provider": {"data_collection": "allow"},
                 "reasoning": {"max_tokens": 3000},
