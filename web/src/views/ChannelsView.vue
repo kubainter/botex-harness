@@ -86,7 +86,8 @@
               </span>
               <span v-if="ch.topic" class="block text-xs text-slate-400 truncate mt-0.5 pl-5">{{ ch.topic }}</span>
               <span class="mt-1.5 pl-5 flex items-center gap-1.5 flex-wrap">
-                <Badge :variant="ch.acl_mode === 'open' ? 'success' : 'info'">{{ aclLabel(ch.acl_mode) }}</Badge>
+                <Badge v-if="isClosed(ch)" variant="default">{{ t('channels.status.closed') }}</Badge>
+                <Badge :variant="isClosed(ch) ? 'default' : (ch.acl_mode === 'open' ? 'success' : 'info')">{{ aclLabel(ch.acl_mode) }}</Badge>
                 <span
                   v-for="p in ch.participants.slice(0, 3)"
                   :key="p"
@@ -147,7 +148,10 @@
               </button>
               <HashIcon class="w-4 h-4 text-sky-400 shrink-0 hidden sm:block" aria-hidden="true" />
               <h3 class="text-sm sm:text-base font-bold font-mono text-slate-100 truncate">{{ swarm.selectedChannel.name }}</h3>
-              <Badge :variant="swarm.selectedChannel.acl_mode === 'open' ? 'success' : 'info'">
+              <Badge v-if="isClosed(swarm.selectedChannel)" variant="default">
+                {{ t('channels.status.closed') }}
+              </Badge>
+              <Badge :variant="isClosed(swarm.selectedChannel) ? 'default' : (swarm.selectedChannel.acl_mode === 'open' ? 'success' : 'info')">
                 {{ aclLabel(swarm.selectedChannel.acl_mode) }}
               </Badge>
               <span class="ml-auto text-xs font-mono text-slate-400 shrink-0">
@@ -421,6 +425,7 @@
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useSwarmStore } from '../stores/swarm'
 import { apiErrorMessage } from '../api/errors'
+import type { SwarmChannelInfo } from '../api/types'
 import { useI18n } from '../i18n'
 import Badge from '../components/common/Badge.vue'
 import Button from '../components/common/Button.vue'
@@ -568,6 +573,10 @@ async function reload(): Promise<void> {
 function stripUntrustedWrapper(raw: string): string {
   const m = raw.match(UNTRUSTED_WRAPPER_RE)
   return m ? m[1].replace(/^\r?\n/, '').replace(/\r?\n$/, '') : raw
+}
+
+function isClosed(ch: Pick<SwarmChannelInfo, 'status'>): boolean {
+  return ch.status === 'closed'
 }
 
 function aclLabel(mode: string): string {
