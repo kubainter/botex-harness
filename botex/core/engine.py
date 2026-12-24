@@ -111,7 +111,9 @@ try:
     from botex.tools.security import (
         SecurityError,
         check_model_zdr,
+        mask_secrets,
         resolve_safe_path,
+        wrap_untrusted_content,
         zdr_enforced,
     )
 
@@ -1792,6 +1794,7 @@ async def run_botex_task(
     tool_executor: Optional[ToolExecutor] = None,
     channel_id: str = "",
     channel_sender_slug: str = "",
+    on_channel_message: Optional[Callable[[str, Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
     """Run one task, using configured model failover only before any write."""
     # An explicit executor (Edge Bridge) owns a logical workspace id — local
@@ -2137,6 +2140,8 @@ async def run_botex_task(
                         _extra_once_kw["channel_id"] = str(channel_id).strip()
                         if channel_sender_slug and str(channel_sender_slug).strip():
                             _extra_once_kw["channel_sender_slug"] = str(channel_sender_slug).strip()
+                    if on_channel_message is not None:
+                        _extra_once_kw["on_channel_message"] = on_channel_message
                     _cand_src = "static"
                     if _norm_model_key(candidate) in _pinned_fb_keys:
                         _cand_src = "pinned_fallback"
@@ -2724,6 +2729,7 @@ async def _run_botex_task_once_impl(
     channel_id: str = "",
     channel_sender_slug: str = "",
     channel_post_limit: int = MAX_WORKER_CHANNEL_POSTS,
+    on_channel_message: Optional[Callable[[str, Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
     """
     Executes an autonomous coding task in workspace_dir using the BoteX engine.
@@ -3355,6 +3361,13 @@ async def _run_botex_task_once_impl(
             "read_url": read_url,
             "run_command": run_command,
         },
+    )
+    # Channel tools always execute against the server-side swarm_store.db,
+    # even when workspace tools are routed through a remote EdgeToolExecutor.
+    channel_executor: Optional[ToolExecutor] = (
+        (active_executor if tool_executor is None else LocalToolExecutor())
+        if opt_in_channel_id
+        else None
     )
     last_read_sha256: Dict[str, str] = {}
 
@@ -5154,42 +5167,73 @@ async def _run_botex_task_once_impl(
                 while idx < len(prepared_calls) and prepared_calls[idx]["kind"] == "readonly":
                     batch_entries.append(prepared_calls[idx])
                     idx += 1
-                batch_payload = [
-                    {
-                        "tool_name": b["fn_name"],
-                        "args": b["args"],
-                        "call_id": b["tc"].id,
-                    }
-                    for b in batch_entries
-                ]
-                try:
-                    batch_results = await active_executor.execute_batch(
-                        batch_payload, root_path, task_id=task_id
+                batch_results_by_pos: Dict[int, Dict[str, Any]] = {}
+                ws_indices: List[int] = []
+                ws_payload: List[Dict[str, Any]] = []
+                for pos, b in enumerate(batch_entries):
+                    if b["fn_name"] == "channel_messages":
+                        _ch_exec = channel_executor or active_executor
+                        try:
+                            batch_results_by_pos[pos] = await _ch_exec.execute(
+                                "channel_messages",
+                                b["args"],
+                                root_path,
+                                task_id=task_id,
+                                call_id=b["tc"].id,
+                            )
+                        except Exception as e:
+                            bad_tool_calls += 1
+                            batch_results_by_pos[pos] = {
+                                "ok": False,
+                                "error": (
+                                    f"Tool execution error: {e} "
+                                    f"(expected {_tool_signature(b['fn_name'])})"
+                                ),
+                            }
+                    else:
+                        ws_indices.append(pos)
+                        ws_payload.append(
+                            {
+                                "tool_name": b["fn_name"],
+                                "args": b["args"],
+                                "call_id": b["tc"].id,
+                            }
+                        )
+                if ws_payload:
+                    try:
+                        ws_results = await active_executor.execute_batch(
+                            ws_payload, root_path, task_id=task_id
+                        )
+                    except Exception as e:
+                        bad_tool_calls += len(ws_payload)
+                        ws_results = [
+                            {
+                                "ok": False,
+                                "error": (
+                                    f"Tool execution error: {e} "
+                                    f"(expected {_tool_signature(batch_entries[p]['fn_name'])})"
+                                ),
+                            }
+                            for p in ws_indices
+                        ]
+                    # A misbehaving executor must not starve tool_call_ids of
+                    # responses — the next provider call would reject the history.
+                    ws_results = (
+                        list(ws_results)[: len(ws_indices)]
+                        if isinstance(ws_results, (list, tuple))
+                        else []
                     )
-                except Exception as e:
-                    bad_tool_calls += len(batch_entries)
-                    batch_results = [
-                        {
-                            "ok": False,
-                            "error": (
-                                f"Tool execution error: {e} "
-                                f"(expected {_tool_signature(b['fn_name'])})"
-                            ),
-                        }
-                        for b in batch_entries
-                    ]
-                # A misbehaving executor must not starve tool_call_ids of
-                # responses — the next provider call would reject the history.
-                batch_results = (
-                    list(batch_results)[: len(batch_entries)]
-                    if isinstance(batch_results, (list, tuple))
-                    else []
-                )
-                if len(batch_results) < len(batch_entries):
-                    bad_tool_calls += len(batch_entries) - len(batch_results)
-                    batch_results += [
-                        {"ok": False, "error": "Tool executor returned a malformed batch result."}
-                    ] * (len(batch_entries) - len(batch_results))
+                    if len(ws_results) < len(ws_indices):
+                        bad_tool_calls += len(ws_indices) - len(ws_results)
+                        ws_results += [
+                            {
+                                "ok": False,
+                                "error": "Tool executor returned a malformed batch result.",
+                            }
+                        ] * (len(ws_indices) - len(ws_results))
+                    for pos, res in zip(ws_indices, ws_results, strict=False):
+                        batch_results_by_pos[pos] = res
+                batch_results = [batch_results_by_pos[pos] for pos in range(len(batch_entries))]
                 for b, res in zip(batch_entries, batch_results, strict=False):
                     _record_readonly_result(b["fn_name"], b["args"], res)
                     _finalize_tool_result(b["tc"], b["fn_name"], res)
@@ -5231,9 +5275,41 @@ async def _run_botex_task_once_impl(
                         "read_scratchpad", args, root_path, task_id=task_id, call_id=tc.id
                     )
                 elif fn_name == "channel_post":
-                    tool_result = await active_executor.execute(
+                    _ch_exec = channel_executor or active_executor
+                    tool_result = await _ch_exec.execute(
                         "channel_post", args, root_path, task_id=task_id, call_id=tc.id
                     )
+                    if (
+                        isinstance(tool_result, dict)
+                        and tool_result.get("ok") is True
+                        and on_channel_message is not None
+                    ):
+                        _chan_id = str(tool_result.get("channel_id") or opt_in_channel_id)
+                        _sender_slug = str(tool_result.get("sender_slug") or opt_in_channel_sender)
+                        _sender_origin = str(args.get("_sender_origin") or f"botex-{provider_name}")
+                        _masked_body = mask_secrets(str(args.get("content") or ""))
+                        _wrapped_body = wrap_untrusted_content(
+                            _masked_body,
+                            tag="untrusted_channel_message",
+                            sender=_sender_slug,
+                            channel=_chan_id,
+                            origin=_sender_origin,
+                        )
+                        _broadcast_msg: Dict[str, Any] = {
+                            "ok": True,
+                            "message_id": tool_result.get("message_id"),
+                            "channel_id": _chan_id,
+                            "sender_slug": _sender_slug,
+                            "sender_origin": _sender_origin,
+                            "content": _wrapped_body,
+                            "untrusted": True,
+                            "metadata": {},
+                            "created_at": tool_result.get("created_at"),
+                        }
+                        try:
+                            on_channel_message(_chan_id, _broadcast_msg)
+                        except Exception:
+                            pass
                 elif fn_name == "apply_patch":
                     target_p = args.get("path", "")
                     norm_p = _normalize_track_path(target_p, root_path)

@@ -2953,6 +2953,7 @@ async def _run_task_worker(task_id: str, req: TaskCreateRequest) -> None:
                 tool_executor=edge_exec,
                 channel_id=req.channel_id,
                 channel_sender_slug=req.channel_sender_slug,
+                on_channel_message=_broadcast_channel_message,
             )
             res["execution_host"] = execution_host_metadata(edge_exec, host_kind="cloud")
             entry["result_data"] = mask_secrets_recursive(res)
