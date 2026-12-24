@@ -1129,6 +1129,11 @@ export interface SwarmChannelInfo {
   created_by: string
   created_at: string
   updated_at: string
+  status?: 'open' | 'closed' | string
+  summary?: string
+  conclusion?: string
+  memory_id?: string
+  closed_at?: string
 }
 
 export interface ChannelMessageInfo {
