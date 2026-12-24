@@ -204,14 +204,14 @@ def test_two_tier_secret_masking(memory_dirs):
 
 
 def test_mcp_server_memory_tools_and_exact_tool_count(memory_dirs):
-    """Verify server.py MCP tools accept scope and exactly 31 tools exist."""
+    """Verify server.py MCP tools accept scope and exactly 32 tools exist."""
     ws_dir, _ = memory_dirs
 
     async def _test():
-        # 1. Verify exactly 31 tools registered on MCPServer
+        # 1. Verify exactly 32 tools registered on MCPServer
         tools = await server.mcp.list_tools()
-        assert len(tools) == 31, (
-            f"Expected exactly 31 MCP tools, found {len(tools)}: {[t.name for t in tools]}"
+        assert len(tools) == 32, (
+            f"Expected exactly 32 MCP tools, found {len(tools)}: {[t.name for t in tools]}"
         )
 
         # 2. Test save_memory MCP tool with scope
