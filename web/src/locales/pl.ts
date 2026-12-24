@@ -293,7 +293,9 @@ export const pl: Record<string, string> = {
   'app.unreachable.banner': 'Brak połączenia z serwerem BoteX pod adresem ',
   'app.auth.bearer': 'Token Bearer',
   'app.auth.local': 'Tryb lokalny',
-  'app.auth.banner': 'Autoryzacja nie powiodła się (401/403) — sprawdź token Bearer.',
+  'app.auth.banner': 'Autoryzacja nie powiodła się (401) — sprawdź token dostępu.',
+  'app.auth.banner.forbidden': 'Operacja odrzucona (403) — odblokuj sesję przeglądarki lub sprawdź uprawnienia operatora.',
+  'app.auth.unlock': 'Odblokuj',
   'app.budget.low': 'Niski stan konta (< $1.00)',
 
   // Chat & Model Selector

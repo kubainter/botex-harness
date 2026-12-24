@@ -95,4 +95,44 @@ describe('api/client auth & error handling', () => {
     // Non-auth errors must not flip authError.
     expect(authError.value).toBeNull()
   })
+
+  it('refreshGateSession returns false and skips fetch when token is empty', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ok = await api.refreshGateSession('   ')
+    expect(ok).toBe(false)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('refreshGateSession posts Bearer token with same-origin credentials and clears authError on 200', async () => {
+    authError.value = 'HTTP 403'
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ ok: true }, 200))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const ok = await api.refreshGateSession('  tok_op_456  ')
+    expect(ok).toBe(true)
+    expect(authError.value).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledWith('https://cloud.example.test/api/auth/gate', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Authorization: 'Bearer tok_op_456' }
+    })
+  })
+
+  it('refreshGateSession returns false without throwing or mutating authError on 403 or network error', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ detail: 'Forbidden' }, 403))
+      .mockRejectedValueOnce(new TypeError('network down'))
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await api.refreshGateSession('tok_op_789')).toBe(false)
+    expect(authError.value).toBeNull()
+
+    authError.value = 'HTTP 401'
+    expect(await api.refreshGateSession('tok_op_789')).toBe(false)
+    expect(authError.value).toBe('HTTP 401')
+  })
 })
