@@ -293,7 +293,9 @@ export const en: Record<string, string> = {
   'app.unreachable.banner': 'Cannot reach BoteX gateway at ',
   'app.auth.bearer': 'Bearer Auth',
   'app.auth.local': 'Local Mode',
-  'app.auth.banner': 'Authorization failed (401/403) — check your Bearer Token.',
+  'app.auth.banner': 'Authorization failed (401) — check your access token.',
+  'app.auth.banner.forbidden': 'Action rejected (403) — unlock your browser session or verify operator access.',
+  'app.auth.unlock': 'Unlock',
   'app.budget.low': 'Low credit balance (< $1.00)',
 
   // Chat & Model Selector
