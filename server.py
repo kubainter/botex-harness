@@ -2048,6 +2048,58 @@ async def bot_consult(
 
 
 @mcp.tool()
+async def ops_log_digest(
+    window_minutes: Annotated[
+        int, Field(description="Lookback window in minutes (1-720, default 30).")
+    ] = 30,
+    service: Annotated[
+        str,
+        Field(description="Allowlisted systemd unit: 'botex-cloud' (default) or 'bielik'."),
+    ] = "botex-cloud",
+    min_status: Annotated[
+        int,
+        Field(
+            description="Minimum HTTP status code to include in http_routes (100-599, default 400)."
+        ),
+    ] = 400,
+    path_prefix: Annotated[
+        str,
+        Field(
+            description="Optional URL path prefix filter for http_routes (e.g. '/api/approvals' or '/gate')."
+        ),
+    ] = "",
+    contains: Annotated[
+        str,
+        Field(
+            description="Optional case-insensitive substring filter returning masked sample lines."
+        ),
+    ] = "",
+    max_samples: Annotated[
+        int,
+        Field(
+            description="Maximum deduplicated masked sample lines per bucket (1-20, default 10)."
+        ),
+    ] = 10,
+) -> dict[str, Any]:
+    """Read-only, secret-masked live systemd journal digest (HTTP 4xx/5xx routes, gate auth counters, and tracebacks) without SSH."""
+    from botex.ops.ops_sentinel import collect_ops_log_digest
+
+    try:
+        res = await asyncio.to_thread(
+            collect_ops_log_digest,
+            service=str(service or "botex-cloud"),
+            window_minutes=window_minutes,
+            min_status=min_status,
+            path_prefix=str(path_prefix or ""),
+            contains=str(contains or ""),
+            max_samples=max_samples,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": coerce_text(mask_secrets(str(exc)))}
+    return mask_secrets_recursive(res)
+
+
+@mcp.tool()
 async def request_workspace_unfreeze(
     freeze_id: Annotated[str, Field(description="Workspace freeze identifier.")],
     justification: Annotated[

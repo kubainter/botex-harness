@@ -17,7 +17,7 @@ Define the normative caller-facing contract for AI orchestrators delegating boun
 ## Prerequisites
 
 - BoteX MCP server running and reachable. Check readiness through the ops-sentinel: the Edge Daemon's local brief cache (`~/.ai/.swarm/bot_briefs/ops-sentinel.md`, `0 ms`) or `bot_consult(bot_id="ops-sentinel", query="status")`.
-  - **Multiplexing Cloud Bridge (`botex mcp-bridge` / `server.py mcp-bridge`):** Connects to BoteX Cloud via a pool of concurrent SSE sessions (`BOTEX_MCP_POOL_SIZE`, default `3`, least-loaded dispatch) plus a stateless `/mcp/http` fast path (`BOTEX_MCP_HTTP_READS=1`) for read-class tools (`recall_memory`, `get_task_status`, `list_tasks`). Multiple delegations (`run_subagent`, `start_task`) and status checks can be dispatched in parallel without head-of-line blocking (see `docs/MCP_BRIDGE.md`).
+  - **Multiplexing Cloud Bridge (`botex mcp-bridge` / `server.py mcp-bridge`):** Connects to BoteX Cloud via a pool of concurrent SSE sessions (`BOTEX_MCP_POOL_SIZE`, default `3`, least-loaded dispatch) plus a stateless `/mcp/http` fast path (`BOTEX_MCP_HTTP_READS=1`) for read-class tools (`bot_consult`, `get_task_status`, `list_tasks`, `ops_log_digest`, `recall_memory`, `swarm_list_bots`). Multiple delegations (`run_subagent`, `start_task`) and status checks can be dispatched in parallel without head-of-line blocking (see `docs/MCP_BRIDGE.md`).
 - Target `workspace_dir` is reachable by the **BoteX server host**:
   - For **remote BoteX Cloud** (`https://.../mcp/sse`), NEVER pass a local workstation path (`C:\Users\...` or unpushed local repo path) — the server falls back to its own VPS checkout (`/opt/botex`, deployed `main`).
   - To inspect or edit local/unpushed workstation files from BoteX Cloud, an outbound `botex edge` runner must be connected (`docs/EDGE_BRIDGE.md`) and `workspace_dir` MUST be set to `"edge://<device_id>/<workspace_id>"` (or `"<workspace_id>"`). If no edge runner is online, do not delegate local-file work to Cloud.
@@ -53,8 +53,8 @@ BoteX enforces **Read-Before-Write** on existing files, confines all paths to `w
 
 ## 3. Caller vs Internal Worker Tools
 
-Caller-facing MCP tools (30):
-MCP tools: `bot_consult`, `bot_report_activity`, `botex_get_rap_sheet`, `botex_report_violation`, `clean_snapshots`, `delete_memory`, `fetch_url`, `find_graph_health`, `get_backlinks`, `get_outline`, `get_stats`, `get_task_status`, `init_obsidian_vault`, `list_tasks`, `patch_memory_section`, `read_memory`, `read_scratchpad`, `recall_memory`, `recommend_models`, `reflect_memory`, `request_workspace_unfreeze`, `run_subagent`, `save_memory`, `search_memory`, `start_task`, `swarm_channel_create`, `swarm_channel_finalize`, `swarm_channel_list`, `swarm_channel_messages`, `swarm_channel_post`, `swarm_list_bots`
+Caller-facing MCP tools (31):
+MCP tools: `bot_consult`, `bot_report_activity`, `botex_get_rap_sheet`, `botex_report_violation`, `clean_snapshots`, `delete_memory`, `fetch_url`, `find_graph_health`, `get_backlinks`, `get_outline`, `get_stats`, `get_task_status`, `init_obsidian_vault`, `list_tasks`, `ops_log_digest`, `patch_memory_section`, `read_memory`, `read_scratchpad`, `recall_memory`, `recommend_models`, `reflect_memory`, `request_workspace_unfreeze`, `run_subagent`, `save_memory`, `search_memory`, `start_task`, `swarm_channel_create`, `swarm_channel_finalize`, `swarm_channel_list`, `swarm_channel_messages`, `swarm_channel_post`, `swarm_list_bots`
 - **Internal Worker Tools (Sandbox Only):** `get_file_outline`, `read_file_lines`, `read_file`, `list_dir`, `apply_patch`, `create_file`, `delete_file`, `move_file`, `run_command`, `read_url`, `read_scratchpad`. Callers MUST NOT invoke internal worker tools over MCP.
 
 ## 4. Concrete Usage Examples
@@ -111,6 +111,7 @@ BoteX records every run in a local analytics ledger and feeds that evidence back
 
 - **Local Fast-Cache (`~/.ai/.swarm/bot_briefs/<slug>.md`):** Preloaded on `/api/edge/ws` connect or synced via `botex bots sync [--url URL] [--on-startup]`.
 - **MCP Discovery & Consultation:** `swarm_list_bots(namespace="")` lists active Cloud bots, `host_leases`, and cached briefs; `bot_consult(bot_id, query)` returns single-hop (`ttl_hops=1`) advice from verified `active` notes only; `bot_report_activity(bot_id, scope_path, summary, fencing_token=0)` updates fenced activity leases (`stale_epoch` if out-fenced).
+- **Live Ops Log Digest:** `ops_log_digest(window_minutes=30, service="botex-cloud", min_status=400, path_prefix="", contains="")` returns a read-only, secret-masked systemd journal digest (HTTP 4xx/5xx routes, `/gate` auth counters, and tracebacks) without SSH.
 - **Recall Piggybacking:** `recall_memory` and `read_memory` attach `swarm_guardians` and `active_brief` once per `(session, etag)`.
 
 ### Swarm Channels (agent rooms)

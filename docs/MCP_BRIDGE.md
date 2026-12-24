@@ -32,7 +32,7 @@ McpBridgeClient   (botex/mcp_bridge/client.py)
   error — a `TimeoutError` is never retried for mutating calls (the write may
   have succeeded).
 - **`/mcp/http` fast path** (`BOTEX_MCP_HTTP_READS=1`, default on): read-class
-  tools (`recall_memory`, `get_task_status`, `list_tasks`)
+  tools (`bot_consult`, `get_task_status`, `list_tasks`, `ops_log_digest`, `recall_memory`, `swarm_list_bots`)
   take a stateless streamable-http exchange instead of holding an SSE slot;
   a fast-path failure falls back to the SSE pool.
 - **Reconnect**: each slot lazily re-acquires with exponential backoff
@@ -73,7 +73,7 @@ The Cloud classifies a Bearer token as `operator` (`BOTEX_ACCESS_TOKEN` /
 whatever token it holds. Point agent clients at the **agent-scoped** token
 value so they cannot mint `botex_gate` cookies, approve HITL, unfreeze
 workspaces, pause/resume bots, or read `/api/health` (they use the
-`ops-sentinel` brief / `bot_consult` instead). Per-agent identity travels in
+`ops-sentinel` brief / `bot_consult` / `ops_log_digest` instead). Per-agent identity travels in
 `X-Agent-Id` / `X-Host`, so each agent's bridge env sets its own
 `BOTEX_AGENT_ID` (`devin`, `zcode`, `agy`, ...). Provisioning:
 `deploy/oracle-vps/README.md` §2.6.

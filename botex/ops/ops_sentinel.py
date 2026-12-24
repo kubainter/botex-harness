@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import time
 import uuid
@@ -522,6 +523,258 @@ _JOURNAL_CHAT_ERROR_MARKERS = (
     "chat preflight error:",
 )
 
+_ALLOWED_JOURNAL_SERVICES: Dict[str, str] = {
+    "botex-cloud": "botex-cloud.service",
+    "botex-cloud.service": "botex-cloud.service",
+    "bielik": "bielik.service",
+    "bielik.service": "bielik.service",
+}
+
+# Matches uvicorn/Starlette access log lines while stripping query strings & fragments:
+# e.g. '... INFO:     127.0.0.1:54321 - "POST /api/approvals/unfreeze-123/decide?foo=secret HTTP/1.1" 403 Forbidden'
+_HTTP_ACCESS_RE = re.compile(
+    r'"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+([^\s"?#]{1,256})(?:[?#][^\s"]*)?\s+HTTP/1\.[01]"\s+(\d{3})\b'
+)
+_QUERY_STRING_IN_HTTP_RE = re.compile(
+    r'((?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+[^\s"?#]{1,256})[?#][^\s"]*'
+)
+_CLIENT_ADDR_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}\b")
+_ISO_TS_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:?\d{2}|Z))")
+
+
+def _clamp_int(value: Any, default: int, lo: int, hi: int) -> int:
+    """Safely convert a scalar to int (rejecting bool) and clamp to [lo, hi]."""
+    if isinstance(value, bool):
+        return default
+    try:
+        num = int(value)
+    except (TypeError, ValueError):
+        return default
+    if num < lo:
+        return lo
+    if num > hi:
+        return hi
+    return num
+
+
+def _scrub_journal_line(raw_line: str, *, max_len: int = 200) -> str:
+    """Redact client IP:port, HTTP query strings, and secret patterns from a log line."""
+    from botex.tools.security import mask_secrets
+
+    scrubbed = _CLIENT_ADDR_RE.sub("[client]", raw_line.strip())
+    scrubbed = _QUERY_STRING_IN_HTTP_RE.sub(r"\1", scrubbed)
+    return mask_secrets(scrubbed)[:max_len]
+
+
+def parse_journal_lines(
+    lines: List[str],
+    *,
+    min_status: int = 400,
+    path_prefix: str = "",
+    contains: str = "",
+    max_samples: int = 10,
+    max_routes: int = 20,
+    sample_max_len: int = 200,
+) -> Dict[str, Any]:
+    """Deterministically parse systemd journal lines into masked error & HTTP summaries."""
+    from botex.tools.security import mask_secrets
+
+    min_st = _clamp_int(min_status, 400, 100, 599)
+    cap_samples = _clamp_int(max_samples, 10, 1, 20)
+    cap_routes = _clamp_int(max_routes, 20, 1, 50)
+    clean_prefix = str(path_prefix or "").strip()[:256]
+    needle = str(contains or "").strip().lower()[:120]
+
+    error_count = 0
+    error_samples: List[str] = []
+    error_seen: set[str] = set()
+
+    chat_error_count = 0
+    chat_error_samples: List[str] = []
+    chat_seen: set[str] = set()
+
+    matched_count = 0
+    matched_lines: List[str] = []
+    matched_seen: set[str] = set()
+
+    http_4xx_count = 0
+    http_5xx_count = 0
+    auth_flow = {
+        "gate_get": 0,
+        "gate_post": 0,
+        "http_401": 0,
+        "http_403": 0,
+    }
+    route_buckets: Dict[tuple[str, str, int], Dict[str, Any]] = {}
+
+    for raw_line in lines:
+        ts_match = _ISO_TS_PREFIX_RE.match(raw_line)
+        ts = ts_match.group(1) if ts_match else ""
+
+        http_match = _HTTP_ACCESS_RE.search(raw_line)
+        if http_match:
+            method = http_match.group(1)
+            path = http_match.group(2)
+            status = int(http_match.group(3))
+
+            if 400 <= status < 500:
+                http_4xx_count += 1
+            elif status >= 500:
+                http_5xx_count += 1
+
+            if method == "GET" and path == "/gate":
+                auth_flow["gate_get"] += 1
+            elif method == "POST" and path == "/api/auth/gate":
+                auth_flow["gate_post"] += 1
+            if status == 401:
+                auth_flow["http_401"] += 1
+            elif status == 403:
+                auth_flow["http_403"] += 1
+
+            if status >= min_st and (not clean_prefix or path.startswith(clean_prefix)):
+                masked_path = mask_secrets(path)[:256]
+                key = (method, masked_path, status)
+                entry = route_buckets.get(key)
+                if entry is None:
+                    route_buckets[key] = {
+                        "method": method,
+                        "path": masked_path,
+                        "status": status,
+                        "count": 1,
+                        "last_seen": ts,
+                    }
+                else:
+                    entry["count"] += 1
+                    if ts:
+                        entry["last_seen"] = ts
+
+        if any(marker in raw_line for marker in _JOURNAL_ERROR_MARKERS):
+            error_count += 1
+            cleaned = _scrub_journal_line(raw_line, max_len=sample_max_len)
+            if cleaned and cleaned not in error_seen and len(error_samples) < cap_samples:
+                error_seen.add(cleaned)
+                error_samples.append(cleaned)
+
+        if any(marker in raw_line for marker in _JOURNAL_CHAT_ERROR_MARKERS):
+            chat_error_count += 1
+            cleaned = _scrub_journal_line(raw_line, max_len=sample_max_len)
+            if cleaned and cleaned not in chat_seen and len(chat_error_samples) < cap_samples:
+                chat_seen.add(cleaned)
+                chat_error_samples.append(cleaned)
+
+        if needle and needle in raw_line.lower():
+            matched_count += 1
+            cleaned = _scrub_journal_line(raw_line, max_len=sample_max_len)
+            if cleaned and cleaned not in matched_seen and len(matched_lines) < cap_samples:
+                matched_seen.add(cleaned)
+                matched_lines.append(cleaned)
+
+    http_routes = sorted(
+        route_buckets.values(),
+        key=lambda r: (-int(r["count"]), int(r["status"]), str(r["path"])),
+    )[:cap_routes]
+
+    return {
+        "error_count": error_count,
+        "error_samples": error_samples,
+        "chat_error_count": chat_error_count,
+        "chat_error_samples": chat_error_samples,
+        "http_4xx_count": http_4xx_count,
+        "http_5xx_count": http_5xx_count,
+        "auth_flow": auth_flow,
+        "http_routes": http_routes,
+        "matched_count": matched_count,
+        "matched_lines": matched_lines,
+    }
+
+
+def collect_ops_log_digest(
+    service: str = "botex-cloud",
+    *,
+    window_minutes: int = 30,
+    min_status: int = 400,
+    path_prefix: str = "",
+    contains: str = "",
+    max_samples: int = 10,
+    max_scan_lines: int = 1000,
+) -> Dict[str, Any]:
+    """Read-only, secret-masked live systemd journal digest (HTTP routes + tracebacks)."""
+    norm_service = str(service or "botex-cloud").strip().lower()
+    unit = _ALLOWED_JOURNAL_SERVICES.get(norm_service)
+    if unit is None:
+        return {
+            "ok": False,
+            "error": "INVALID_SERVICE",
+            "allowed_services": sorted(_ALLOWED_JOURNAL_SERVICES),
+        }
+
+    win_m = _clamp_int(window_minutes, 30, 1, 720)
+    min_st = _clamp_int(min_status, 400, 100, 599)
+    cap_samples = _clamp_int(max_samples, 10, 1, 20)
+    cap_lines = _clamp_int(max_scan_lines, 1000, 50, 4000)
+
+    unavailable: Dict[str, Any] = {
+        "ok": True,
+        "available": False,
+        "service": unit,
+        "window_minutes": win_m,
+        "min_status": min_st,
+        "lines_scanned": 0,
+        "error_count": 0,
+        "error_samples": [],
+        "chat_error_count": 0,
+        "chat_error_samples": [],
+        "http_4xx_count": 0,
+        "http_5xx_count": 0,
+        "auth_flow": {"gate_get": 0, "gate_post": 0, "http_401": 0, "http_403": 0},
+        "http_routes": [],
+        "matched_count": 0,
+        "matched_lines": [],
+    }
+    try:
+        proc = subprocess.run(
+            [
+                "journalctl",
+                "-u",
+                unit,
+                "--since",
+                f"{win_m} minutes ago",
+                "--output=short-iso",
+                "--no-pager",
+                "-n",
+                str(cap_lines),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return unavailable
+
+    if proc.returncode != 0:
+        return unavailable
+
+    lines = proc.stdout.splitlines()
+    parsed = parse_journal_lines(
+        lines,
+        min_status=min_st,
+        path_prefix=path_prefix,
+        contains=contains,
+        max_samples=cap_samples,
+        max_routes=20,
+        sample_max_len=200,
+    )
+    return {
+        "ok": True,
+        "available": True,
+        "service": unit,
+        "window_minutes": win_m,
+        "min_status": min_st,
+        "lines_scanned": len(lines),
+        **parsed,
+    }
+
 
 def check_journal_errors(
     service_name: str = "botex-cloud.service",
@@ -530,7 +783,10 @@ def check_journal_errors(
     max_samples: int = 5,
 ) -> Dict[str, Any]:
     """Scan recent systemd journal lines for tracebacks/errors (read-only, masked)."""
-    from botex.tools.security import mask_secrets
+    norm_service = str(service_name or "botex-cloud.service").strip().lower()
+    unit = _ALLOWED_JOURNAL_SERVICES.get(norm_service)
+    win_h = _clamp_int(window_hours, 12, 1, 168)
+    cap_samples = _clamp_int(max_samples, 5, 1, 20)
 
     _unavailable = {
         "available": False,
@@ -538,15 +794,21 @@ def check_journal_errors(
         "samples": [],
         "chat_error_count": 0,
         "chat_error_samples": [],
+        "http_4xx_count": 0,
+        "http_5xx_count": 0,
+        "http_5xx_routes": [],
     }
+    if unit is None:
+        return dict(_unavailable)
+
     try:
         proc = subprocess.run(
             [
                 "journalctl",
                 "-u",
-                service_name,
+                unit,
                 "--since",
-                f"{int(window_hours)} hours ago",
+                f"{win_h} hours ago",
                 "--no-pager",
                 "-n",
                 "400",
@@ -562,32 +824,22 @@ def check_journal_errors(
     if proc.returncode != 0:
         return dict(_unavailable)
 
-    matched: List[str] = []
-    seen: set[str] = set()
-    total_matches = 0
-    chat_matched: List[str] = []
-    chat_seen: set[str] = set()
-    chat_total = 0
-    for raw_line in proc.stdout.splitlines():
-        if any(marker in raw_line for marker in _JOURNAL_ERROR_MARKERS):
-            total_matches += 1
-            cleaned = mask_secrets(raw_line.strip())[:160]
-            if cleaned and cleaned not in seen and len(matched) < max_samples:
-                seen.add(cleaned)
-                matched.append(cleaned)
-        if any(marker in raw_line for marker in _JOURNAL_CHAT_ERROR_MARKERS):
-            chat_total += 1
-            cleaned = mask_secrets(raw_line.strip())[:160]
-            if cleaned and cleaned not in chat_seen and len(chat_matched) < max_samples:
-                chat_seen.add(cleaned)
-                chat_matched.append(cleaned)
-
+    parsed = parse_journal_lines(
+        proc.stdout.splitlines(),
+        min_status=500,
+        max_samples=cap_samples,
+        max_routes=5,
+        sample_max_len=160,
+    )
     return {
         "available": True,
-        "error_count": total_matches,
-        "samples": matched,
-        "chat_error_count": chat_total,
-        "chat_error_samples": chat_matched,
+        "error_count": parsed["error_count"],
+        "samples": parsed["error_samples"],
+        "chat_error_count": parsed["chat_error_count"],
+        "chat_error_samples": parsed["chat_error_samples"],
+        "http_4xx_count": parsed["http_4xx_count"],
+        "http_5xx_count": parsed["http_5xx_count"],
+        "http_5xx_routes": parsed["http_routes"],
     }
 
 
@@ -718,10 +970,15 @@ def build_sentinel_status_markdown(report: Dict[str, Any]) -> str:
                 "",
                 "## Journal Errors (12h)",
                 f"- Matched error/traceback lines: `{journal.get('error_count', 0)}`",
+                f"- HTTP status counts: `4xx={journal.get('http_4xx_count', 0)}` | `5xx={journal.get('http_5xx_count', 0)}`",
             ]
         )
         for sample in journal.get("samples") or []:
             lines.append(f"  - `{sample}`")
+        for route in journal.get("http_5xx_routes") or []:
+            lines.append(
+                f"  - `HTTP {route.get('status')} {route.get('method')} {route.get('path')}` x{route.get('count', 1)}"
+            )
         if int(journal.get("chat_error_count") or 0) > 0:
             lines.extend(
                 [
@@ -793,6 +1050,8 @@ def run_ops_sentinel(
         degraded.append("provider_errors")
     if journal.get("available") and int(journal.get("error_count") or 0) > 0:
         degraded.append("journal_errors")
+    if journal.get("available") and int(journal.get("http_5xx_count") or 0) > 0:
+        degraded.append("journal_http_5xx")
     if memory_reconciliation.get("state") == "error":
         degraded.append("memory_reconciliation_error")
 
@@ -865,6 +1124,8 @@ def run_ops_sentinel(
             f"recent_12h_errors={sum((providers.get('recent_errors_by_provider') or {}).values())}; "
             f"journal_errors={journal.get('error_count', 0)}; "
             f"chat_errors={journal.get('chat_error_count', 0)}; "
+            f"http_4xx={journal.get('http_4xx_count', 0)}; "
+            f"http_5xx={journal.get('http_5xx_count', 0)}; "
             f"memory_reconciliation: pending={int(memory_reconciliation.get('pending_count') or 0)} "
             f"added={int(memory_reconciliation.get('added_count') or 0)} "
             f"overdue={int(memory_reconciliation.get('overdue_count') or 0)} "

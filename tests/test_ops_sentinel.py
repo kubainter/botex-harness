@@ -506,3 +506,179 @@ def test_ops_sentinel_attribution_omits_raw_error_text(tmp_path, monkeypatch):
         }
     )
     assert "SUPER_SECRET_RAW_ERROR_12345" not in md
+
+
+def test_collect_ops_log_digest_aggregates_http_and_auth_flow_and_strips_query_secrets(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from botex.ops.ops_sentinel import collect_ops_log_digest
+
+    sample_log = "\n".join(
+        [
+            '2026-12-24T22:00:01+00:00 vps botex: INFO:     127.0.0.1:54321 - "GET /api/approvals HTTP/1.1" 200 OK',
+            '2026-12-24T22:00:02+00:00 vps botex: INFO:     127.0.0.1:54321 - "GET /gate HTTP/1.1" 200 OK',
+            '2026-12-24T22:00:03+00:00 vps botex: INFO:     127.0.0.1:54321 - "GET /gate HTTP/1.1" 200 OK',
+            '2026-12-24T22:00:04+00:00 vps botex: INFO:     127.0.0.1:54321 - "POST /api/approvals/unfreeze-64dd162837/decide?token=sk-abcdefghijklmnop HTTP/1.1" 403 Forbidden',
+            '2026-12-24T22:00:05+00:00 vps botex: INFO:     127.0.0.1:54321 - "POST /api/approvals/unfreeze-64dd162837/decide?token=sk-abcdefghijklmnop HTTP/1.1" 403 Forbidden',
+            '2026-12-24T22:00:06+00:00 vps botex: INFO:     127.0.0.1:54321 - "POST /api/approvals/unfreeze-64dd162837/decide?token=sk-abcdefghijklmnop HTTP/1.1" 403 Forbidden',
+            '2026-12-24T22:00:07+00:00 vps botex: INFO:     127.0.0.1:54321 - "POST /api/approvals/unfreeze-64dd162837/decide?token=sk-abcdefghijklmnop HTTP/1.1" 403 Forbidden',
+        ]
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.subprocess.run",
+        lambda *a, **kw: SimpleNamespace(returncode=0, stdout=sample_log, stderr=""),
+    )
+    res = collect_ops_log_digest(service="botex-cloud", window_minutes=30, min_status=400)
+    assert res["ok"] is True
+    assert res["available"] is True
+    assert res["service"] == "botex-cloud.service"
+    assert res["http_4xx_count"] == 4
+    assert res["http_5xx_count"] == 0
+    assert res["auth_flow"] == {
+        "gate_get": 2,
+        "gate_post": 0,
+        "http_401": 0,
+        "http_403": 4,
+    }
+    assert res["http_routes"] == [
+        {
+            "method": "POST",
+            "path": "/api/approvals/unfreeze-64dd162837/decide",
+            "status": 403,
+            "count": 4,
+            "last_seen": "2026-12-24T22:00:07+00:00",
+        }
+    ]
+    serialized = repr(res)
+    assert "?token=" not in serialized
+    assert "sk-abcdefghijklmnop" not in serialized
+    assert "127.0.0.1:54321" not in serialized
+
+
+def test_collect_ops_log_digest_rejects_unallowlisted_service_without_subprocess(
+    monkeypatch,
+) -> None:
+    from botex.ops.ops_sentinel import collect_ops_log_digest
+
+    called = {"count": 0}
+
+    def _fail_subprocess(*args, **kwargs):
+        called["count"] += 1
+        raise AssertionError("subprocess.run must not be called for invalid service")
+
+    monkeypatch.setattr("botex.ops.ops_sentinel.subprocess.run", _fail_subprocess)
+    res = collect_ops_log_digest(service="ssh; rm -rf /")
+    assert res["ok"] is False
+    assert res["error"] == "INVALID_SERVICE"
+    assert "botex-cloud" in res["allowed_services"]
+    assert called["count"] == 0
+
+
+def test_collect_ops_log_digest_contains_filter_masks_secrets_and_client_ip(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from botex.ops.ops_sentinel import collect_ops_log_digest
+
+    sample_log = "\n".join(
+        [
+            "2026-12-24T22:10:00+00:00 vps botex: ERROR: 10.0.0.5:41234 auth failed bearer=Bearer abcdef1234567890xyz123 key=sk-proj1234567890abcdef tok=btx_live_9876543210abcdef",
+            '2026-12-24T22:10:01+00:00 vps botex: INFO: 192.168.1.9:55555 - "POST /api/approvals/1/decide?token=sk-proj1234567890abcdef HTTP/1.1" 403 Forbidden',
+        ]
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.subprocess.run",
+        lambda *a, **kw: SimpleNamespace(returncode=0, stdout=sample_log, stderr=""),
+    )
+    res = collect_ops_log_digest(contains="auth failed", window_minutes=True, max_samples=5)  # type: ignore[arg-type]
+    assert res["ok"] is True
+    assert res["window_minutes"] == 30
+    assert res["matched_count"] == 1
+    assert len(res["matched_lines"]) == 1
+    line = res["matched_lines"][0]
+    assert "[client]" in line
+    assert "10.0.0.5:41234" not in line
+    assert "abcdef1234567890xyz123" not in line
+    assert "sk-proj1234567890abcdef" not in line
+    assert "btx_live_9876543210abcdef" not in line
+    assert "[REDACTED]" in line
+
+
+def test_run_ops_sentinel_degrades_on_http_5xx_not_4xx(tmp_path: Path, monkeypatch) -> None:
+    db_path = tmp_path / "swarm.db"
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_deploy_drift",
+        lambda ws: {"ok": True, "in_sync": True, "head": "abc1234", "origin_main": "abc1234"},
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_providers_and_recent_errors",
+        lambda cfg=None: {
+            "configured_providers": ["groq"],
+            "missing_auth_providers": [],
+            "window_hours": 12.0,
+            "recent_runs": 0,
+            "recent_errors_by_provider": {},
+            "recent_failure_kinds": {},
+        },
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_journal_errors",
+        lambda: {
+            "available": True,
+            "error_count": 0,
+            "samples": [],
+            "chat_error_count": 0,
+            "chat_error_samples": [],
+            "http_4xx_count": 12,
+            "http_5xx_count": 0,
+            "http_5xx_routes": [],
+        },
+    )
+    res_4xx = run_ops_sentinel(
+        workspace_dir=str(tmp_path),
+        db_path=db_path,
+        save_to_vault=False,
+        refresh_brief=True,
+    )
+    assert res_4xx["overall_status"] == "HEALTHY"
+    assert "journal_http_5xx" not in res_4xx["degraded_checks"]
+    brief = get_bot_brief(OPS_SENTINEL_SLUG, db_path=db_path)
+    assert brief is not None
+    assert "http_4xx=12" in brief["content"]
+    assert "http_5xx=0" in brief["content"]
+
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_journal_errors",
+        lambda: {
+            "available": True,
+            "error_count": 0,
+            "samples": [],
+            "chat_error_count": 0,
+            "chat_error_samples": [],
+            "http_4xx_count": 2,
+            "http_5xx_count": 3,
+            "http_5xx_routes": [
+                {
+                    "method": "POST",
+                    "path": "/api/tasks",
+                    "status": 500,
+                    "count": 3,
+                    "last_seen": "",
+                }
+            ],
+        },
+    )
+    res_5xx = run_ops_sentinel(
+        workspace_dir=str(tmp_path),
+        db_path=db_path,
+        save_to_vault=False,
+        refresh_brief=True,
+    )
+    assert res_5xx["overall_status"] == "DEGRADED"
+    assert "journal_http_5xx" in res_5xx["degraded_checks"]
+    md = build_sentinel_status_markdown(res_5xx)
+    assert "`4xx=2` | `5xx=3`" in md
+    assert "HTTP 500 POST /api/tasks" in md
