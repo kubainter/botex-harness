@@ -253,15 +253,24 @@
       >
         <div class="flex items-center space-x-2 truncate">
           <AlertTriangleIcon class="w-3.5 h-3.5 text-rose-400 shrink-0" aria-hidden="true" />
-          <span class="truncate">{{ t('app.auth.banner') }}</span>
+          <span class="truncate">{{ t(authError === 'HTTP 403' ? 'app.auth.banner.forbidden' : 'app.auth.banner') }}</span>
         </div>
-        <button
-          type="button"
-          class="underline text-xs text-rose-300 hover:text-white shrink-0 ml-2 font-mono min-h-[44px] px-2"
-          @click="currentView = 'settings'"
-        >
-          {{ lang === 'pl' ? 'Ustawienia' : 'Settings' }} &rarr;
-        </button>
+        <div class="flex items-center shrink-0 ml-2 gap-1">
+          <a
+            v-if="authError === 'HTTP 403'"
+            href="/gate"
+            class="underline text-xs text-rose-200 hover:text-white font-mono min-h-[44px] px-2 flex items-center"
+          >
+            {{ t('app.auth.unlock') }} &rarr;
+          </a>
+          <button
+            type="button"
+            class="underline text-xs text-rose-300 hover:text-white font-mono min-h-[44px] px-2"
+            @click="currentView = 'settings'"
+          >
+            {{ lang === 'pl' ? 'Ustawienia' : 'Settings' }} &rarr;
+          </button>
+        </div>
       </div>
 
       <!-- Low Balance Warning Banner -->

@@ -26,7 +26,9 @@ export const useAuthStore = defineStore('auth', () => {
     accessToken.value = token
     setStoredAccessToken(token)
     wsManager.reconnect()
-    checkHealth()
+    void api.refreshGateSession(token).finally(() => {
+      void checkHealth()
+    })
   }
 
   async function checkHealth(): Promise<boolean> {

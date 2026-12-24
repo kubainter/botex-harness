@@ -205,6 +205,27 @@ export const api = {
     return request<HealthStatus>('/api/health')
   },
 
+  async refreshGateSession(tokenOverride?: string): Promise<boolean> {
+    const token = (tokenOverride ?? getStoredAccessToken()).trim()
+    if (!token) return false
+    const baseUrl = getStoredBackendUrl()
+    const url = `${baseUrl}/api/auth/gate`
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { Authorization: `Bearer ${token}` }
+      })
+      if (response.ok) {
+        authError.value = null
+        return true
+      }
+      return false
+    } catch {
+      return false
+    }
+  },
+
   // 2. Wallet & Credits
   async getWallet(provider: string = 'openrouter', forceRefresh: boolean = false): Promise<WalletInfo> {
     const params = new URLSearchParams({
