@@ -477,3 +477,351 @@ def test_engine_dispatches_channel_messages_and_channel_post_end_to_end(
     assert len(msgs) == 2
     assert msgs[1]["sender_slug"] == "botex-e2e"
     assert "native post from readonly worker" in msgs[1]["content"]
+
+
+def test_channel_tools_bypass_edge_tool_executor_and_emit_broadcast(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Remote EdgeToolExecutor handles workspace reads while channel tools stay local and broadcast."""
+    import json
+    from types import SimpleNamespace
+
+    db_path = _seed_channel(tmp_path, "arena-edge", acl_mode="open", participants=["botex-edge"])
+    swarm_store.post_channel_message(
+        "arena-edge",
+        "antigravity",
+        "edge split brief",
+        sender_origin="antigravity@test",
+        db_path=db_path,
+    )
+    monkeypatch.setattr(swarm_store, "_swarm_store_db_path", lambda: db_path)
+
+    edge_calls: list[tuple[str, str]] = []
+
+    class _FakeEdgeExecutor:
+        async def execute(self, tool_name, args, root_path, *, task_id=None, call_id=None):
+            if tool_name in ("channel_messages", "channel_post"):
+                raise AssertionError(f"{tool_name} must never hit EdgeToolExecutor")
+            edge_calls.append((tool_name, str(call_id or "")))
+            return {"ok": True, "path": args.get("path", ""), "content": "edge file body"}
+
+        async def execute_batch(self, calls, root_path, *, task_id=None):
+            out = []
+            for call in calls:
+                out.append(
+                    await self.execute(
+                        call["tool_name"],
+                        call.get("args", {}),
+                        root_path,
+                        task_id=task_id,
+                        call_id=call.get("call_id"),
+                    )
+                )
+            return out
+
+    secret = "sk-9876543210fedcba9876543210"
+    broadcast_events: list[tuple[str, dict]] = []
+
+    def _on_channel_message(chan_id: str, message: dict) -> None:
+        broadcast_events.append((chan_id, message))
+        raise RuntimeError("simulated ws disconnect")
+
+    responses = [
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="",
+                        tool_calls=[
+                            SimpleNamespace(
+                                id="call_edge_read",
+                                function=SimpleNamespace(
+                                    name="read_file_lines",
+                                    arguments=json.dumps({"path": "foo.py", "start": 1, "end": 5}),
+                                ),
+                            )
+                        ],
+                    ),
+                    finish_reason="tool_calls",
+                )
+            ],
+            usage=None,
+        ),
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="",
+                        tool_calls=[
+                            SimpleNamespace(
+                                id="call_chan_read",
+                                function=SimpleNamespace(
+                                    name="channel_messages",
+                                    arguments=json.dumps({"channel_id": "arena-edge", "limit": 10}),
+                                ),
+                            )
+                        ],
+                    ),
+                    finish_reason="tool_calls",
+                )
+            ],
+            usage=None,
+        ),
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="",
+                        tool_calls=[
+                            SimpleNamespace(
+                                id="call_chan_post",
+                                function=SimpleNamespace(
+                                    name="channel_post",
+                                    arguments=json.dumps(
+                                        {
+                                            "channel_id": "arena-edge",
+                                            "content": f"edge worker reply {secret}",
+                                        }
+                                    ),
+                                ),
+                            )
+                        ],
+                    ),
+                    finish_reason="tool_calls",
+                )
+            ],
+            usage=None,
+        ),
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="STATUS: DONE\nposted with broadcast isolation",
+                        tool_calls=None,
+                    ),
+                    finish_reason="stop",
+                )
+            ],
+            usage=None,
+        ),
+    ]
+
+    class _FakeClient:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+        async def _create(self, **kwargs):
+            return responses.pop(0)
+
+    monkeypatch.setattr(engine, "build_async_client", lambda *a, **k: _FakeClient())
+    monkeypatch.setattr(
+        engine,
+        "resolve_provider",
+        lambda prov="": ("nvidia", {"models": ["mock/model"]}),
+    )
+    monkeypatch.setattr(engine, "resolve_model_candidates", lambda *a, **k: ["mock/model"])
+    monkeypatch.setattr(engine, "check_model_price", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(engine, "check_model_tools", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(engine, "check_budget_limit", lambda *a, **k: (False, 0.0))
+    monkeypatch.setattr(engine, "log_run", lambda **kw: {"cost_usd": 0.0})
+    monkeypatch.setattr(engine, "print_run_summary", lambda *a, **k: None)
+    monkeypatch.setattr(engine, "resolve_workspace", lambda ws="": str(tmp_path))
+    monkeypatch.setattr(engine, "workspace_unmappable_reason", lambda ws="": None)
+    monkeypatch.setattr(engine, "_active_workspace_freeze", lambda *a, **k: None)
+    monkeypatch.setattr(
+        engine,
+        "load_config",
+        lambda *a, **k: {
+            "engine": {"require_zdr": False},
+            "providers": {"nvidia": {"models": ["mock/model"]}},
+        },
+    )
+
+    res = asyncio.run(
+        engine.run_botex_task(
+            task="Read foo.py via edge, read arena-edge, post reply.",
+            workspace_dir="edge://dev-1/ws-1",
+            provider="nvidia",
+            model="mock/model",
+            api_key="test-key",
+            allow_non_zdr=True,
+            mode="readonly",
+            max_turns=6,
+            tool_executor=_FakeEdgeExecutor(),
+            channel_id="arena-edge",
+            channel_sender_slug="botex-edge",
+            on_channel_message=_on_channel_message,
+        )
+    )
+    assert res["ok"] is True, res
+    assert res["status"] == "DONE"
+    assert edge_calls == [("read_file_lines", "call_edge_read")]
+
+    msgs = swarm_store.list_channel_messages("arena-edge", limit=10, db_path=db_path)
+    assert len(msgs) == 2
+    assert msgs[1]["sender_slug"] == "botex-edge"
+    assert secret not in msgs[1]["content"]
+    assert "edge worker reply" in msgs[1]["content"]
+
+    assert len(broadcast_events) == 1
+    b_chan, b_msg = broadcast_events[0]
+    assert b_chan == "arena-edge"
+    assert b_msg["channel_id"] == "arena-edge"
+    assert b_msg["sender_slug"] == "botex-edge"
+    assert b_msg["untrusted"] is True
+    assert secret not in b_msg["content"]
+    assert "edge worker reply" in b_msg["content"]
+    assert "<untrusted_channel_message" in b_msg["content"]
+
+
+def test_mixed_readonly_batch_preserves_order_with_channel_messages(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Mixed [read_file_lines, channel_messages, read_file_lines] keeps exact tool_call_id order."""
+    import json
+    from types import SimpleNamespace
+
+    db_path = _seed_channel(tmp_path, "arena-batch", acl_mode="open", participants=["botex-batch"])
+    swarm_store.post_channel_message(
+        "arena-batch",
+        "antigravity",
+        "batch channel message",
+        sender_origin="antigravity@test",
+        db_path=db_path,
+    )
+    monkeypatch.setattr(swarm_store, "_swarm_store_db_path", lambda: db_path)
+
+    edge_calls: list[str] = []
+
+    class _FakeEdgeExecutor:
+        async def execute(self, tool_name, args, root_path, *, task_id=None, call_id=None):
+            if tool_name in ("channel_messages", "channel_post"):
+                raise AssertionError(f"{tool_name} must never hit EdgeToolExecutor")
+            edge_calls.append(str(call_id or ""))
+            return {"ok": True, "path": args.get("path", ""), "content": f"body-{call_id}"}
+
+        async def execute_batch(self, calls, root_path, *, task_id=None):
+            out = []
+            for call in calls:
+                out.append(
+                    await self.execute(
+                        call["tool_name"],
+                        call.get("args", {}),
+                        root_path,
+                        task_id=task_id,
+                        call_id=call.get("call_id"),
+                    )
+                )
+            return out
+
+    seen_tool_msgs: list[list[tuple[str, str]]] = []
+    responses = [
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="",
+                        tool_calls=[
+                            SimpleNamespace(
+                                id="tc_1",
+                                function=SimpleNamespace(
+                                    name="read_file_lines",
+                                    arguments=json.dumps({"path": "a.py", "start": 1, "end": 3}),
+                                ),
+                            ),
+                            SimpleNamespace(
+                                id="tc_2",
+                                function=SimpleNamespace(
+                                    name="channel_messages",
+                                    arguments=json.dumps({"channel_id": "arena-batch", "limit": 5}),
+                                ),
+                            ),
+                            SimpleNamespace(
+                                id="tc_3",
+                                function=SimpleNamespace(
+                                    name="read_file_lines",
+                                    arguments=json.dumps({"path": "b.py", "start": 1, "end": 3}),
+                                ),
+                            ),
+                        ],
+                    ),
+                    finish_reason="tool_calls",
+                )
+            ],
+            usage=None,
+        ),
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="STATUS: DONE\nmixed batch complete",
+                        tool_calls=None,
+                    ),
+                    finish_reason="stop",
+                )
+            ],
+            usage=None,
+        ),
+    ]
+
+    class _FakeClient:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+        async def _create(self, **kwargs):
+            tool_pairs = [
+                (m.get("tool_call_id", ""), str(m.get("content", "")))
+                for m in kwargs.get("messages", [])
+                if m.get("role") == "tool"
+            ]
+            if tool_pairs:
+                seen_tool_msgs.append(tool_pairs)
+            return responses.pop(0)
+
+    monkeypatch.setattr(engine, "build_async_client", lambda *a, **k: _FakeClient())
+    monkeypatch.setattr(
+        engine,
+        "resolve_provider",
+        lambda prov="": ("nvidia", {"models": ["mock/model"]}),
+    )
+    monkeypatch.setattr(engine, "resolve_model_candidates", lambda *a, **k: ["mock/model"])
+    monkeypatch.setattr(engine, "check_model_price", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(engine, "check_model_tools", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(engine, "check_budget_limit", lambda *a, **k: (False, 0.0))
+    monkeypatch.setattr(engine, "log_run", lambda **kw: {"cost_usd": 0.0})
+    monkeypatch.setattr(engine, "print_run_summary", lambda *a, **k: None)
+    monkeypatch.setattr(engine, "resolve_workspace", lambda ws="": str(tmp_path))
+    monkeypatch.setattr(engine, "workspace_unmappable_reason", lambda ws="": None)
+    monkeypatch.setattr(engine, "_active_workspace_freeze", lambda *a, **k: None)
+    monkeypatch.setattr(
+        engine,
+        "load_config",
+        lambda *a, **k: {
+            "engine": {"require_zdr": False},
+            "providers": {"nvidia": {"models": ["mock/model"]}},
+        },
+    )
+
+    res = asyncio.run(
+        engine.run_botex_task(
+            task="Run mixed readonly batch.",
+            workspace_dir="edge://dev-1/ws-1",
+            provider="nvidia",
+            model="mock/model",
+            api_key="test-key",
+            allow_non_zdr=True,
+            mode="readonly",
+            max_turns=4,
+            tool_executor=_FakeEdgeExecutor(),
+            channel_id="arena-batch",
+            channel_sender_slug="botex-batch",
+        )
+    )
+    assert res["ok"] is True, res
+    assert edge_calls == ["tc_1", "tc_3"]
+    assert len(seen_tool_msgs) == 1
+    ids = [tid for tid, _ in seen_tool_msgs[0]]
+    assert ids == ["tc_1", "tc_2", "tc_3"]
+    assert "body-tc_1" in seen_tool_msgs[0][0][1]
+    assert "batch channel message" in seen_tool_msgs[0][1][1]
+    assert "body-tc_3" in seen_tool_msgs[0][2][1]

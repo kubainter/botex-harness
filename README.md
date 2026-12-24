@@ -166,6 +166,7 @@ Readiness is not an MCP tool: run `botex health` for a local harness, or read th
 ### Tethered Bots & Stewardship
 * **`swarm_list_bots()`**: Lists registered Tethered Bots, active host leases, and brief metadata.
 * **`bot_consult(bot_id, query)`**: Single-hop consult of a Tethered Bot — returns its brief and its active vault recall.
+* **`ops_log_digest(window_minutes, service, min_status, path_prefix, contains, max_samples)`**: Returns a read-only, secret-masked live systemd journal digest (HTTP 4xx/5xx route counts, `/gate` auth counters, and recent tracebacks) without SSH.
 * **`bot_report_activity(bot_id, scope_path, summary, fencing_token)`**: Acquires or refreshes a fenced activity lease for a bot on a scope.
 * **`request_workspace_unfreeze(freeze_id, justification)`**: Asks the `ops-sentinel` to verify a frozen Edge workspace against its pre-mutation manifest and clear the freeze once the on-disk state matches.
 * **`botex_report_violation(offender, violation_code, ...)`**: Records a verified peer rule violation in the isolated BlackBox ledger (never through `save_memory`).

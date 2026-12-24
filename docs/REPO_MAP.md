@@ -137,7 +137,7 @@ targeted + integration tests.
 | `botex/ops/maintenance.py` | `warm_provider_metadata`, `sweep_empty_chat_sessions`, `repair_frontmatter_ids`, `rotate_analytics_ledger`, `repair_dead_links`, `catalog_drift_report_path`, `+5 more` | `test_catalog_maintenance.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py`, `test_idle_backend_layers.py`, +2 more |
 | `botex/ops/memory_reconciliation.py` | `collect_semantic_changed_files`, `scan_memory_implications`, `load_queue`, `refresh_queue_progress`, `render_queue_vault_markdown`, `reconcile_deploy_memory` | `test_memory_reconciliation.py` |
 | `botex/ops/migrate_projects.py` | `infer_project_from_note`, `migrate_memory_dir`, `consolidate_mangled_windows_dirs`, `ensure_projects_migrated`, `main` | `test_curator_and_migration_f4.py`, `test_curator_f7.py`, `test_memory_v2.py` |
-| `botex/ops/ops_sentinel.py` | `ensure_ops_sentinel_registered`, `workspace_unfreeze_lock`, `verify_and_unfreeze_via_sentinel`, `check_deploy_drift`, `check_providers_and_recent_errors`, `check_swarm_hygiene`, `+4 more` | `test_edge_unfreeze_security.py`, `test_ops_sentinel.py` |
+| `botex/ops/ops_sentinel.py` | `ensure_ops_sentinel_registered`, `workspace_unfreeze_lock`, `verify_and_unfreeze_via_sentinel`, `check_deploy_drift`, `check_providers_and_recent_errors`, `check_swarm_hygiene`, `+6 more` | `test_edge_unfreeze_security.py`, `test_ops_sentinel.py` |
 
 ### `botex.providers`
 
@@ -226,4 +226,4 @@ targeted + integration tests.
 | File | Key Public Symbols | Tests |
 |---|---|---|
 | `botex/__init__.py` | — | `test_botex.py`, `test_brief_curator.py`, `test_challenger_m7_concurrency.py`, `test_ct_hygiene.py`, +38 more |
-| `server.py` | `SubagentAttemptResult`, `SubagentTaskResult`, `start_task`, `get_task_status`, `list_tasks`, `fetch_url`, `+33 more` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +39 more |
+| `server.py` | `SubagentAttemptResult`, `SubagentTaskResult`, `start_task`, `get_task_status`, `list_tasks`, `fetch_url`, `+34 more` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +39 more |

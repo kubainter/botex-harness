@@ -3142,6 +3142,7 @@ def test_mcp_tool_surface():
         "swarm_channel_post",
         "swarm_channel_finalize",
         "bot_consult",
+        "ops_log_digest",
         "bot_report_activity",
         "get_stats",
         "clean_snapshots",
