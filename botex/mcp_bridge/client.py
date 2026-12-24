@@ -32,23 +32,33 @@ CONNECT_RETRIES = 3
 # Read-only tools may retry after the request was sent; mutating calls retry
 # ONCE and only on a transport-level error (at-least-once semantics).
 IDEMPOTENT_TOOLS = {
+    "bot_consult",
+    "fetch_url",
+    "find_graph_health",
+    "get_backlinks",
+    "get_outline",
     "get_stats",
     "get_task_status",
-    "recommend_models",
-    "search_memory",
-    "recall_memory",
-    "reflect_memory",
+    "list_tasks",
+    "ops_log_digest",
     "read_memory",
     "read_scratchpad",
-    "get_backlinks",
-    "find_graph_health",
-    "get_outline",
-    "fetch_url",
-    "list_tasks",
+    "recall_memory",
+    "recommend_models",
+    "reflect_memory",
+    "search_memory",
+    "swarm_list_bots",
 }
 
 # Read-class tools eligible for the stateless /mcp/http fast path.
-HTTP_READ_TOOLS = {"recall_memory", "get_task_status", "list_tasks"}
+HTTP_READ_TOOLS = {
+    "bot_consult",
+    "get_task_status",
+    "list_tasks",
+    "ops_log_digest",
+    "recall_memory",
+    "swarm_list_bots",
+}
 
 
 def _env_num(name: str, default: float, cast=float) -> float:

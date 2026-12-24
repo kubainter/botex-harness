@@ -495,3 +495,55 @@ def test_pick_slot_initializes_slots_lazily(monkeypatch):
     slot = c._pick_slot()
     assert slot.idx == 0
     assert len(c._slots) == 2
+
+
+def test_ops_and_bot_read_tools_use_http_fast_path_with_idempotent_fallback(monkeypatch):
+    """ops_log_digest, bot_consult, and swarm_list_bots use /mcp/http and fall back to SSE."""
+    from botex.mcp_bridge.client import HTTP_READ_TOOLS, IDEMPOTENT_TOOLS
+
+    target_tools = ("ops_log_digest", "bot_consult", "swarm_list_bots")
+    for tool_name in target_tools:
+        assert tool_name in HTTP_READ_TOOLS
+        assert tool_name in IDEMPOTENT_TOOLS
+
+    c = _client(monkeypatch, http_reads="1")
+    http_calls: list[str] = []
+
+    async def _ok_http(name, args):
+        http_calls.append(name)
+        return SimpleNamespace(content=[SimpleNamespace(text=f"http:{name}")], isError=False)
+
+    c._call_http = _ok_http
+    slot = MagicMock(spec=_SseSlot)
+    slot.in_flight = 0
+    slot.acquire = AsyncMock(return_value=_session_mock())
+    slot._teardown = AsyncMock()
+    c._slots = [slot]
+
+    for tool_name in target_tools:
+        text, is_err = asyncio.run(c.call_tool(tool_name, {}))
+        assert is_err is False
+        assert f"http:{tool_name}" in text
+    assert http_calls == list(target_tools)
+
+    # Verify fallback to SSE when /mcp/http raises.
+    sse_calls: list[str] = []
+
+    async def _fail_http(name, args):
+        raise ConnectionError("http down")
+
+    sess = _session_mock()
+
+    async def _sse_call(name, args):
+        sse_calls.append(name)
+        return SimpleNamespace(content=[SimpleNamespace(text=f"sse:{name}")], isError=False)
+
+    sess.call_tool = _sse_call
+    slot.acquire = AsyncMock(return_value=sess)
+    c._call_http = _fail_http
+
+    for tool_name in target_tools:
+        text, is_err = asyncio.run(c.call_tool(tool_name, {}))
+        assert is_err is False
+        assert f"sse:{tool_name}" in text
+    assert sse_calls == list(target_tools)
