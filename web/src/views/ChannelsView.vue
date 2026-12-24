@@ -1,7 +1,10 @@
 <template>
   <div class="h-full flex flex-col bg-botex-950 min-h-0">
     <!-- View header -->
-    <header class="shrink-0 border-b border-botex-800 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+    <header
+      class="shrink-0 border-b border-botex-800 px-4 sm:px-6 py-3 flex-wrap items-center justify-between gap-x-4 gap-y-2"
+      :class="swarm.selectedChannelId ? 'hidden lg:flex' : 'flex'"
+    >
       <div class="min-w-0">
         <h2 class="text-xl font-bold text-slate-100 flex items-center space-x-2">
           <HashIcon class="w-5 h-5 text-sky-400" aria-hidden="true" />
@@ -135,11 +138,11 @@
 
         <template v-else>
           <!-- Channel header -->
-          <div class="shrink-0 border-b border-botex-800 bg-botex-900/50 px-3 sm:px-4 py-2.5 space-y-1.5">
-            <div class="flex items-center gap-2">
+          <div class="shrink-0 border-b border-botex-800 bg-botex-900/50 px-2.5 sm:px-4 py-1.5 sm:py-2.5 space-y-1">
+            <div class="flex items-center gap-1.5 min-w-0">
               <button
                 type="button"
-                class="lg:hidden -ml-1.5 min-h-[44px] min-w-[44px] rounded-lg p-2 text-slate-300 hover:text-white hover:bg-botex-800 transition flex items-center justify-center shrink-0"
+                class="lg:hidden -ml-1 min-h-[44px] min-w-[44px] rounded-lg p-2 text-slate-300 hover:text-white hover:bg-botex-800 transition flex items-center justify-center shrink-0"
                 :aria-label="t('channels.back')"
                 :title="t('channels.back')"
                 @click="swarm.selectChannel(null)"
@@ -147,36 +150,68 @@
                 <ArrowLeftIcon class="w-4 h-4" aria-hidden="true" />
               </button>
               <HashIcon class="w-4 h-4 text-sky-400 shrink-0 hidden sm:block" aria-hidden="true" />
-              <h3 class="text-sm sm:text-base font-bold font-mono text-slate-100 truncate">{{ swarm.selectedChannel.name }}</h3>
-              <Badge v-if="isClosed(swarm.selectedChannel)" variant="default">
+              <h3 class="text-sm sm:text-base font-bold font-mono text-slate-100 truncate min-w-0 flex-1">{{ swarm.selectedChannel.name }}</h3>
+              <Badge v-if="isClosed(swarm.selectedChannel)" variant="default" class="shrink-0">
                 {{ t('channels.status.closed') }}
               </Badge>
-              <Badge :variant="isClosed(swarm.selectedChannel) ? 'default' : (swarm.selectedChannel.acl_mode === 'open' ? 'success' : 'info')">
+              <Badge :variant="isClosed(swarm.selectedChannel) ? 'default' : (swarm.selectedChannel.acl_mode === 'open' ? 'success' : 'info')" class="shrink-0">
                 {{ aclLabel(swarm.selectedChannel.acl_mode) }}
               </Badge>
-              <span class="ml-auto text-xs font-mono text-slate-400 shrink-0">
+              <button
+                type="button"
+                class="lg:hidden min-h-[36px] px-2 py-1 rounded-lg bg-botex-950 border border-botex-700 text-xs font-mono text-slate-200 flex items-center gap-1 shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60"
+                :aria-expanded="showMobileDetails"
+                :aria-label="t('channels.details.toggle')"
+                :title="t('channels.details.toggle')"
+                @click="showMobileDetails = !showMobileDetails"
+              >
+                <UsersIcon class="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
+                <span>{{ swarm.selectedChannel.participants.length }}</span>
+                <ChevronDownIcon class="w-3.5 h-3.5 transition-transform" :class="{ 'rotate-180': showMobileDetails }" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                class="lg:hidden min-h-[44px] min-w-[44px] rounded-lg text-slate-300 hover:text-white hover:bg-botex-800 transition flex items-center justify-center shrink-0 relative focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60"
+                :aria-label="t('channels.refresh')"
+                :title="t('channels.refresh')"
+                @click="reload()"
+              >
+                <span class="absolute top-2 right-2 w-1.5 h-1.5 rounded-full" :class="realtimeDotClass" aria-hidden="true" />
+                <RefreshCwIcon class="w-4 h-4" :class="{ 'animate-spin': swarm.loadingChannels }" aria-hidden="true" />
+              </button>
+              <span class="hidden lg:inline ml-auto text-xs font-mono text-slate-400 shrink-0">
                 {{ formatRelative(swarm.selectedChannel.updated_at) }}
               </span>
             </div>
-            <p v-if="swarm.selectedChannel.topic" class="text-xs text-slate-400 truncate pl-0.5">
-              {{ swarm.selectedChannel.topic }}
-            </p>
-            <div class="flex items-center gap-1.5 flex-wrap">
-              <span class="text-xs uppercase tracking-wider font-mono text-slate-400">
-                {{ t('channels.participants') }}:
+            <div :class="showMobileDetails ? 'block' : 'hidden lg:block'" class="space-y-1.5 pt-1">
+              <div v-if="swarm.selectedChannel.topic" class="flex items-start justify-between gap-2">
+                <p class="text-xs text-slate-400 break-words lg:truncate pl-0.5 min-w-0">
+                  {{ swarm.selectedChannel.topic }}
+                </p>
+                <span class="lg:hidden text-[11px] font-mono text-slate-400 shrink-0">
+                  {{ formatRelative(swarm.selectedChannel.updated_at) }}
+                </span>
+              </div>
+              <span v-else class="lg:hidden block text-[11px] font-mono text-slate-400 pl-0.5">
+                {{ formatRelative(swarm.selectedChannel.updated_at) }}
               </span>
-              <span
-                v-for="p in swarm.selectedChannel.participants"
-                :key="p"
-                class="inline-flex items-center gap-1.5 text-xs font-mono border rounded px-1.5 py-0.5 max-w-[160px]"
-                :class="participantStyle(p).chipClass"
-              >
-                <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="participantStyle(p).dotClass" aria-hidden="true" />
-                <span class="truncate">{{ p }}</span>
-              </span>
-              <span v-if="!swarm.selectedChannel.participants.length" class="text-xs font-mono text-slate-500">
-                {{ t('channels.participants.none') }}
-              </span>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="text-xs uppercase tracking-wider font-mono text-slate-400">
+                  {{ t('channels.participants') }}:
+                </span>
+                <span
+                  v-for="p in swarm.selectedChannel.participants"
+                  :key="p"
+                  class="inline-flex items-center gap-1.5 text-xs font-mono border rounded px-1.5 py-0.5 max-w-[160px]"
+                  :class="participantStyle(p).chipClass"
+                >
+                  <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="participantStyle(p).dotClass" aria-hidden="true" />
+                  <span class="truncate">{{ p }}</span>
+                </span>
+                <span v-if="!swarm.selectedChannel.participants.length" class="text-xs font-mono text-slate-500">
+                  {{ t('channels.participants.none') }}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -213,16 +248,16 @@
                 <article
                   v-for="msg in swarm.selectedChannelMessages"
                   :key="msg.message_id"
-                  class="flex"
-                  :class="isAnchorSender(msg.sender_slug) ? 'justify-start' : 'justify-end'"
+                  class="flex w-full"
+                  :class="isAnchorSender(msg.sender_slug) ? 'justify-start' : 'sm:justify-end justify-start'"
                 >
                   <div
-                    class="max-w-[85%] lg:max-w-[72%] rounded-xl border px-3 py-2 text-left"
+                    class="w-full sm:w-auto sm:max-w-[88%] lg:max-w-[76%] min-w-0 overflow-hidden rounded-xl border px-3 sm:px-3.5 py-2.5 text-left"
                     :class="[
                       participantStyle(msg.sender_slug).bubbleClass,
                       isAnchorSender(msg.sender_slug)
                         ? participantStyle(msg.sender_slug).accentLeftClass
-                        : participantStyle(msg.sender_slug).accentRightClass
+                        : [participantStyle(msg.sender_slug).accentLeftClass, 'sm:border-l', participantStyle(msg.sender_slug).accentRightClass]
                     ]"
                   >
                     <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 mb-1">
@@ -250,9 +285,10 @@
                       </Badge>
                       <span class="text-xs font-mono text-slate-400 ml-auto">{{ formatTimestamp(msg.created_at) }}</span>
                     </div>
-                    <p class="text-xs sm:text-[13px] leading-relaxed text-slate-100 whitespace-pre-wrap break-words text-left">
-                      {{ stripUntrustedWrapper(msg.content) }}
-                    </p>
+                    <div
+                      class="channel-markdown text-[13px] sm:text-sm leading-relaxed text-slate-100 break-words text-left select-text"
+                      v-html="renderSafeChannelMarkdown(msg.content)"
+                    />
                   </div>
                 </article>
               </template>
@@ -279,7 +315,7 @@
           </div>
 
           <!-- Compose -->
-          <div class="shrink-0 border-t border-botex-800 bg-botex-900/50 px-3 sm:px-4 py-2.5 space-y-2">
+          <div class="shrink-0 border-t border-botex-800 bg-botex-900/50 px-2.5 sm:px-4 py-2 space-y-1.5">
             <div
               v-if="postError"
               role="alert"
@@ -290,47 +326,50 @@
                 {{ t('channels.dismiss') }}
               </button>
             </div>
-            <div class="flex flex-col lg:flex-row lg:items-end gap-2">
-              <div class="flex items-center gap-2 lg:shrink-0">
-                <label class="sr-only" for="channel-sender">{{ t('channels.compose.sender') }}</label>
-                <select
-                  id="channel-sender"
-                  v-model="senderSlug"
-                  :aria-label="t('channels.compose.sender')"
-                  class="block w-full lg:w-auto min-h-[44px] lg:min-h-[36px] rounded-lg bg-botex-900 border border-botex-700 text-slate-100 text-xs font-mono px-2.5 py-2 transition-colors focus:outline-none focus:ring-1 focus:ring-brand-blue focus:border-brand-blue"
-                >
-                  <option value="operator">{{ t('channels.compose.senderOperator') }}</option>
-                  <option v-for="slug in senderOptions" :key="slug" :value="slug">{{ slug }}</option>
-                  <option value="__custom__">{{ t('channels.compose.senderCustom') }}</option>
-                </select>
-                <input
-                  v-if="senderSlug === '__custom__'"
-                  v-model="customSlug"
-                  type="text"
-                  :placeholder="t('channels.compose.senderCustomLabel')"
-                  :aria-label="t('channels.compose.senderCustomLabel')"
-                  class="block w-full lg:w-56 min-h-[44px] lg:min-h-[36px] rounded-lg bg-botex-950 border border-botex-700 text-slate-100 placeholder-slate-400 text-xs font-mono px-2.5 py-2 transition-colors focus:outline-none focus:ring-1 focus:ring-brand-blue focus:border-brand-blue"
-                >
-              </div>
+            <div class="flex items-center gap-2">
+              <label class="text-[11px] font-mono text-slate-400 shrink-0" for="channel-sender">{{ t('channels.compose.sender') }}:</label>
+              <select
+                id="channel-sender"
+                v-model="senderSlug"
+                :aria-label="t('channels.compose.sender')"
+                class="min-h-[34px] rounded-md bg-botex-900 border border-botex-700 text-slate-100 text-base sm:text-xs font-mono px-2 py-1 max-w-[180px] sm:max-w-xs transition-colors focus:outline-none focus:ring-1 focus:ring-brand-blue focus:border-brand-blue"
+              >
+                <option value="operator">{{ t('channels.compose.senderOperator') }}</option>
+                <option v-for="slug in senderOptions" :key="slug" :value="slug">{{ slug }}</option>
+                <option value="__custom__">{{ t('channels.compose.senderCustom') }}</option>
+              </select>
+              <input
+                v-if="senderSlug === '__custom__'"
+                v-model="customSlug"
+                type="text"
+                :placeholder="t('channels.compose.senderCustomLabel')"
+                :aria-label="t('channels.compose.senderCustomLabel')"
+                class="flex-1 min-w-0 min-h-[34px] rounded-md bg-botex-950 border border-botex-700 text-slate-100 placeholder-slate-400 text-base sm:text-xs font-mono px-2 py-1 transition-colors focus:outline-none focus:ring-1 focus:ring-brand-blue focus:border-brand-blue"
+              >
+            </div>
+            <div class="flex items-end gap-2">
               <textarea
                 id="channel-compose"
+                ref="composeRef"
                 v-model="draft"
-                rows="2"
-                :placeholder="t('channels.compose.placeholder')"
-                :aria-label="t('channels.compose.placeholder')"
-                class="block w-full min-h-[44px] max-h-40 rounded-lg bg-botex-950 border border-botex-700 text-slate-100 placeholder-slate-400 text-xs sm:text-sm px-3 py-2 transition-colors focus:outline-none focus:ring-1 focus:ring-brand-blue focus:border-brand-blue resize-y"
+                rows="1"
+                :placeholder="isCoarsePointer ? t('channels.compose.placeholder.short') : t('channels.compose.placeholder')"
+                :aria-label="isCoarsePointer ? t('channels.compose.placeholder.short') : t('channels.compose.placeholder')"
+                class="flex-1 min-w-0 min-h-[44px] max-h-28 sm:max-h-40 rounded-xl bg-botex-950 border border-botex-700 text-slate-100 placeholder-slate-400 text-base sm:text-sm px-3 py-2.5 transition-colors focus:outline-none focus:ring-1 focus:ring-brand-blue focus:border-brand-blue resize-none"
+                @input="autoResizeCompose"
                 @keydown="onComposeKeydown"
               />
-              <Button
-                variant="primary"
-                class="w-full lg:w-auto"
-                :disabled="!canSend"
-                :loading="swarm.postingMessage"
+              <button
+                type="button"
+                class="min-h-[44px] min-w-[44px] h-11 px-3.5 sm:px-4 rounded-xl bg-brand-blue hover:bg-blue-600 disabled:opacity-40 disabled:pointer-events-none text-white text-xs font-medium transition flex items-center justify-center gap-1.5 shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70"
+                :disabled="!canSend || swarm.postingMessage"
+                :aria-label="swarm.postingMessage ? t('channels.compose.sending') : t('channels.compose.send')"
+                :title="swarm.postingMessage ? t('channels.compose.sending') : t('channels.compose.send')"
                 @click="send()"
               >
-                <SendIcon class="w-3.5 h-3.5 mr-1.5" aria-hidden="true" />
-                {{ swarm.postingMessage ? t('channels.compose.sending') : t('channels.compose.send') }}
-              </Button>
+                <SendIcon class="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span class="hidden sm:inline">{{ swarm.postingMessage ? t('channels.compose.sending') : t('channels.compose.send') }}</span>
+              </button>
             </div>
           </div>
         </template>
@@ -422,7 +461,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useSwarmStore } from '../stores/swarm'
 import { apiErrorMessage } from '../api/errors'
 import type { SwarmChannelInfo } from '../api/types'
@@ -432,6 +471,7 @@ import Button from '../components/common/Button.vue'
 import Input from '../components/common/Input.vue'
 import Modal from '../components/common/Modal.vue'
 import { useChannelAutoScroll } from '../composables/useChannelAutoScroll'
+import { renderSafeChannelMarkdown } from '../utils/safeChannelMarkdown'
 import {
   getMessageAlignment,
   getParticipantStyle,
@@ -442,12 +482,14 @@ import {
 import {
   ArrowDown as ArrowDownIcon,
   ArrowLeft as ArrowLeftIcon,
+  ChevronDown as ChevronDownIcon,
   Hash as HashIcon,
   MessageSquare as MessageSquareIcon,
   Plus as PlusIcon,
   RefreshCw as RefreshCwIcon,
   Send as SendIcon,
-  ShieldAlert as ShieldAlertIcon
+  ShieldAlert as ShieldAlertIcon,
+  Users as UsersIcon
 } from 'lucide-vue-next'
 
 const swarm = useSwarmStore()
@@ -455,7 +497,25 @@ const { t } = useI18n()
 
 // Matches the backend identifier sanitizer: alphanumerics, underscores, hyphens (max 128).
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
-const UNTRUSTED_WRAPPER_RE = /^\s*<untrusted_channel_message\b[^>]*>([\s\S]*?)<\/untrusted_channel_message>\s*$/
+const showMobileDetails = ref(false)
+const isCoarsePointer = ref(false)
+let pointerMedia: MediaQueryList | null = null
+
+function updatePointerMedia(e?: MediaQueryListEvent): void {
+  isCoarsePointer.value = e ? e.matches : (pointerMedia?.matches ?? false)
+}
+
+onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    pointerMedia = window.matchMedia('(pointer: coarse)')
+    updatePointerMedia()
+    pointerMedia.addEventListener?.('change', updatePointerMedia)
+  }
+})
+
+onUnmounted(() => {
+  pointerMedia?.removeEventListener?.('change', updatePointerMedia)
+})
 
 // --- Realtime connection pill ------------------------------------------------
 const realtimeLabelKey = computed(() => {
@@ -568,13 +628,6 @@ async function reload(): Promise<void> {
   await swarm.fetchChannels()
 }
 
-// Displays the clean message body; the untrusted wrapper stays server-side data,
-// never rendered markup. Vue text interpolation keeps this XSS-safe.
-function stripUntrustedWrapper(raw: string): string {
-  const m = raw.match(UNTRUSTED_WRAPPER_RE)
-  return m ? m[1].replace(/^\r?\n/, '').replace(/\r?\n$/, '') : raw
-}
-
 function isClosed(ch: Pick<SwarmChannelInfo, 'status'>): boolean {
   return ch.status === 'closed'
 }
@@ -585,6 +638,7 @@ function aclLabel(mode: string): string {
 
 // --- Compose ------------------------------------------------------------------
 const draft = ref('')
+const composeRef = ref<HTMLTextAreaElement | null>(null)
 const postError = ref<string | null>(null)
 const senderSlug = ref<string>('operator')
 const customSlug = ref<string>('')
@@ -595,7 +649,20 @@ const effectiveSender = computed(() =>
 
 const canSend = computed(() => Boolean(swarm.selectedChannelId && draft.value.trim() && effectiveSender.value))
 
+function autoResizeCompose(): void {
+  const el = composeRef.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${el.scrollHeight}px`
+}
+
+function resetComposeHeight(): void {
+  const el = composeRef.value
+  if (el) el.style.height = ''
+}
+
 function onComposeKeydown(e: KeyboardEvent): void {
+  if (isCoarsePointer.value) return
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault()
     void send()
@@ -627,13 +694,17 @@ async function send(): Promise<void> {
     sender_origin: 'ui-operator',
     operator_override: true
   })
-  if (res.ok) draft.value = ''
+  if (res.ok) {
+    draft.value = ''
+    resetComposeHeight()
+  }
   else postError.value = composeErrorText(res.message ?? '')
 }
 
 // --- Scroll management ---------------------------------------------------------
 watch(() => swarm.selectedChannelId, () => {
   postError.value = null
+  showMobileDetails.value = false
 })
 
 async function loadOlder(): Promise<void> {
@@ -753,3 +824,112 @@ function formatTimestamp(iso: string): string {
 void swarm.fetchChannels()
 if (!swarm.bots.length) void swarm.fetchBots()
 </script>
+
+<style scoped>
+.channel-markdown :deep(p + p) {
+  margin-top: 0.5rem;
+}
+
+.channel-markdown :deep(h1),
+.channel-markdown :deep(h2),
+.channel-markdown :deep(h3),
+.channel-markdown :deep(h4) {
+  font-weight: 700;
+  color: rgb(248 250 252);
+  margin-top: 0.75rem;
+  margin-bottom: 0.25rem;
+}
+
+.channel-markdown :deep(h1:first-child),
+.channel-markdown :deep(h2:first-child),
+.channel-markdown :deep(h3:first-child),
+.channel-markdown :deep(h4:first-child) {
+  margin-top: 0;
+}
+
+.channel-markdown :deep(ul),
+.channel-markdown :deep(ol) {
+  margin: 0.375rem 0;
+  padding-left: 1.25rem;
+}
+
+.channel-markdown :deep(ul) {
+  list-style-type: disc;
+}
+
+.channel-markdown :deep(ol) {
+  list-style-type: decimal;
+}
+
+.channel-markdown :deep(li + li) {
+  margin-top: 0.125rem;
+}
+
+.channel-markdown :deep(code) {
+  background-color: rgb(2 6 23 / 0.9);
+  border: 1px solid rgb(30 41 59);
+  border-radius: 0.25rem;
+  padding: 0.0625rem 0.25rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88em;
+  color: rgb(186 230 253);
+}
+
+.channel-markdown :deep(pre) {
+  margin: 0.5rem 0;
+  padding: 0.625rem;
+  border-radius: 0.5rem;
+  background-color: rgb(2 6 23);
+  border: 1px solid rgb(30 41 59);
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.channel-markdown :deep(pre code) {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+}
+
+.channel-markdown :deep(a) {
+  color: rgb(125 211 252);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.channel-markdown :deep(blockquote) {
+  margin: 0.5rem 0;
+  padding-left: 0.75rem;
+  border-left: 2px solid rgb(51 65 85);
+  color: rgb(203 213 225);
+}
+
+.channel-markdown :deep(.channel-md-table-wrap) {
+  overflow-x: auto;
+  margin: 0.5rem 0;
+}
+
+.channel-markdown :deep(table) {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+
+.channel-markdown :deep(th),
+.channel-markdown :deep(td) {
+  border: 1px solid rgb(30 41 59);
+  padding: 0.375rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.channel-markdown :deep(th) {
+  background-color: rgb(2 6 23 / 0.75);
+  font-weight: 600;
+  color: rgb(226 232 240);
+}
+</style>
