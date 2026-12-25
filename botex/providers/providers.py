@@ -20,6 +20,7 @@ import copy
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -94,6 +95,65 @@ _VERTEX_PROJECT_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
 _VERTEX_LOCATION_RE = re.compile(r"^(global|[a-z]+-[a-z0-9]+[0-9])$")
 _VERTEX_ADC_SCOPES = ("https://www.googleapis.com/auth/cloud-platform",)
 _VERTEX_QUOTA_MAX_WINDOWS = 6
+_VERTEX_BILLING_SERVICE_ID = "C7E2-9256-1C43"
+_VERTEX_CATALOG_PRICE_TTL_S = 86400.0
+_VERTEX_CATALOG_MAX_PAGES = 5
+_VERTEX_BQ_CACHE_TTL_S = 900.0
+_VERTEX_BQ_TABLE_RE = re.compile(
+    r"^[a-z][a-z0-9-]{4,28}[a-z0-9]\.[A-Za-z0-9_]{1,128}\.[A-Za-z0-9_]{1,128}$"
+)
+_VERTEX_BQ_IDENT_PART_RE = re.compile(r"^[A-Za-z0-9_]{1,128}$")
+_VERTEX_BQ_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
+_VERTEX_BQ_MAX_BYTES_BILLED = 100_000_000
+_VERTEX_SKU_EXCLUDE_TERMS = (
+    "caching",
+    "cache",
+    "batch",
+    "long context",
+    "grounded",
+    "grounding",
+    "tuning",
+    "priority",
+    "flex",
+)
+_VERTEX_SKU_MODEL_PATTERNS: Tuple[Tuple[re.Pattern[str], Tuple[str, ...]], ...] = (
+    (
+        re.compile(r"\b3\.1\s+pro\b"),
+        ("google/gemini-3.1-pro", "google/gemini-3.1-pro-preview"),
+    ),
+    (
+        re.compile(r"\b3(?:\.0)?\s+pro\b"),
+        ("google/gemini-3-pro", "google/gemini-3-pro-preview"),
+    ),
+    (
+        re.compile(r"\b3\.1\s+flash[\s-]+lite\b"),
+        ("google/gemini-3.1-flash-lite", "google/gemini-3.1-flash-lite-preview"),
+    ),
+    (
+        re.compile(r"\b3\.1\s+flash\b(?![\s-]+lite\b)"),
+        ("google/gemini-3.1-flash", "google/gemini-3.1-flash-preview"),
+    ),
+    (
+        re.compile(r"\b3(?:\.0)?\s+flash[\s-]+lite\b"),
+        ("google/gemini-3-flash-lite", "google/gemini-3-flash-lite-preview"),
+    ),
+    (
+        re.compile(r"\b3(?:\.0)?\s+flash\b(?![\s-]+lite\b)"),
+        ("google/gemini-3-flash", "google/gemini-3-flash-preview"),
+    ),
+    (
+        re.compile(r"\b2\.5\s+flash[\s-]+lite\b"),
+        ("google/gemini-2.5-flash-lite", "google/gemini-2.5-flash-lite-preview"),
+    ),
+    (
+        re.compile(r"\b2\.5\s+flash\b(?![\s-]+lite\b)"),
+        ("google/gemini-2.5-flash", "google/gemini-2.5-flash-preview"),
+    ),
+    (
+        re.compile(r"\b2\.5\s+pro\b"),
+        ("google/gemini-2.5-pro", "google/gemini-2.5-pro-preview"),
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -1564,6 +1624,17 @@ class VertexAIProvider(BaseProvider):
 
     default_api_key_env: str = "GOOGLE_APPLICATION_CREDENTIALS"
     _OPENROUTER_ONLY_EXTRA_KEYS = GoogleAIStudioProvider._OPENROUTER_ONLY_EXTRA_KEYS
+    _billing_catalog_lock = threading.Lock()
+    _billing_catalog_cache: Dict[str, Tuple[float, Dict[str, Dict[str, float]]]] = {}
+    _bq_spend_lock = threading.Lock()
+    _bq_spend_cache: Dict[Tuple[str, str, str], Tuple[float, Dict[str, Any]]] = {}
+
+    @classmethod
+    def _clear_billing_caches(cls) -> None:
+        with cls._billing_catalog_lock:
+            cls._billing_catalog_cache.clear()
+        with cls._bq_spend_lock:
+            cls._bq_spend_cache.clear()
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -1790,30 +1861,213 @@ class VertexAIProvider(BaseProvider):
         slugs: List[str] = []
 
         def add(value: Any) -> None:
+            if not isinstance(value, str):
+                return
             slug = self._canonical_model_slug(value)
             if slug and slug not in slugs:
                 slugs.append(slug)
 
-        models = self.config.get("models")
-        if isinstance(models, list):
-            for item in models:
-                add(item)
-        fallbacks = self.config.get("model_fallbacks")
-        if isinstance(fallbacks, list):
-            for item in fallbacks:
-                add(item)
+        def add_collection(container: Any) -> None:
+            if isinstance(container, str):
+                add(container)
+            elif isinstance(container, (list, tuple)):
+                for item in container:
+                    add_collection(item)
+            elif isinstance(container, dict):
+                for val in container.values():
+                    add_collection(val)
+
+        add_collection(self.config.get("models"))
+        add_collection(self.config.get("model_fallbacks"))
         capabilities = self.config.get("capabilities")
         if isinstance(capabilities, dict):
             for item in capabilities:
                 add(item)
         return slugs
 
+    @staticmethod
+    def _finite_float(val: Any) -> Optional[float]:
+        parsed = _safe_float(val)
+        if parsed is None or not math.isfinite(parsed):
+            return None
+        return parsed
+
+    @staticmethod
+    def _extract_sku_usd_per_million(sku: Dict[str, Any]) -> Optional[float]:
+        pricing_info = sku.get("pricingInfo")
+        if not isinstance(pricing_info, list) or not pricing_info:
+            return None
+        first_info = pricing_info[0]
+        if not isinstance(first_info, dict):
+            return None
+        expr = first_info.get("pricingExpression")
+        if not isinstance(expr, dict):
+            return None
+        tiered = expr.get("tieredRates")
+        if not isinstance(tiered, list) or not tiered:
+            return None
+        selected_price: Optional[float] = None
+        for rate in tiered:
+            if not isinstance(rate, dict):
+                continue
+            unit_price = rate.get("unitPrice")
+            if not isinstance(unit_price, dict):
+                continue
+            currency = str(unit_price.get("currencyCode") or "USD").strip().upper()
+            if currency and currency != "USD":
+                continue
+            units_val = VertexAIProvider._finite_float(unit_price.get("units", 0))
+            nanos_val = VertexAIProvider._finite_float(unit_price.get("nanos", 0))
+            if units_val is None and nanos_val is None:
+                continue
+            raw_usd = (units_val if units_val is not None else 0.0) + (
+                (nanos_val if nanos_val is not None else 0.0) * 1e-9
+            )
+            if not math.isfinite(raw_usd) or raw_usd < 0:
+                continue
+            selected_price = raw_usd
+            if raw_usd > 0:
+                break
+        if selected_price is None:
+            return None
+        factor = VertexAIProvider._finite_float(expr.get("baseUnitConversionFactor"))
+        unit_desc = str(expr.get("usageUnitDescription") or "").strip().lower()
+        usage_unit = str(expr.get("usageUnit") or "").strip().lower()
+        if factor is not None and factor > 1:
+            per_million = selected_price * (1_000_000.0 / factor)
+        elif (
+            "1000000" in unit_desc
+            or "1,000,000" in unit_desc
+            or "million" in unit_desc
+            or usage_unit in ("m", "1m", "mtok")
+        ):
+            per_million = selected_price
+        elif (
+            "1000" in unit_desc
+            or "1,000" in unit_desc
+            or "thousand" in unit_desc
+            or usage_unit in ("k", "1k", "ktok")
+        ):
+            per_million = selected_price * 1_000.0
+        elif factor == 1:
+            per_million = selected_price * 1_000_000.0
+        else:
+            per_million = selected_price
+        if not math.isfinite(per_million):
+            return None
+        return round(per_million, 6)
+
+    @staticmethod
+    def _parse_billing_catalog_prices(
+        skus: List[Dict[str, Any]],
+    ) -> Dict[str, Dict[str, float]]:
+        if not isinstance(skus, list):
+            return {}
+        resolved: Dict[str, Dict[str, float]] = {}
+        region_rank: Dict[Tuple[str, str], int] = {}
+        for sku in skus:
+            if not isinstance(sku, dict):
+                continue
+            desc = str(sku.get("description") or "").strip().lower()
+            if not desc or "gemini" not in desc or "predictions" not in desc:
+                continue
+            if any(term in desc for term in _VERTEX_SKU_EXCLUDE_TERMS):
+                continue
+            has_in = "text input" in desc
+            has_out = "text output" in desc
+            if has_in == has_out:
+                continue
+            field_key = "prompt" if has_in else "completion"
+            matched_slugs: List[str] = []
+            for pattern, target_slugs in _VERTEX_SKU_MODEL_PATTERNS:
+                if pattern.search(desc):
+                    for target in target_slugs:
+                        if target not in matched_slugs:
+                            matched_slugs.append(target)
+            if not matched_slugs:
+                continue
+            usd_per_m = VertexAIProvider._extract_sku_usd_per_million(sku)
+            if usd_per_m is None:
+                continue
+            regions_raw = sku.get("serviceRegions")
+            regions = (
+                {str(r).strip().lower() for r in regions_raw if isinstance(r, str)}
+                if isinstance(regions_raw, list)
+                else set()
+            )
+            if "global" in regions:
+                rank = 2
+            elif not regions or "us-central1" in regions or "us" in regions:
+                rank = 1
+            else:
+                rank = 0
+            for slug in matched_slugs:
+                prev_rank = region_rank.get((slug, field_key), -1)
+                if rank > prev_rank:
+                    resolved.setdefault(slug, {})[field_key] = usd_per_m
+                    region_rank[(slug, field_key)] = rank
+        return resolved
+
+    def _fetch_billing_catalog_prices(
+        self, token: str, timeout: float = 8.0
+    ) -> Dict[str, Dict[str, float]]:
+        enabled = self.config.get("fetch_billing_catalog_prices", True)
+        if enabled is False or not enabled or not token:
+            return {}
+        if isinstance(enabled, str) and enabled.strip().lower() in ("false", "0", "no", "off"):
+            return {}
+        service_id = _VERTEX_BILLING_SERVICE_ID
+        now = time.monotonic()
+        with self._billing_catalog_lock:
+            cached = self._billing_catalog_cache.get(service_id)
+            if cached is not None and (now - cached[0]) < _VERTEX_CATALOG_PRICE_TTL_S:
+                return {k: dict(v) for k, v in cached[1].items()}
+        url = f"https://cloudbilling.googleapis.com/v1/services/{service_id}/skus"
+        headers = {"Authorization": f"Bearer {token}"}
+        skus: List[Dict[str, Any]] = []
+        raw_t = self._finite_float(timeout)
+        eff_timeout = (
+            min(max(raw_t, 0.5), 8.0) if (raw_t is not None and 0.0 < raw_t <= 3600.0) else 8.0
+        )
+        try:
+            from botex.providers.http_pool import get_sync_client
+
+            client = get_sync_client()
+            page_token = ""
+            for _page in range(_VERTEX_CATALOG_MAX_PAGES):
+                params: Dict[str, Any] = {"currencyCode": "USD", "pageSize": 500}
+                if page_token:
+                    params["pageToken"] = page_token
+                resp = client.get(url, headers=headers, params=params, timeout=eff_timeout)
+                status = getattr(resp, "status_code", 200)
+                if isinstance(status, int) and status >= 400:
+                    return {}
+                body = resp.json()
+                if not isinstance(body, dict):
+                    break
+                page_skus = body.get("skus")
+                if isinstance(page_skus, list):
+                    skus.extend(item for item in page_skus if isinstance(item, dict))
+                page_token = str(body.get("nextPageToken") or "")
+                if not page_token:
+                    break
+            parsed = self._parse_billing_catalog_prices(skus)
+            with self._billing_catalog_lock:
+                self._billing_catalog_cache[service_id] = (
+                    time.monotonic(),
+                    {k: dict(v) for k, v in parsed.items()},
+                )
+            return parsed
+        except Exception:
+            return {}
+
     def fetch_catalog(
         self,
-        api_key: str,
+        api_key: Optional[str] = None,
         timeout: float = 30.0,
         incident_sink: Optional[Callable[[str, str, Dict[str, Any]], None]] = None,
     ) -> List[Dict[str, Any]]:
+        del incident_sink
         entries: List[Dict[str, Any]] = []
         capabilities = self.config.get("capabilities")
         if not isinstance(capabilities, dict):
@@ -1821,6 +2075,11 @@ class VertexAIProvider(BaseProvider):
         overrides = self.config.get("pricing_overrides")
         if not isinstance(overrides, dict):
             overrides = {}
+        try:
+            from botex.providers.analytics import MODEL_PRICING_ESTIMATES as fallback_estimates
+        except ImportError:
+            fallback_estimates = {}
+        billing_prices: Optional[Dict[str, Dict[str, float]]] = None
         for slug in self._configured_catalog_slugs():
             bare = slug.split("/", 1)[-1]
             caps = capabilities.get(slug)
@@ -1834,7 +2093,7 @@ class VertexAIProvider(BaseProvider):
             }
             context_length = caps.get("context_length", caps.get("context_window"))
             try:
-                if context_length is not None:
+                if context_length is not None and not isinstance(context_length, bool):
                     entry["context_length"] = max(0, int(context_length))
             except (TypeError, ValueError):
                 pass
@@ -1847,6 +2106,8 @@ class VertexAIProvider(BaseProvider):
                 pricing = overrides.get(bare)
             if not isinstance(pricing, dict) and ("input" in overrides or "output" in overrides):
                 pricing = overrides
+            input_price: Optional[float] = None
+            output_price: Optional[float] = None
             if isinstance(pricing, dict):
                 input_price = _safe_float(
                     pricing.get("input", pricing.get("input_usd_per_million"))
@@ -1854,11 +2115,34 @@ class VertexAIProvider(BaseProvider):
                 output_price = _safe_float(
                     pricing.get("output", pricing.get("output_usd_per_million"))
                 )
-                if input_price is not None or output_price is not None:
-                    entry["pricing"] = {
-                        "prompt": input_price or 0.0,
-                        "completion": output_price or 0.0,
-                    }
+            if input_price is None or output_price is None:
+                if billing_prices is None:
+                    resolved_token = str(api_key) if api_key else self._get_adc_token()
+                    billing_prices = self._fetch_billing_catalog_prices(
+                        resolved_token, timeout=timeout
+                    )
+                live_price = billing_prices.get(slug) or billing_prices.get(f"google/{bare}")
+                if isinstance(live_price, dict):
+                    if input_price is None:
+                        input_price = _safe_float(live_price.get("prompt"))
+                    if output_price is None:
+                        output_price = _safe_float(live_price.get("completion"))
+            if input_price is None or output_price is None:
+                est_price = fallback_estimates.get(slug) or fallback_estimates.get(f"google/{bare}")
+                if isinstance(est_price, dict):
+                    if input_price is None:
+                        input_price = _safe_float(est_price.get("prompt"))
+                    if output_price is None:
+                        output_price = _safe_float(est_price.get("completion"))
+            if input_price is not None or output_price is not None:
+                prompt_usd = input_price if input_price is not None else 0.0
+                comp_usd = output_price if output_price is not None else 0.0
+                entry["pricing"] = {
+                    "prompt": prompt_usd,
+                    "completion": comp_usd,
+                }
+                entry["prompt_price_per_m"] = prompt_usd
+                entry["completion_price_per_m"] = comp_usd
             entries.append(entry)
         return entries
 
@@ -2015,6 +2299,153 @@ class VertexAIProvider(BaseProvider):
                 total += cost
         return round(total, 6)
 
+    def _resolve_billing_export_table(self) -> Tuple[Optional[str], str]:
+        cfg_val = self.config.get("billing_export_table")
+        raw_unstripped = ""
+        if cfg_val is not None and not isinstance(cfg_val, bool):
+            raw_unstripped = str(cfg_val)
+        if not raw_unstripped.strip():
+            raw_unstripped = str(os.environ.get("VERTEX_BILLING_EXPORT_TABLE") or "")
+        if not raw_unstripped.strip():
+            return None, ""
+        if "\n" in raw_unstripped or "\r" in raw_unstripped:
+            return None, "Invalid billing_export_table identifier"
+        raw = raw_unstripped.strip()
+        match = _VERTEX_BQ_TABLE_RE.fullmatch(raw)
+        if match is None:
+            return None, "Invalid billing_export_table identifier"
+        tbl_proj, tbl_ds, tbl_name = match.group(0).split(".", 2)
+        if (
+            not _VERTEX_PROJECT_RE.fullmatch(tbl_proj)
+            or not _VERTEX_BQ_IDENT_PART_RE.fullmatch(tbl_ds)
+            or not _VERTEX_BQ_IDENT_PART_RE.fullmatch(tbl_name)
+        ):
+            return None, "Invalid billing_export_table identifier"
+        return f"{tbl_proj}.{tbl_ds}.{tbl_name}", ""
+
+    def _billing_export_table(self) -> Optional[str]:
+        table, _err = self._resolve_billing_export_table()
+        return table
+
+    def _fetch_bigquery_spend(
+        self, project_id: str, token: str, table: str, since_raw: str
+    ) -> Tuple[Optional[Dict[str, Any]], str]:
+        try:
+            clean_project = self._validate_project_id(project_id)
+        except ValueError:
+            return None, "Invalid Google Cloud project id"
+        if not token:
+            return None, "Vertex BigQuery billing lookup unavailable (missing token)"
+        raw_table = str(table or "")
+        if "\n" in raw_table or "\r" in raw_table:
+            return None, "Invalid billing_export_table identifier"
+        match = _VERTEX_BQ_TABLE_RE.fullmatch(raw_table.strip())
+        if match is None:
+            return None, "Invalid billing_export_table identifier"
+        tbl_proj, tbl_ds, tbl_name = match.group(0).split(".", 2)
+        if (
+            not _VERTEX_PROJECT_RE.fullmatch(tbl_proj)
+            or not _VERTEX_BQ_IDENT_PART_RE.fullmatch(tbl_ds)
+            or not _VERTEX_BQ_IDENT_PART_RE.fullmatch(tbl_name)
+        ):
+            return None, "Invalid billing_export_table identifier"
+        safe_table = f"{tbl_proj}.{tbl_ds}.{tbl_name}"
+
+        since_iso = ""
+        since_str = str(since_raw or "").strip()
+        if since_str:
+            try:
+                since_iso = date.fromisoformat(since_str[:10]).isoformat()
+            except ValueError:
+                since_iso = ""
+
+        cache_key = (clean_project, safe_table, since_iso)
+        now = time.monotonic()
+        with self._bq_spend_lock:
+            cached = self._bq_spend_cache.get(cache_key)
+            if cached is not None and (now - cached[0]) < _VERTEX_BQ_CACHE_TTL_S:
+                return dict(cached[1]), ""
+
+        query_params: List[Dict[str, Any]] = [
+            {
+                "name": "service_desc",
+                "parameterType": {"type": "STRING"},
+                "parameterValue": {"value": "Vertex AI"},
+            }
+        ]
+        where_clause = "WHERE service.description = @service_desc"
+        if since_iso:
+            where_clause += " AND usage_start_time >= TIMESTAMP(@since_date)"
+            query_params.append(
+                {
+                    "name": "since_date",
+                    "parameterType": {"type": "STRING"},
+                    "parameterValue": {"value": since_iso},
+                }
+            )
+        sql = (
+            "SELECT "
+            "COALESCE(SUM(cost), 0) AS gross_cost, "
+            "COALESCE(SUM((SELECT SUM(c.amount) FROM UNNEST(credits) c)), 0) AS credits_total, "
+            "ANY_VALUE(currency) AS currency "
+            f"FROM `{safe_table}` "
+            f"{where_clause}"
+        )
+        req_body: Dict[str, Any] = {
+            "query": sql,
+            "useLegacySql": False,
+            "maximumBytesBilled": str(_VERTEX_BQ_MAX_BYTES_BILLED),
+            "parameterMode": "NAMED",
+            "queryParameters": query_params,
+        }
+        url = f"https://bigquery.googleapis.com/bigquery/v2/projects/{clean_project}/queries"
+        headers = {"Authorization": f"Bearer {token}"}
+        try:
+            from botex.providers.http_pool import get_sync_client
+
+            client = get_sync_client()
+            resp = client.post(url, headers=headers, json=req_body, timeout=10.0)
+            status = getattr(resp, "status_code", 200)
+            if isinstance(status, int) and status >= 400:
+                return None, f"Vertex BigQuery billing lookup unavailable (HTTP {status})"
+            body = resp.json()
+            if not isinstance(body, dict):
+                return None, "Vertex BigQuery billing lookup unavailable (invalid payload)"
+            if body.get("jobComplete") is False:
+                return None, "Vertex BigQuery billing lookup unavailable (job incomplete)"
+            rows = body.get("rows")
+            gross_cost = 0.0
+            credits_total = 0.0
+            currency = ""
+            if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+                cells = rows[0].get("f")
+                if isinstance(cells, list) and len(cells) >= 3:
+                    c0 = cells[0].get("v") if isinstance(cells[0], dict) else None
+                    c1 = cells[1].get("v") if isinstance(cells[1], dict) else None
+                    c2 = cells[2].get("v") if isinstance(cells[2], dict) else None
+                    g_val = self._finite_float(c0)
+                    cr_val = self._finite_float(c1)
+                    if g_val is not None:
+                        gross_cost = round(g_val, 6)
+                    if cr_val is not None:
+                        credits_total = round(cr_val, 6)
+                    if c2 is not None and not isinstance(c2, bool):
+                        cand_curr = str(c2).strip().upper()
+                        if _VERTEX_BQ_CURRENCY_RE.fullmatch(cand_curr):
+                            currency = cand_curr
+            net_cost = round(gross_cost + credits_total, 6)
+            result = {
+                "gross_cost": gross_cost,
+                "credits_total": credits_total,
+                "net_cost": net_cost,
+                "currency": currency,
+            }
+            with self._bq_spend_lock:
+                self._bq_spend_cache[cache_key] = (time.monotonic(), dict(result))
+            return result, ""
+        except Exception as exc:
+            return None, f"Vertex BigQuery billing lookup unavailable ({type(exc).__name__})"
+
     def get_credits(self, api_key: Optional[str] = None) -> CreditsInfo:
         project_raw = self._project_id(self.config)
         location_raw = self._location(self.config)
@@ -2037,24 +2468,55 @@ class VertexAIProvider(BaseProvider):
                 error=str(exc),
             )
         quota_windows, quota_error = self._fetch_quota_windows(project_id, token)
-        usage_usd = self._ledger_spend_usd()
+        ledger_spend_usd = self._ledger_spend_usd()
+        usage_usd = ledger_spend_usd
+        since_raw = str(self.config.get("credit_grant_since") or "").strip()
+
+        bq_table, bq_table_err = self._resolve_billing_export_table()
+        bq_result: Optional[Dict[str, Any]] = None
+        bq_error = bq_table_err
+        if bq_table is not None:
+            bq_result, bq_error = self._fetch_bigquery_spend(project_id, token, bq_table, since_raw)
+
+        if bq_result is not None and bq_result.get("currency") == "USD":
+            gross_val = _safe_float(bq_result.get("gross_cost"))
+            if gross_val is not None:
+                usage_usd = round(max(0.0, gross_val), 6)
+
         grant = _safe_float(self.config.get("credit_grant_usd"))
         limit_usd = grant if grant is not None and grant > 0 else None
         resets_at = str(self.config.get("credit_grant_expires_at") or "").strip() or None
         limit_remaining = None
         if limit_usd is not None:
             limit_remaining = round(max(0.0, limit_usd - usage_usd), 6)
-        supported = limit_usd is not None or bool(quota_windows) or usage_usd > 0
-        raw_data = {
+        supported = (
+            limit_usd is not None or bool(quota_windows) or usage_usd > 0 or bq_result is not None
+        )
+        raw_data: Dict[str, Any] = {
             "quota": {"available": not quota_error, "window_count": len(quota_windows)},
-            "ledger": {"spend_usd": usage_usd},
+            "ledger": {"spend_usd": ledger_spend_usd},
         }
+        if bq_result is not None:
+            raw_data["bigquery_billing"] = {
+                "available": True,
+                "gross_cost": bq_result["gross_cost"],
+                "credits_total": bq_result["credits_total"],
+                "net_cost": bq_result["net_cost"],
+                "currency": bq_result["currency"],
+                "lag_note": "GCP BigQuery Billing Export lags 1-24h",
+            }
+        elif bq_error:
+            raw_data["bigquery_billing"] = {
+                "available": False,
+                "error": bq_error,
+            }
         if limit_usd is not None:
             raw_data["credit_grant"] = {
                 "limit_usd": limit_usd,
                 "expires_at": resets_at,
-                "since": str(self.config.get("credit_grant_since") or "") or None,
+                "since": since_raw or None,
             }
+        combined_error = "; ".join(err for err in (quota_error, bq_error) if err) or None
         return CreditsInfo(
             supported=supported,
             provider=self.name,
@@ -2065,7 +2527,7 @@ class VertexAIProvider(BaseProvider):
             balance_usd=None,
             is_free_tier=False,
             label=f"Vertex AI ({project_id} · {location})",
-            error=quota_error or None,
+            error=combined_error,
             raw_data=raw_data,
             units="usd",
             quota_windows=quota_windows,

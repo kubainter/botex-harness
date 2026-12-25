@@ -462,7 +462,15 @@ class ModelCatalog:
         prompt_val: Optional[float] = None
         comp_val: Optional[float] = None
 
-        if pricing:
+        raw_p_per_m = raw.get("prompt_price_per_m")
+        if raw_p_per_m is not None and not isinstance(raw_p_per_m, bool):
+            try:
+                parsed_p = float(raw_p_per_m)
+                if parsed_p >= 0:
+                    prompt_val = parsed_p
+            except (ValueError, TypeError, OverflowError):
+                prompt_val = None
+        elif pricing:
             try:
                 raw_prompt = float(pricing.get("prompt", -1))
                 if raw_prompt >= 0:
@@ -470,6 +478,15 @@ class ModelCatalog:
             except (ValueError, TypeError, OverflowError):
                 prompt_val = None
 
+        raw_c_per_m = raw.get("completion_price_per_m")
+        if raw_c_per_m is not None and not isinstance(raw_c_per_m, bool):
+            try:
+                parsed_c = float(raw_c_per_m)
+                if parsed_c >= 0:
+                    comp_val = parsed_c
+            except (ValueError, TypeError, OverflowError):
+                comp_val = None
+        elif pricing:
             try:
                 raw_comp = float(pricing.get("completion", -1))
                 if raw_comp >= 0:
