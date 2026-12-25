@@ -79,7 +79,8 @@ BoteX authenticates to Google Cloud Vertex AI via **Application Default Credenti
 1. **Create a least-privilege Service Account in Google Cloud Console** (IAM & Admin → Service Accounts):
    - Grant **`Vertex AI User`** (`roles/aiplatform.user`) — required for inference.
    - *(Optional, for live RPM/TPM quotas in the PWA Wallet tab)* Grant **`Service Usage Viewer`** (`roles/serviceusage.serviceUsageViewer`).
-   - Enable the **Vertex AI API** (`aiplatform.googleapis.com`) in your GCP project.
+   - *(Optional, for BigQuery Billing Export reconciliation in Wallet)* Enable **Billing → Billing export → BigQuery export** in GCP Console and grant **`BigQuery Data Viewer`** (`roles/bigquery.dataViewer`) + **`BigQuery Job User`** (`roles/bigquery.jobUser`) on the export dataset only.
+   - Enable the **Vertex AI API** (`aiplatform.googleapis.com`) in your GCP project. Live per-1M token prices are fetched automatically from the Cloud Billing Catalog API (24h cache, falling back to `MODEL_PRICING_ESTIMATES`; set `fetch_billing_catalog_prices: false` under `providers.vertex` to disable).
    - Create and download a JSON key for that Service Account.
 
 2. **Install the key outside the Git repository** (`ProtectSystem=strict` and `ProtectHome=true` in `botex-cloud.service` allow read-only access under `/etc/botex/`):
@@ -98,7 +99,7 @@ BoteX authenticates to Google Cloud Vertex AI via **Application Default Credenti
    GOOGLE_CLOUD_LOCATION=global
    ```
 
-4. *(Optional)* **Track promotional / trial credit balance in Wallet** by setting a manual grant cap in `/opt/botex/botex.config.local.json`:
+4. *(Optional)* **Track promotional / trial credit balance and BigQuery Billing Export in Wallet** by setting a grant cap and/or export table in `/opt/botex/botex.config.local.json` (or `VERTEX_BILLING_EXPORT_TABLE` in `.env`):
 
    ```json
    {
@@ -106,11 +107,14 @@ BoteX authenticates to Google Cloud Vertex AI via **Application Default Credenti
        "vertex": {
          "credit_grant_usd": 300.0,
          "credit_grant_since": "2026-12-01",
-         "credit_grant_expires_at": "2027-03-01"
+         "credit_grant_expires_at": "2027-03-01",
+         "billing_export_table": "my-gcp-project.billing_export.gcp_billing_export_v1_XXXXXX"
        }
      }
    }
    ```
+
+   When `billing_export_table` is set and billed in `USD`, Wallet reconciles `usage_usd`/`spend_usd` against BigQuery gross Vertex AI spend (cached 15 min, 100 MB `maximumBytesBilled` cap). Non-USD billing accounts keep local USD ledger totals for `CreditsInfo` and expose native-currency gross/credits/net totals under `raw_data.bigquery_billing`.
 
 5. **Restart the gateway:**
 

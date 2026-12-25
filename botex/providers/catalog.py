@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import math
 import os
 import sys
 import time
@@ -466,47 +467,64 @@ class ModelCatalog:
         if raw_p_per_m is not None and not isinstance(raw_p_per_m, bool):
             try:
                 parsed_p = float(raw_p_per_m)
-                if parsed_p >= 0:
+                if math.isfinite(parsed_p) and parsed_p >= 0:
                     prompt_val = parsed_p
             except (ValueError, TypeError, OverflowError):
                 prompt_val = None
         elif pricing:
-            try:
-                raw_prompt = float(pricing.get("prompt", -1))
-                if raw_prompt >= 0:
-                    prompt_val = raw_prompt * 1_000_000.0
-            except (ValueError, TypeError, OverflowError):
-                prompt_val = None
+            raw_p_tok = pricing.get("prompt", -1)
+            if not isinstance(raw_p_tok, bool):
+                try:
+                    raw_prompt = float(raw_p_tok)
+                    if math.isfinite(raw_prompt) and raw_prompt >= 0:
+                        prompt_val = raw_prompt * 1_000_000.0
+                except (ValueError, TypeError, OverflowError):
+                    prompt_val = None
 
         raw_c_per_m = raw.get("completion_price_per_m")
         if raw_c_per_m is not None and not isinstance(raw_c_per_m, bool):
             try:
                 parsed_c = float(raw_c_per_m)
-                if parsed_c >= 0:
+                if math.isfinite(parsed_c) and parsed_c >= 0:
                     comp_val = parsed_c
             except (ValueError, TypeError, OverflowError):
                 comp_val = None
         elif pricing:
-            try:
-                raw_comp = float(pricing.get("completion", -1))
-                if raw_comp >= 0:
-                    comp_val = raw_comp * 1_000_000.0
-            except (ValueError, TypeError, OverflowError):
-                comp_val = None
+            raw_c_tok = pricing.get("completion", -1)
+            if not isinstance(raw_c_tok, bool):
+                try:
+                    raw_comp = float(raw_c_tok)
+                    if math.isfinite(raw_comp) and raw_comp >= 0:
+                        comp_val = raw_comp * 1_000_000.0
+                except (ValueError, TypeError, OverflowError):
+                    comp_val = None
 
         # Operator-declared prices win over (absent) catalog pricing —
         # providers without a price list (e.g. Google AI Studio) are only
         # verifiable through providers.<name>.pricing_overrides.
-        over = ((self.provider_cfg or {}).get("pricing_overrides") or {}).get(slug)
+        overrides_map = (self.provider_cfg or {}).get("pricing_overrides")
+        over = None
+        if isinstance(overrides_map, dict):
+            over = overrides_map.get(slug)
+            if not isinstance(over, dict) and "/" in slug:
+                over = overrides_map.get(slug.split("/", 1)[-1])
         if isinstance(over, dict):
-            try:
-                prompt_val = float(over.get("input"))
-            except (TypeError, ValueError, OverflowError):
-                pass
-            try:
-                comp_val = float(over.get("output"))
-            except (TypeError, ValueError, OverflowError):
-                pass
+            raw_over_in = over.get("input", over.get("input_usd_per_million"))
+            if raw_over_in is not None and not isinstance(raw_over_in, bool):
+                try:
+                    parsed_over_in = float(raw_over_in)
+                    if math.isfinite(parsed_over_in) and parsed_over_in >= 0:
+                        prompt_val = parsed_over_in
+                except (TypeError, ValueError, OverflowError):
+                    pass
+            raw_over_out = over.get("output", over.get("output_usd_per_million"))
+            if raw_over_out is not None and not isinstance(raw_over_out, bool):
+                try:
+                    parsed_over_out = float(raw_over_out)
+                    if math.isfinite(parsed_over_out) and parsed_over_out >= 0:
+                        comp_val = parsed_over_out
+                except (TypeError, ValueError, OverflowError):
+                    pass
 
         # Tool calling capability
         if "supports_tools" in caps:

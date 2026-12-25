@@ -662,7 +662,7 @@ def test_fetch_catalog_uses_billing_catalog_api_with_override_and_fallback_prece
     assert calls[0]["url"] == (
         "https://cloudbilling.googleapis.com/v1/services/C7E2-9256-1C43/skus"
     )
-    assert calls[0]["params"] == {"currencyCode": "USD", "pageSize": 500}
+    assert calls[0]["params"] == {"currencyCode": "USD", "pageSize": 5000}
     assert calls[1]["params"]["pageToken"] == "page-2"
 
     # 1. Explicit pricing_overrides take highest precedence
@@ -832,10 +832,16 @@ def test_get_credits_reconciles_bigquery_usd_and_preserves_non_usd_separation(
     )
     assert sent["timeout"] == 10.0
     assert sent["json"]["useLegacySql"] is False
+    assert sent["json"]["timeoutMs"] == 9000
     assert sent["json"]["parameterMode"] == "NAMED"
     assert sent["json"]["maximumBytesBilled"] == "100000000"
     assert "`test-project.billing_ds.gcp_billing_export_v1_012345`" in sent["json"]["query"]
+    assert (
+        "_PARTITIONTIME >= TIMESTAMP_SUB(TIMESTAMP(@since_date), INTERVAL 1 DAY)"
+        in (sent["json"]["query"])
+    )
     assert "usage_start_time >= TIMESTAMP(@since_date)" in sent["json"]["query"]
+    assert "COUNT(DISTINCT currency) <= 1" in sent["json"]["query"]
     param_map = {p["name"]: p["parameterValue"]["value"] for p in sent["json"]["queryParameters"]}
     assert param_map == {"service_desc": "Vertex AI", "since_date": "2026-02-01"}
 
@@ -906,13 +912,255 @@ def test_get_credits_reconciles_bigquery_usd_and_preserves_non_usd_separation(
     }
     assert "ya29." not in str(info_timeout.error or "")
 
+    # 6. Multi-currency table ('MIXED') preserves USD ledger math without summing foreign currency
+    VertexAIProvider._clear_billing_caches()
+    bq_state["raise_exc"] = None
+    bq_state["payload"] = {
+        "jobComplete": True,
+        "rows": [{"f": [{"v": "410.0"}, {"v": "-5.0"}, {"v": "MIXED"}]}],
+    }
+    info_mixed = make_provider(base_cfg).get_credits()
+    assert info_mixed.usage_usd == 1.5
+    assert info_mixed.limit_remaining_usd == 8.5
+    assert info_mixed.raw_data["bigquery_billing"]["currency"] == "MIXED"
+    assert info_mixed.raw_data["bigquery_billing"]["gross_cost"] == 410.0
+
+    # 7. HTTP 200 with BigQuery inline errors fails open without caching fake $0 spend
+    VertexAIProvider._clear_billing_caches()
+    post_requests.clear()
+    bq_state["payload"] = {
+        "jobComplete": True,
+        "errors": [{"reason": "billingTierLimitExceeded", "message": "secret ya29.leak"}],
+    }
+    info_inline_err = make_provider(base_cfg).get_credits()
+    assert info_inline_err.usage_usd == 1.5
+    assert info_inline_err.raw_data["bigquery_billing"] == {
+        "available": False,
+        "error": "Vertex BigQuery billing lookup unavailable (query error)",
+    }
+    assert "ya29." not in str(info_inline_err.raw_data)
+    # Not cached: immediate retry issues a new POST
+    make_provider(base_cfg).get_credits()
+    assert len(post_requests) == 2
+
+    # 8. Custom non-export view omits _PARTITIONTIME; timezone offset normalizes to UTC date;
+    #    malformed trailing garbage on credit_grant_since is rejected cleanly.
+    VertexAIProvider._clear_billing_caches()
+    post_requests.clear()
+    bq_state["payload"] = {
+        "jobComplete": True,
+        "rows": [{"f": [{"v": "3.0"}, {"v": "0"}, {"v": "USD"}]}],
+    }
+    custom_cfg = {
+        **base_cfg,
+        "billing_export_table": "test-project.billing_ds.curated_billing_view",
+        "credit_grant_since": "2026-02-01T01:00:00+05:00",
+    }
+    custom_prov = make_provider(custom_cfg)
+    assert custom_prov.wallet_cache_identity() == (
+        "test-project:global:test-project.billing_ds.curated_billing_view"
+    )
+    info_custom = custom_prov.get_credits()
+    assert info_custom.usage_usd == 3.0
+    assert "_PARTITIONTIME" not in post_requests[0]["json"]["query"]
+    custom_params = {
+        p["name"]: p["parameterValue"]["value"] for p in post_requests[0]["json"]["queryParameters"]
+    }
+    assert custom_params["since_date"] == "2026-01-31"
+
+    VertexAIProvider._clear_billing_caches()
+    post_requests.clear()
+    bad_since_cfg = {**custom_cfg, "credit_grant_since": "2026-02-01garbage"}
+    make_provider(bad_since_cfg).get_credits()
+    assert "since_date" not in post_requests[0]["json"]["query"]
+
+
+def test_billing_catalog_edge_cases_and_explicit_empty_api_key_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    creds = install_fake_adc(monkeypatch, FakeAdcCredentials(valid=False))
+    http_calls: List[Any] = []
+
+    class UnexpectedHttpClient:
+        def get(self, *args: Any, **kwargs: Any) -> Any:
+            http_calls.append(("GET", args, kwargs))
+            return _QuotaResponse({"skus": []})
+
+    monkeypatch.setattr(http_pool, "get_sync_client", lambda: UnexpectedHttpClient())
+
+    # Explicit api_key="" must NOT refresh ambient ADC credentials or fire HTTP calls
+    prov = make_provider(
+        {"project_id": "test-project", "models": {"default": "google/gemini-3-flash-preview"}}
+    )
+    offline_entries = prov.fetch_catalog(api_key="")
+    assert offline_entries[0]["pricing"] == {"prompt": 0.5, "completion": 3.0}
+    assert creds.refresh_count == 0
+    assert http_calls == []
+
+    no_key_credits = prov.get_credits(api_key="")
+    assert no_key_credits.supported is False
+    assert creds.refresh_count == 0
+    assert http_calls == []
+
+    # Empty SKU list response must NOT poison the 24h billing catalog cache
+    prov.fetch_catalog(api_key="ya29.ephemeral")
+    assert len(http_calls) == 1
+    prov.fetch_catalog(api_key="ya29.ephemeral")
+    assert len(http_calls) == 2
+
+    # Multi-tier unsorted tieredRates, Deferred/Provisioned exclusion, standalone Image exclusion,
+    # Thinking vs standard tie-break, non-US region fallback, single-token count, and char exclusion
+    edge_skus = [
+        # Unsorted multi-tier: free tier ($0 @ 0), paid tier ($0.55/1M @ 100), high tier ($1.10/1M @ 200k)
+        {
+            "description": "Gemini 3 Flash Text Input - Predictions",
+            "serviceRegions": ["europe-west4"],
+            "pricingInfo": [
+                {
+                    "pricingExpression": {
+                        "usageUnit": "1k",
+                        "baseUnitConversionFactor": 1000,
+                        "tieredRates": [
+                            {
+                                "startUsageAmount": 200000,
+                                "unitPrice": {
+                                    "currencyCode": "USD",
+                                    "units": "0",
+                                    "nanos": 1_100_000,
+                                },
+                            },
+                            {
+                                "startUsageAmount": 0,
+                                "unitPrice": {"currencyCode": "USD", "units": "0", "nanos": 0},
+                            },
+                            {
+                                "startUsageAmount": 100,
+                                "unitPrice": {
+                                    "currencyCode": "USD",
+                                    "units": "0",
+                                    "nanos": 550_000,
+                                },
+                            },
+                        ],
+                    }
+                }
+            ],
+        },
+        # Discounted Deferred & Provisioned SKUs must be excluded even at global rank
+        _make_sku(
+            "Gemini 3 Flash Text Input Deferred - Predictions",
+            units="0",
+            nanos=200_000,
+            factor=1000,
+            regions=["global"],
+        ),
+        _make_sku(
+            "Gemini 3 Flash Provisioned Text Input - Predictions",
+            units="9",
+            nanos=0,
+            factor=1000,
+            regions=["global"],
+        ),
+        # Standalone Image models must not overwrite text-model slugs
+        _make_sku(
+            "Gemini 2.5 Flash Image - Text Input - Predictions",
+            units="0",
+            nanos=990_000,
+            factor=1000,
+            regions=["global"],
+        ),
+        _make_sku(
+            "Gemini 3 Pro Image - Text Input - Predictions",
+            units="0",
+            nanos=9_990_000,
+            factor=1000,
+            regions=["global"],
+        ),
+        # Thinking SKU appearing BEFORE standard Text Output SKU at identical region rank
+        _make_sku(
+            "Gemini 2.5 Flash Thinking Text Output - Predictions",
+            units="0",
+            nanos=3_500_000,
+            factor=1000,
+            regions=["global"],
+        ),
+        _make_sku(
+            "Gemini 2.5 Flash Text Output - Predictions",
+            units="0",
+            nanos=2_500_000,
+            factor=1000,
+            regions=["global"],
+        ),
+        # Single-token usageUnit="count" without baseUnitConversionFactor ($0.0000003/tok -> $0.30/1M)
+        {
+            "description": "Gemini 2.5 Flash Text Input - Predictions",
+            "serviceRegions": ["global"],
+            "pricingInfo": [
+                {
+                    "pricingExpression": {
+                        "usageUnit": "count",
+                        "usageUnitDescription": "token",
+                        "tieredRates": [
+                            {
+                                "startUsageAmount": 0,
+                                "unitPrice": {"currencyCode": "USD", "units": "0", "nanos": 300},
+                            }
+                        ],
+                    }
+                }
+            ],
+        },
+        # Legacy character-billed SKU must be ignored
+        _make_sku(
+            "Gemini 2.5 Pro Text Input - Predictions",
+            units="0",
+            nanos=1_250_000,
+            unit_desc="1000 characters",
+            regions=["global"],
+        ),
+    ]
+    parsed = VertexAIProvider._parse_billing_catalog_prices(edge_skus)
+    assert parsed["google/gemini-3-flash"]["prompt"] == 0.55
+    assert parsed["google/gemini-2.5-flash"] == {"prompt": 0.3, "completion": 2.5}
+    assert "google/gemini-3-pro" not in parsed
+    assert "google/gemini-2.5-pro" not in parsed
+
 
 def test_vertex_catalog_integrates_with_model_catalog_without_unit_inflation(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    install_fake_adc(monkeypatch, fail=True)
-    from botex.providers.analytics import calculate_cost_usd
-    from botex.providers.catalog import ModelCatalog
+    install_fake_adc(monkeypatch)
+    import botex.providers.analytics as analytics
+    import botex.providers.catalog as catalog_mod
+    import botex.server.config as server_cfg
+    from botex.providers.analytics import _lookup_pricing_per_m, calculate_cost_usd
+    from botex.providers.catalog import ModelCatalog, get_consolidated_models
+
+    # Mock distinct Cloud Billing rates ($0.44 / $2.66 != MODEL_PRICING_ESTIMATES $0.50 / $3.00)
+    billing_skus = [
+        _make_sku(
+            "Gemini 3 Flash Text Input - Predictions",
+            units="0",
+            nanos=440_000,
+            factor=1000,
+        ),
+        _make_sku(
+            "Gemini 3 Flash Text Output - Predictions",
+            units="0",
+            nanos=2_660_000,
+            factor=1000,
+        ),
+    ]
+
+    class LiveBillingClient:
+        def get(self, *args: Any, **kwargs: Any) -> Any:
+            return _QuotaResponse({"skus": billing_skus, "nextPageToken": ""})
+
+    monkeypatch.setattr(http_pool, "get_sync_client", lambda: LiveBillingClient())
+    cache_path = tmp_path / ".model_pricing.json"
+    monkeypatch.setattr(server_cfg, "catalog_cache_file", lambda: cache_path)
+    monkeypatch.setattr(catalog_mod, "catalog_cache_file", lambda: cache_path)
+    monkeypatch.setattr(analytics, "_PRICING_CACHE", None, raising=False)
 
     cfg = {
         "project_id": "test-project",
@@ -921,7 +1169,13 @@ def test_vertex_catalog_integrates_with_model_catalog_without_unit_inflation(
             "coding": "google/gemini-3.1-pro-preview",
         },
         "model_fallbacks": {
-            "default": ["google/gemini-3.1-pro-preview"],
+            "default": ["google/gemini-3.1-pro-preview", "google/gemini-2.5-flash"],
+        },
+        "pricing_overrides": {
+            # Bare slug override + invalid bool/NaN/negative entries that must not poison live/estimate rates
+            "gemini-2.5-flash": {"input": 0.19, "output": 0.79},
+            "google/gemini-3-flash-preview": {"input": False, "output": float("nan")},
+            "google/gemini-3.1-pro-preview": {"input": -5.0, "output": float("inf")},
         },
         "capabilities": {
             "google/gemini-3-flash-preview": {
@@ -935,7 +1189,6 @@ def test_vertex_catalog_integrates_with_model_catalog_without_unit_inflation(
         },
     }
     provider = make_provider(cfg)
-    cache_path = tmp_path / ".model_pricing.json"
     cat = ModelCatalog(
         provider_name="vertex",
         provider=provider,
@@ -943,13 +1196,38 @@ def test_vertex_catalog_integrates_with_model_catalog_without_unit_inflation(
         cache_file=cache_path,
     )
     loaded = cat.load(force_refresh=True)
-    assert loaded["google/gemini-3-flash-preview"].prompt_price_per_m == 0.5
-    assert loaded["google/gemini-3-flash-preview"].completion_price_per_m == 3.0
+    assert loaded["google/gemini-3-flash-preview"].prompt_price_per_m == 0.44
+    assert loaded["google/gemini-3-flash-preview"].completion_price_per_m == 2.66
     assert loaded["google/gemini-3.1-pro-preview"].prompt_price_per_m == 2.0
     assert loaded["google/gemini-3.1-pro-preview"].completion_price_per_m == 12.0
+    assert loaded["google/gemini-2.5-flash"].prompt_price_per_m == 0.19
+    assert loaded["google/gemini-2.5-flash"].completion_price_per_m == 0.79
+
+    resolved_rates, is_catalog = _lookup_pricing_per_m(
+        "google/gemini-3-flash-preview", provider_name="vertex"
+    )
+    assert is_catalog is True
+    assert resolved_rates == {"prompt": 0.44, "completion": 2.66}
     assert (
         calculate_cost_usd(
             "google/gemini-3-flash-preview", 1_000_000, 1_000_000, provider_name="vertex"
         )
-        == 3.5
+        == 3.1
     )
+
+    consolidated = get_consolidated_models(
+        providers=("vertex",),
+        config={"providers": {"vertex": cfg}},
+        cache_file=cache_path,
+        force_refresh=True,
+    )
+    cons_by_id = {m["id"]: m for m in consolidated}
+    assert cons_by_id["google/gemini-3-flash-preview"]["is_free"] is False
+    assert cons_by_id["google/gemini-3-flash-preview"]["pricing"] == {
+        "prompt_per_m": 0.44,
+        "completion_per_m": 2.66,
+    }
+    assert cons_by_id["google/gemini-2.5-flash"]["pricing"] == {
+        "prompt_per_m": 0.19,
+        "completion_per_m": 0.79,
+    }
