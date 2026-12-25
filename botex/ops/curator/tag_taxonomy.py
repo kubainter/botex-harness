@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +95,26 @@ def canonicalize_tags(tags: list[str], project: str = "") -> tuple[list[str], st
             result.append(token)
 
     return result, inferred_project
+
+
+def _parse_expires_ts(raw: Any) -> float | None:
+    """Parse an explicit frontmatter ``expires`` ISO-8601 date/datetime into a UTC timestamp."""
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        s = f"{s}T23:59:59+00:00"
+    elif s.endswith(("Z", "z")):
+        s = f"{s[:-1]}+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+    except (ValueError, TypeError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).timestamp()
 
 
 def _note_mtime(meta: dict[str, Any], path: Path) -> float:
@@ -231,6 +252,9 @@ def soft_deprecate_stale_notes(
             origin = str(meta.get("origin") or "").strip().lower()
             compiled_truth = bool(meta.get("compiled_truth"))
             mtime = _note_mtime(meta, file_p)
+            expires_val = meta.get("expires")
+            expires_raw = expires_val.strip() if isinstance(expires_val, str) else ""
+            expires_ts = _parse_expires_ts(expires_val)
             records.append(
                 {
                     "id": mid,
@@ -243,6 +267,8 @@ def soft_deprecate_stale_notes(
                     "origin": origin,
                     "compiled_truth": compiled_truth,
                     "mtime": mtime,
+                    "expires_raw": expires_raw,
+                    "expires_ts": expires_ts,
                 }
             )
 
@@ -251,6 +277,7 @@ def soft_deprecate_stale_notes(
         if rec["status"] == "active":
             active_by_project.setdefault(rec["project"], []).append(rec)
 
+    expired_notes = 0
     deprecated_receipts = 0
     superseded_handoffs = 0
     needs_review_count = 0
@@ -258,9 +285,25 @@ def soft_deprecate_stale_notes(
     for rec in records:
         if rec["status"] != "active":
             continue
-        if rec["compiled_truth"] or rec["kind"] == "decision":
+        if rec["compiled_truth"]:
             continue
         if rec["origin"] in _STALENESS_PROTECTED or (rec["lower_tags"] & _STALENESS_PROTECTED):
+            continue
+
+        # Rule 0: Explicit frontmatter `expires` date/timestamp (all kinds, unless protected)
+        if rec["expires_ts"] is not None and rec["expires_ts"] < ref_now:
+            expired_notes += 1
+            if not dry_run:
+                memory.set_memory_status(
+                    workspace_dir=workspace_dir,
+                    memory_id=rec["id"],
+                    status="deprecated",
+                    reason=f"Curator explicit expires ({rec['expires_raw'][:32]})",
+                    scope=rec["scope"],
+                )
+            continue
+
+        if rec["kind"] == "decision":
             continue
 
         # Rule A: Old task-receipt / auto-handoff notes
@@ -305,6 +348,7 @@ def soft_deprecate_stale_notes(
 
     return {
         "scanned": len(records),
+        "expired_notes": expired_notes,
         "deprecated_receipts": deprecated_receipts,
         "superseded_handoffs": superseded_handoffs,
         "needs_review_count": needs_review_count,
