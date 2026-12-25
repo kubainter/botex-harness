@@ -398,7 +398,7 @@ def test_injection_screening_and_secret_masking(tmp_path):
     assert "[REDACTED]" in hint_intent.draft.repo_hint
     assert len(hint_intent.draft.repo_hint) <= 64
 
-    control = "C:\\Users\\kubai\\harness\r\n— engine"
+    control = "C:\\Users\\dev\\harness\r\n— engine"
     clean = parse_voice_intent(_stt("readonly sprawdź logi"), foreground_window_title=control)
     assert clean.draft is not None
     assert "\\" not in clean.draft.repo_hint

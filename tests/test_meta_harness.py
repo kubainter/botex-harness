@@ -568,7 +568,7 @@ def test_parse_edge_workspace_key():
     assert parse_edge_workspace_key("edge://onlyone") == ("", "")
     assert parse_edge_workspace_key("edge://pc-a/") == ("", "")
     assert parse_edge_workspace_key("/opt/botex") == ("", "")
-    assert parse_edge_workspace_key("C:\\Users\\kubai\\harness") == ("", "")
+    assert parse_edge_workspace_key("C:\\Users\\dev\\harness") == ("", "")
 
 
 def test_spiral_tracker_detects_repeated_failures_and_redacts_nudge():

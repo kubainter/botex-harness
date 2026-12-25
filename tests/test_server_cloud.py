@@ -800,12 +800,12 @@ def test_task_list_origin_filter(client):
         create_resp = client.post(
             "/api/tasks",
             json={"task": "dcp origin filter", "mode": "readonly", "provider": "openrouter"},
-            headers={"X-Agent-Id": "devin", "X-Host": "kubai-workstation"},
+            headers={"X-Agent-Id": "devin", "X-Host": "dev-workstation"},
         )
         assert create_resp.status_code == 202
         task_id = create_resp.json()["task_id"]
 
-    matched = client.get("/api/tasks", params={"origin": "devin@kubai-workstation"}).json()
+    matched = client.get("/api/tasks", params={"origin": "devin@dev-workstation"}).json()
     assert task_id in [t["task_id"] for t in matched["tasks"]]
     other = client.get("/api/tasks", params={"origin": "nobody@nowhere"}).json()
     assert task_id not in [t["task_id"] for t in other["tasks"]]
