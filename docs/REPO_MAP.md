@@ -26,7 +26,7 @@ targeted + integration tests.
 | Module | File | Imported By (modules) | Direct Tests |
 |---|---|---:|---:|
 | `botex.tools.security` | `botex/tools/security.py` | 56 | 12 |
-| `botex.server.config` | `botex/server/config.py` | 33 | 37 |
+| `botex.server.config` | `botex/server/config.py` | 34 | 37 |
 | `botex.memory` | `botex/memory/__init__.py` | 15 | 30 |
 | `botex.memory.memory` | `botex/memory/memory.py` | 12 | 7 |
 | `botex.providers.analytics` | `botex/providers/analytics.py` | 12 | 10 |
@@ -113,7 +113,7 @@ targeted + integration tests.
 | `botex/memory/__init__.py` | — | `test_botex.py`, `test_challenger_m7_concurrency.py`, `test_context_guard.py`, `test_ct_hygiene.py`, +26 more |
 | `botex/memory/curator.py` | — | `test_curator.py` |
 | `botex/memory/embeddings.py` | `EmbeddingEngine`, `is_fastembed_available`, `get_engine`, `embed_text`, `embed_texts` | `test_embeddings.py` |
-| `botex/memory/memory.py` | `get_swarm_memory_dir`, `get_recall_config`, `iter_fenced_regions`, `mask_fenced_lines`, `extract_wikilinks`, `extract_implicit_links`, `+20 more` | `test_challenger_m7_empirical.py`, `test_curator_f7.py`, `test_curator_taxonomy.py`, `test_e2e_contracts.py`, +3 more |
+| `botex/memory/memory.py` | `get_swarm_memory_dir`, `get_recall_config`, `iter_fenced_regions`, `mask_fenced_lines`, `extract_wikilinks`, `extract_implicit_links`, `+21 more` | `test_challenger_m7_empirical.py`, `test_curator_f7.py`, `test_curator_taxonomy.py`, `test_e2e_contracts.py`, +3 more |
 | `botex/memory/obsidian.py` | `generate_graph_config`, `generate_app_config`, `generate_core_plugins_config`, `init_obsidian_vault`, `export_graph_index_markdown` | `test_obsidian_edge_cases.py`, `test_obsidian_graph.py` |
 | `botex/memory/truth_proposals.py` | `create_proposal`, `has_proposal_for_cluster`, `list_proposals`, `decide_proposal`, `version_stats`, `evaluate_auto_gate`, `+1 more` | `test_ct_hygiene.py`, `test_curator_f7.py`, `test_memory_v2.py`, `test_truth_proposals.py` |
 | `botex/memory/worker_bridge.py` | `worker_read_memory`, `worker_recall_memory` | `test_edge_ws_gateway.py`, `test_worker_memory_tools.py` |

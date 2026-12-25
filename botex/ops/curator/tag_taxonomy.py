@@ -19,7 +19,6 @@ _TAG_ALIASES: dict[str, str] = {
     "oracle-vps": "vps",
     "task_report": "task-receipt",
     "task-report": "task-receipt",
-    "mcme-ar": "mcme",
     "botex-cloud": "botex",
     "context_guard": "context-guard",
     "self_improvement": "self-improvement",

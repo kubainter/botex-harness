@@ -50,14 +50,14 @@ def test_canonicalize_tags_aliases_and_project_extraction():
         [
             "Oracle-VPS",
             "task_report",
-            "ws:pyrkon-panel",
+            "ws:acme-panel",
             "path:botex/ops",
             "vps",
-            "MCME-AR",
+            "context_guard",
         ]
     )
-    assert tags == ["vps", "task-receipt", "path:botex/ops", "mcme"]
-    assert project == "pyrkon-panel"
+    assert tags == ["vps", "task-receipt", "path:botex/ops", "context-guard"]
+    assert project == "acme-panel"
 
     tags2, project2 = tag_taxonomy.canonicalize_tags(
         ["project:other", "botex_cloud"],

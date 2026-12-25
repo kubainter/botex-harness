@@ -34,12 +34,44 @@ logger = logging.getLogger(__name__)
 
 SENTINEL_FILENAME = ".project_backfill_v3.done"
 
-# Canonical renames applied to previously assigned project slugs.
+# Canonical renames applied to previously assigned project slugs (extended by memory.project_aliases).
 _LEGACY_PROJECT_SLUGS = {
     "swarm-skills": "swarm",
-    "the-witcher-3-wild-hunt-goty": "witcher3",
-    "witcher-3": "witcher3",
 }
+
+
+def _get_legacy_project_slugs() -> Dict[str, str]:
+    merged = dict(_LEGACY_PROJECT_SLUGS)
+    try:
+        from botex.memory.memory import _get_project_aliases
+
+        merged.update(_get_project_aliases())
+    except Exception:
+        pass
+    return merged
+
+
+def _get_project_inference_rules() -> Dict[str, List[str]]:
+    """Load optional ``memory.project_inference_rules`` mapping ``{project_slug: [markers]}``."""
+    rules: Dict[str, List[str]] = {}
+    try:
+        from botex.config import load_config
+
+        cfg = load_config()
+        mem_cfg = cfg.get("memory") if isinstance(cfg, dict) else None
+        raw = mem_cfg.get("project_inference_rules") if isinstance(mem_cfg, dict) else None
+        if isinstance(raw, dict):
+            for slug, markers in raw.items():
+                norm = _normalize_project_slug(str(slug))
+                if not norm or norm == "_unassigned":
+                    continue
+                if isinstance(markers, (list, tuple, set)):
+                    clean = [str(m).strip().lower() for m in markers if str(m).strip()]
+                    if clean:
+                        rules[norm] = clean
+    except Exception:
+        return {}
+    return rules
 
 
 def infer_project_from_note(meta: Dict[str, Any], body: str, stem: str) -> str:
@@ -55,32 +87,19 @@ def infer_project_from_note(meta: Dict[str, Any], body: str, stem: str) -> str:
     body_low = body[:1500].lower()
     combined_meta = f"{stem_low} {title_low} {' '.join(tags)}"
 
+    legacy_map = _get_legacy_project_slugs()
+
     # 1. Explicit project:<slug> tag convention if present
     for t in tags:
         if t.startswith("project:") and len(t) > 8:
             slug = _normalize_project_slug(t[8:])
             if slug and slug != "_unassigned":
-                return _LEGACY_PROJECT_SLUGS.get(slug, slug)
+                return legacy_map.get(slug, slug)
 
-    # 2. Witcher 3 / REDengine / TW3SE modding
-    w3_markers = (
-        "witcher3",
-        "w3",
-        "w2scene",
-        "tw3se",
-        "wolvenkit",
-        "cr2w",
-        "mcme",
-        "ar-scenes",
-        "blob0",
-    )
-    if any(m in tags or m in combined_meta for m in w3_markers):
-        return "witcher3"
-
-    # 3. Unreal Engine / UE4SS / Dawnwalker / Alkimya
-    ue_markers = ("ue4ss", "dawnwalker", "tbod", "alkimya", "unreal")
-    if any(m in tags or m in combined_meta for m in ue_markers):
-        return "ue4ss"
+    # 2. Operator-configured project inference rules (memory.project_inference_rules)
+    for target_slug, markers in _get_project_inference_rules().items():
+        if any(m in tags or m in combined_meta for m in markers):
+            return legacy_map.get(target_slug, target_slug)
 
     # 4. Prompt Improver
     if "prompt-improver" in combined_meta or "prompt_improver" in combined_meta:
@@ -156,7 +175,7 @@ def migrate_memory_dir(
 
             raw_proj = _raw_project_slug(meta.get("project"))
             existing_proj = _normalize_project_slug(raw_proj)
-            remap = _LEGACY_PROJECT_SLUGS.get(raw_proj)
+            remap = _get_legacy_project_slugs().get(raw_proj)
             if (
                 raw_proj
                 and raw_proj != "_unassigned"
@@ -258,7 +277,7 @@ def consolidate_mangled_windows_dirs(
                 meta["scope"] = "global"
                 raw_existing = _raw_project_slug(meta.get("project"))
                 existing = _normalize_project_slug(raw_existing)
-                remapped = _LEGACY_PROJECT_SLUGS.get(raw_existing)
+                remapped = _get_legacy_project_slugs().get(raw_existing)
                 if remapped:
                     meta["project"] = remapped
                 elif existing and existing != "_unassigned":

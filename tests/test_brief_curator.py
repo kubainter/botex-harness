@@ -59,10 +59,10 @@ def _cloud_state(monkeypatch, tmp_path: Path):
 
 
 def test_refresh_bot_brief_filters_active_only_and_preserves_invariants(monkeypatch, tmp_path):
-    swarm_store.register_bot("guardian-1", "witcher3", role_desc="Script invariants")
+    swarm_store.register_bot("guardian-1", "acme-app", role_desc="Script invariants")
     initial_text = "## Invariants (Pinned)\n- Never ship raw secrets.\n\nOld summary."
     swarm_store.upsert_bot_brief("guardian-1", initial_text, pinned=False)
-    swarm_store.record_bot_domain_turn("witcher3", inc=5)
+    swarm_store.record_bot_domain_turn("acme-app", inc=5)
 
     nodes = [
         {

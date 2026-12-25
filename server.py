@@ -1521,6 +1521,7 @@ async def search_memory(
         until=until or None,
         min_confidence=min_confidence,
         project=project or None,
+        caller_workspace=workspace_dir,
     )
     if isinstance(res, dict) and isinstance(res.get("memories"), list):
         res = dict(res)
@@ -1545,6 +1546,7 @@ async def reflect_memory(
         min_confidence=min_confidence,
         scope=scope,
         project=project or None,
+        caller_workspace=workspace_dir,
     )
 
 
@@ -1563,6 +1565,7 @@ async def recall_memory(
         topic=topic,
         scope=scope,
         project=project or None,
+        caller_workspace=workspace_dir,
     )
 
 
@@ -1666,6 +1669,7 @@ async def _recall_memory_impl(
     topic: Optional[str] = None,
     scope: str = "all",
     project: Optional[str] = None,
+    caller_workspace: str = "",
 ) -> dict[str, Any]:
     limited = await _recall_rate_gate()
     if limited is not None:
@@ -1678,6 +1682,7 @@ async def _recall_memory_impl(
             topic=topic,
             scope=scope,
             project=project,
+            caller_workspace=caller_workspace,
         )
     except WorkspaceOutOfBounds:
         # Rejected path is request-tainted: static log text only (CodeQL).
@@ -1774,6 +1779,7 @@ async def read_memory(
         workspace_dir=resolve_workspace(workspace_dir),
         memory_id=memory_id,
         scope=scope,
+        caller_workspace=workspace_dir,
     )
     return _attach_swarm_visibility_piggyback(
         payload,
@@ -1826,6 +1832,7 @@ async def get_backlinks(
         workspace_dir=resolve_workspace(workspace_dir),
         memory_id=memory_id,
         scope=scope,
+        caller_workspace=workspace_dir,
     )
 
 

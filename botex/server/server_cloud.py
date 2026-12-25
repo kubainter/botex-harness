@@ -3515,6 +3515,7 @@ async def get_memory_projects_endpoint(
 
 @app.get("/api/memory")
 async def get_memory(
+    request: Request,
     query: str = Query(default=""),
     tag: str = Query(default=""),
     kind: str = Query(default=""),
@@ -3525,6 +3526,7 @@ async def get_memory(
 ) -> Dict[str, Any]:
     """Search or read entries from the Memory Vault across local, global, or all scopes."""
     ws = resolve_workspace(workspace_dir)
+    is_op = request.scope.get("botex_principal") == "operator"
     if memory_id:
         clean_mid = sanitize_identifier(memory_id)
         if not clean_mid:
@@ -3533,7 +3535,12 @@ async def get_memory(
                 detail="Invalid memory_id format.",
             )
         res = await asyncio.to_thread(
-            read_memory, workspace_dir=ws, memory_id=clean_mid, scope=scope
+            read_memory,
+            workspace_dir=ws,
+            memory_id=clean_mid,
+            scope=scope,
+            caller_workspace=workspace_dir,
+            allow_restricted=is_op,
         )
         if not res.get("ok"):
             logger.warning("Memory read failed: entry not found or inaccessible.")
@@ -3551,6 +3558,8 @@ async def get_memory(
         kind=kind,
         scope=scope,
         project=project or None,
+        caller_workspace=workspace_dir,
+        allow_restricted=is_op,
     )
     if not res.get("ok"):
         logger.warning("Memory search failed.")
@@ -6877,6 +6886,7 @@ async def get_memory_canvas(
 
 @app.get("/api/memory/backlinks")
 async def get_memory_backlinks_endpoint(
+    request: Request,
     memory_id: str = Query(...),
     scope: str = Query(default="all"),
     workspace_dir: str = Query(default="."),
@@ -6889,7 +6899,15 @@ async def get_memory_backlinks_endpoint(
             detail="Invalid memory_id format.",
         )
     ws = resolve_workspace(workspace_dir)
-    res = await asyncio.to_thread(get_backlinks, workspace_dir=ws, memory_id=clean_mid, scope=scope)
+    is_op = request.scope.get("botex_principal") == "operator"
+    res = await asyncio.to_thread(
+        get_backlinks,
+        workspace_dir=ws,
+        memory_id=clean_mid,
+        scope=scope,
+        caller_workspace=workspace_dir,
+        allow_restricted=is_op,
+    )
     return mask_secrets_recursive(res)
 
 

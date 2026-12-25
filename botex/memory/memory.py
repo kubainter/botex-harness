@@ -434,10 +434,80 @@ def _sanitize_id(memory_id: str) -> str:
     return safe
 
 
-_PROJECT_ALIASES: Dict[str, str] = {
-    "the-witcher-3-wild-hunt-goty": "witcher3",
-    "witcher-3": "witcher3",
-}
+_PROJECT_ALIASES: Dict[str, str] = {}
+
+
+def _get_restricted_projects() -> Dict[str, List[str]]:
+    """Return ``{project_slug: [allowed_workspace_tokens]}`` from ``memory.restricted_projects``."""
+    out: Dict[str, List[str]] = {}
+    try:
+        from botex.config import load_config
+
+        cfg = load_config()
+        mem_cfg = cfg.get("memory") if isinstance(cfg, dict) else None
+        raw = mem_cfg.get("restricted_projects") if isinstance(mem_cfg, dict) else None
+        if not isinstance(raw, dict):
+            return out
+        for proj_key, rule in raw.items():
+            norm_proj = _normalize_project_slug(str(proj_key))
+            if not norm_proj or norm_proj == "_unassigned":
+                continue
+            allowed_raw: Any = rule
+            if isinstance(rule, dict):
+                allowed_raw = rule.get("allowed_workspaces") or []
+            if isinstance(allowed_raw, str):
+                allowed_raw = [allowed_raw]
+            if not isinstance(allowed_raw, (list, tuple, set)):
+                allowed_raw = []
+            tokens = [str(w).strip().lower() for w in allowed_raw if str(w).strip()]
+            out[norm_proj] = tokens
+    except Exception:
+        return {}
+    return out
+
+
+def _workspace_matches_allowed(workspace_value: str, allowed_tokens: List[str]) -> bool:
+    """True when ``workspace_value`` explicitly identifies an allowlisted workspace."""
+    raw = str(workspace_value or "").strip()
+    if not raw or raw in (".", "./", ".\\", "/", "\\") or not allowed_tokens:
+        return False
+    norm = raw.replace("\\", "/").rstrip("/").lower()
+    if not norm:
+        return False
+    basename = norm.rsplit("/", 1)[-1]
+    for tok in allowed_tokens:
+        t = tok.replace("\\", "/").rstrip("/").lower()
+        if not t:
+            continue
+        if norm == t or basename == t:
+            return True
+    return False
+
+
+def is_project_accessible(
+    project: Optional[str],
+    workspace_dir: str = "",
+    *,
+    caller_workspace: str = "",
+    allow_restricted: bool = False,
+) -> bool:
+    """Fail-closed workspace ACL for projects listed in ``memory.restricted_projects``."""
+    if allow_restricted:
+        return True
+    norm_proj = _normalize_project_slug(project) if project else ""
+    if not norm_proj or norm_proj == "_unassigned":
+        return True
+    restricted = _get_restricted_projects()
+    if norm_proj not in restricted:
+        return True
+    allowed = restricted[norm_proj]
+    if not allowed:
+        return False
+    if caller_workspace and _workspace_matches_allowed(caller_workspace, allowed):
+        return True
+    if workspace_dir and _workspace_matches_allowed(workspace_dir, allowed):
+        return True
+    return False
 
 
 def _get_project_aliases() -> Dict[str, str]:
@@ -1181,6 +1251,8 @@ def search_memory(
     min_confidence: Optional[float] = None,
     project: Optional[str] = None,
     status: Optional[str] = "active",
+    caller_workspace: str = "",
+    allow_restricted: bool = False,
 ) -> Dict[str, Any]:
     """
     Search memories by keyword query, tag, or kind across local, global, or all scopes.
@@ -1427,6 +1499,15 @@ def search_memory(
                 if tag_lower not in tags_lower:
                     return
 
+            # Restricted project ACL gate (fail-closed)
+            if not is_project_accessible(
+                entry_project,
+                workspace_dir,
+                caller_workspace=caller_workspace,
+                allow_restricted=allow_restricted,
+            ):
+                return
+
             # Filter by project
             if target_project is not None and entry_project != target_project:
                 return
@@ -1621,6 +1702,8 @@ def read_memory(
     memory_id: str = "",
     scope: str = "local",
     namespace: Optional[str] = None,
+    caller_workspace: str = "",
+    allow_restricted: bool = False,
 ) -> Dict[str, Any]:
     """
     Read full memory entry by ID from local or global Memory Vault.
@@ -1660,6 +1743,15 @@ def read_memory(
 
         raw_text = found_path.read_text(encoding="utf-8", errors="replace")
         meta, body = _parse_frontmatter(raw_text)
+
+        entry_project = _normalize_project_slug(meta.get("project"))
+        if not is_project_accessible(
+            entry_project,
+            workspace_dir,
+            caller_workspace=caller_workspace,
+            allow_restricted=allow_restricted,
+        ):
+            return {"ok": False, "error": f"Memory entry '{mid}' not found."}
 
         return {
             "ok": True,
@@ -1952,6 +2044,8 @@ def get_backlinks(
     workspace_dir: str = ".",
     memory_id: str = "",
     scope: str = "local",
+    caller_workspace: str = "",
+    allow_restricted: bool = False,
 ) -> Dict[str, Any]:
     """
     Retrieves all memories that link TO the given memory_id.
@@ -1975,7 +2069,7 @@ def get_backlinks(
             try:
                 rows = conn.execute(
                     """
-                    SELECT e.source_id, m.title, m.kind, m.tags, m.status, m.compiled_truth, m.timestamp
+                    SELECT e.source_id, m.title, m.kind, m.tags, m.status, m.compiled_truth, m.timestamp, m.project
                     FROM memories_edges e
                     LEFT JOIN memories_meta m ON e.source_id = m.id
                     WHERE e.target_id = ?
@@ -1985,6 +2079,13 @@ def get_backlinks(
                 ).fetchall()
                 for r in rows:
                     sid = r["source_id"]
+                    if not is_project_accessible(
+                        r["project"],
+                        workspace_dir,
+                        caller_workspace=caller_workspace,
+                        allow_restricted=allow_restricted,
+                    ):
+                        continue
                     if sid and sid not in seen_sources:
                         seen_sources.add(sid)
                         backlinks.append(
@@ -2645,6 +2746,8 @@ def reflect_memory(
     namespace: Optional[str] = None,
     limit: int = 20,
     project: Optional[str] = None,
+    caller_workspace: str = "",
+    allow_restricted: bool = False,
 ) -> Dict[str, Any]:
     """
     Hindsight-style reflection over the Memory Vault.
@@ -2676,6 +2779,8 @@ def reflect_memory(
             namespace=namespace,
             min_confidence=conf_threshold,
             project=project,
+            caller_workspace=caller_workspace,
+            allow_restricted=allow_restricted,
         )
         if not res.get("ok"):
             return res
@@ -2769,6 +2874,9 @@ def _load_recall_node(
     memory_id: str,
     scope: str,
     dir_maps: Optional[List[tuple[Path, str, Dict[str, Path]]]] = None,
+    *,
+    caller_workspace: str = "",
+    allow_restricted: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Load a raw (unwrapped) memory body for recall context, or None.
 
@@ -2800,6 +2908,13 @@ def _load_recall_node(
         meta, body = _parse_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
     except Exception:
         return None
+    if not is_project_accessible(
+        meta.get("project"),
+        workspace_dir,
+        caller_workspace=caller_workspace,
+        allow_restricted=allow_restricted,
+    ):
+        return None
     raw_tags = meta.get("tags") or []
     if isinstance(raw_tags, str):
         raw_tags = [t.strip() for t in raw_tags.strip("[]").split(",") if t.strip()]
@@ -2822,6 +2937,8 @@ def gather_recall_context(
     top_k: int = RECALL_DEFAULT_TOP_K,
     token_budget: int = RECALL_DEFAULT_TOKEN_BUDGET,
     project: Optional[str] = None,
+    caller_workspace: str = "",
+    allow_restricted: bool = False,
 ) -> Dict[str, Any]:
     """
     Collect the context for a single-shot recall: top-K search hits plus their
@@ -2849,6 +2966,8 @@ def gather_recall_context(
             tag=str(topic).strip() if topic else None,
             scope=norm_scope,
             project=project,
+            caller_workspace=caller_workspace,
+            allow_restricted=allow_restricted,
         )
         if not res.get("ok"):
             return res
@@ -2908,7 +3027,14 @@ def gather_recall_context(
             for target in extract_wikilinks(node["content"]):
                 if target in seen:
                     continue
-                loaded = _load_recall_node(workspace_dir, target, norm_scope, dir_maps)
+                loaded = _load_recall_node(
+                    workspace_dir,
+                    target,
+                    norm_scope,
+                    dir_maps,
+                    caller_workspace=caller_workspace,
+                    allow_restricted=allow_restricted,
+                )
                 if loaded is None or loaded["status"] != "active":
                     continue
                 seen.add(loaded["id"])
@@ -2918,7 +3044,14 @@ def gather_recall_context(
                 bid = str(b.get("id") or "")
                 if not bid or bid in seen or (b.get("status") or "active") != "active":
                     continue
-                loaded = _load_recall_node(workspace_dir, bid, norm_scope, dir_maps)
+                loaded = _load_recall_node(
+                    workspace_dir,
+                    bid,
+                    norm_scope,
+                    dir_maps,
+                    caller_workspace=caller_workspace,
+                    allow_restricted=allow_restricted,
+                )
                 if loaded is None:
                     continue
                 seen.add(loaded["id"])
