@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { api } from '../api/client'
 import type { MemoryEntry, MemoryProjectItem, MemorySaveRequest, MemoryScope, GraphNode, GraphEdge, GraphHealth, BacklinkItem, MemoryCanvasDoc, CuratorStatus, CuratorRunRequest } from '../api/types'
 
@@ -15,6 +15,11 @@ export const useMemoryStore = defineStore('memory', () => {
   const isLoading = ref<boolean>(false)
   const isSaving = ref<boolean>(false)
   const errorMessage = ref<string | null>(null)
+  const pageSize = 40
+  const totalCount = ref<number>(0)
+  const hasMore = ref<boolean>(false)
+  const isLoadingMore = ref<boolean>(false)
+  const hideReceipts = ref<boolean>(false)
 
   // Curator State
   const curatorStatus = ref<CuratorStatus | null>(null)
@@ -40,7 +45,7 @@ export const useMemoryStore = defineStore('memory', () => {
 
   async function fetchProjects(scope?: string) {
     try {
-      const res = await api.getMemoryProjects({ scope: scope || activeScope.value })
+      const res = await api.getMemoryProjects({ scope: scope || activeScope.value, status: 'active' })
       if (res.ok) {
         projects.value = res.projects || []
       }
@@ -59,42 +64,101 @@ export const useMemoryStore = defineStore('memory', () => {
       filterTag.value,
       filterKind.value,
       filterProject.value || '',
+      hideReceipts.value,
     ])
   )
   const fetchedCardsKey = ref<string | null>(null)
   const cardsStale = computed(() => fetchedCardsKey.value !== cardsQueryKey.value)
   let cardsFetchGen = 0
+  let loadMoreFetchGen = 0
+
+  watch(cardsQueryKey, () => {
+    cardsFetchGen += 1
+    loadMoreFetchGen += 1
+    isLoadingMore.value = false
+  }, { flush: 'sync' })
+
+  function normalizeCardEntry(m: any): MemoryEntry {
+    return {
+      ...m,
+      memory_id: m.memory_id || m.id || '',
+      content: m.content || m.preview || '',
+      project: m.project || '',
+    }
+  }
+
+  function cardsRequestParams(offset: number) {
+    return {
+      query: searchQuery.value,
+      tag: filterTag.value,
+      kind: filterKind.value,
+      scope: activeScope.value,
+      project: filterProject.value || undefined,
+      status: 'active',
+      limit: pageSize,
+      offset,
+      include_content: false,
+      exclude_receipts: hideReceipts.value
+    }
+  }
 
   async function fetchMemory() {
+    loadMoreFetchGen += 1
+    isLoadingMore.value = false
     isLoading.value = true
     errorMessage.value = null
     const gen = ++cardsFetchGen
     const reqKey = cardsQueryKey.value
     try {
-      const res = await api.getMemory({
-        query: searchQuery.value,
-        tag: filterTag.value,
-        kind: filterKind.value,
-        scope: activeScope.value,
-        project: filterProject.value || undefined
-      })
+      const res = await api.getMemory(cardsRequestParams(0))
       if (gen !== cardsFetchGen) return
       const rawList = res.memories || res.results || []
-      entries.value = rawList.map((m: any) => ({
-        ...m,
-        memory_id: m.memory_id || m.id || '',
-        content: m.content || m.preview || '',
-        project: m.project || '',
-      }))
+      entries.value = rawList.map(normalizeCardEntry)
+      totalCount.value = res.total ?? rawList.length
+      hasMore.value = Boolean(res.has_more)
       fetchedCardsKey.value = reqKey
     } catch (err: any) {
       if (gen !== cardsFetchGen) return
       errorMessage.value = err?.message || 'Failed to search Memory Vault'
       entries.value = []
+      totalCount.value = 0
+      hasMore.value = false
       fetchedCardsKey.value = null
     } finally {
       if (gen === cardsFetchGen) {
         isLoading.value = false
+      }
+    }
+  }
+
+  async function loadMoreMemory() {
+    if (isLoadingMore.value || isLoading.value || !hasMore.value) return
+    const gen = cardsFetchGen
+    const reqKey = cardsQueryKey.value
+    const loadGen = ++loadMoreFetchGen
+    isLoadingMore.value = true
+    try {
+      const res = await api.getMemory(cardsRequestParams(entries.value.length))
+      if (gen !== cardsFetchGen || reqKey !== cardsQueryKey.value || loadGen !== loadMoreFetchGen) return
+      const rawList = res.memories || res.results || []
+      const seenIds = new Set(entries.value.map((entry) => entry.memory_id))
+      const additions = rawList.map(normalizeCardEntry).filter((entry) => {
+        if (!entry.memory_id || seenIds.has(entry.memory_id)) return false
+        seenIds.add(entry.memory_id)
+        return true
+      })
+      if (additions.length > 0) {
+        entries.value = [...entries.value, ...additions]
+      }
+      totalCount.value = res.total ?? totalCount.value
+      hasMore.value = Boolean(res.has_more)
+    } catch (err: any) {
+      if (gen === cardsFetchGen && reqKey === cardsQueryKey.value) {
+        errorMessage.value = err?.message || 'Failed to load more Memory Vault entries'
+      }
+    } finally {
+      if (loadGen === loadMoreFetchGen) {
+        isLoadingMore.value = false
       }
     }
   }
@@ -163,6 +227,7 @@ export const useMemoryStore = defineStore('memory', () => {
       const res = await api.deleteMemory(memoryId, scope)
       if (res.ok) {
         entries.value = entries.value.filter((e) => e.memory_id !== memoryId)
+        totalCount.value = Math.max(0, totalCount.value - 1)
         graphNodes.value = graphNodes.value.filter((n) => n.id !== memoryId)
         if (activeEntry.value?.memory_id === memoryId) {
           activeEntry.value = null
@@ -175,6 +240,28 @@ export const useMemoryStore = defineStore('memory', () => {
     } catch (err: any) {
       errorMessage.value = err?.message || 'Failed to delete memory entry'
       return false
+    }
+  }
+
+  async function mergeProject(sourceProject: string, targetProject: string, scope?: string) {
+    errorMessage.value = null
+    try {
+      const res = await api.mergeMemoryProject({
+        source_project: sourceProject,
+        target_project: targetProject,
+        ...(scope ? { scope } : {})
+      })
+      if (!res.ok) {
+        throw new Error(res.error || 'Failed to merge memory project')
+      }
+      if (filterProject.value === sourceProject) {
+        filterProject.value = targetProject
+      }
+      await Promise.all([fetchProjects(), fetchMemory()])
+      return res
+    } catch (err: any) {
+      errorMessage.value = err?.message || 'Failed to merge memory project'
+      throw err
     }
   }
 
@@ -298,9 +385,16 @@ export const useMemoryStore = defineStore('memory', () => {
     isLoading,
     isSaving,
     errorMessage,
+    pageSize,
+    totalCount,
+    hasMore,
+    isLoadingMore,
+    hideReceipts,
     cardsStale,
     fetchProjects,
     fetchMemory,
+    loadMoreMemory,
+    mergeProject,
     loadEntry,
     saveEntry,
     deleteEntry

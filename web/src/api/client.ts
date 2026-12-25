@@ -10,8 +10,10 @@ import type {
   TaskEventsResponse,
   PendingAction,
   ApprovalDecisionRequest,
-  MemoryEntry,
   MemoryProjectItem,
+  MemoryProjectMergeRequest,
+  MemoryProjectMergeResponse,
+  MemoryListResponse,
   MemorySaveRequest,
   ChatChunk,
   CatalogModel,
@@ -343,11 +345,19 @@ export const api = {
   },
 
   // 5. Memory Vault
-  async getMemoryProjects(params?: { scope?: string; workspace_dir?: string }): Promise<{ ok: boolean; projects: MemoryProjectItem[]; total: number }> {
+  async getMemoryProjects(params?: { scope?: string; workspace_dir?: string; status?: string }): Promise<{ ok: boolean; projects: MemoryProjectItem[]; total: number }> {
     const q = new URLSearchParams()
     if (params?.scope) q.set('scope', params.scope)
     if (params?.workspace_dir) q.set('workspace_dir', params.workspace_dir)
+    if (params?.status) q.set('status', params.status)
     return request<{ ok: boolean; projects: MemoryProjectItem[]; total: number }>(`/api/memory/projects?${q.toString()}`)
+  },
+
+  async mergeMemoryProject(payload: MemoryProjectMergeRequest): Promise<MemoryProjectMergeResponse> {
+    return request<MemoryProjectMergeResponse>('/api/memory/projects/merge', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    })
   },
 
   async getMemory(params: {
@@ -358,7 +368,12 @@ export const api = {
     project?: string
     workspace_dir?: string
     memory_id?: string
-  }): Promise<{ ok: boolean; results?: MemoryEntry[]; memories?: MemoryEntry[]; entry?: MemoryEntry; total?: number; count?: number; error?: string }> {
+    limit?: number
+    offset?: number
+    include_content?: boolean
+    exclude_receipts?: boolean
+    status?: string
+  }): Promise<MemoryListResponse> {
     const q = new URLSearchParams()
     if (params.query) q.set('query', params.query)
     if (params.tag) q.set('tag', params.tag)
@@ -367,10 +382,13 @@ export const api = {
     if (params.project) q.set('project', params.project)
     if (params.workspace_dir) q.set('workspace_dir', params.workspace_dir)
     if (params.memory_id) q.set('memory_id', params.memory_id)
+    if (params.limit !== undefined) q.set('limit', String(params.limit))
+    if (params.offset !== undefined) q.set('offset', String(params.offset))
+    if (params.include_content !== undefined) q.set('include_content', String(params.include_content))
+    if (params.exclude_receipts !== undefined) q.set('exclude_receipts', String(params.exclude_receipts))
+    if (params.status) q.set('status', params.status)
 
-    return request<{ ok: boolean; results?: MemoryEntry[]; entry?: MemoryEntry; total?: number; error?: string }>(
-      `/api/memory?${q.toString()}`
-    )
+    return request<MemoryListResponse>(`/api/memory?${q.toString()}`)
   },
 
   async saveMemory(body: MemorySaveRequest): Promise<{ ok: boolean; memory_id?: string; path?: string; error?: string }> {

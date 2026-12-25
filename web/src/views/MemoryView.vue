@@ -38,6 +38,18 @@
         </div>
 
         <button
+          v-if="projects.length > 0"
+          type="button"
+          class="min-h-[44px] lg:min-h-[36px] min-w-[44px] justify-center px-2.5 sm:px-3 py-1 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-200 transition flex items-center space-x-1 shrink-0 disabled:opacity-50"
+          :disabled="mergeableProjects.length === 0"
+          :aria-label="t('memory.merge.open')"
+          @click="openMergeModal"
+        >
+          <GitMergeIcon class="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+          <span class="hidden sm:inline">{{ t('memory.merge.open') }}</span>
+        </button>
+
+        <button
           type="button"
           class="min-h-[44px] lg:min-h-[36px] min-w-[44px] justify-center px-2.5 sm:px-3 py-1 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-200 transition flex items-center space-x-1 shrink-0"
           :aria-label="t('refresh')"
@@ -214,7 +226,7 @@
     <!-- CARDS LIST MODE -->
     <div v-else class="space-y-4">
       <div class="flex items-center justify-between text-xs text-slate-300 px-1">
-        <span class="font-semibold uppercase tracking-wider font-mono">{{ t('vaultEntries') }} ({{ visibleEntries.length }})</span>
+        <span class="font-semibold uppercase tracking-wider font-mono" aria-live="polite">{{ t('vaultEntries') }} ({{ entriesCountLabel }})</span>
       </div>
 
       <!-- Skeleton Loader -->
@@ -259,6 +271,30 @@
           @select-tag="(t) => { filterTag = t }"
           @select-project="(p) => { filterProject = p }"
         />
+      </div>
+
+      <div v-if="visibleEntries.length > 0" class="flex flex-col items-center gap-2 pt-1 pb-2">
+        <div
+          v-if="hasMore"
+          ref="loadMoreSentinel"
+          class="h-1 w-full"
+          aria-hidden="true"
+        ></div>
+        <button
+          v-if="hasMore"
+          type="button"
+          class="min-h-[44px] px-4 py-2 rounded-lg bg-botex-900 hover:bg-botex-800 border border-botex-700 text-xs font-medium text-slate-100 transition flex items-center gap-2 disabled:opacity-60"
+          :disabled="isLoadingMore"
+          :aria-busy="isLoadingMore || undefined"
+          @click="memoryStore.loadMoreMemory()"
+        >
+          <RefreshCwIcon class="w-3.5 h-3.5 text-cyan-400" :class="{ 'animate-spin': isLoadingMore }" aria-hidden="true" />
+          <span>{{ isLoadingMore ? t('memory.loadingMore') : t('memory.loadMore') }}</span>
+          <span v-if="remainingCount > 0" class="font-mono text-slate-400">({{ remainingCount }})</span>
+        </button>
+        <p v-else-if="totalCount > 0" class="text-xs text-slate-400 font-mono">
+          {{ showingCountLabel }}
+        </p>
       </div>
     </div>
 
@@ -370,6 +406,101 @@
       @confirm="discardEntryChanges"
     />
 
+    <!-- Project Merge Modal -->
+    <Modal
+      :is-open="showMergeModal"
+      :title="t('memory.merge.title')"
+      :subtitle="t('memory.merge.subtitle')"
+      max-width="md"
+      :close-on-backdrop="!isMerging"
+      @close="closeMergeModal"
+    >
+      <form id="memory-merge-form" class="space-y-4 text-xs" @submit.prevent="handleMergeProject">
+        <p class="text-xs text-slate-400 font-mono">{{ mergeScopeLabel }}</p>
+        <div>
+          <label for="memory-merge-source" class="block font-medium text-slate-200 mb-1">
+            {{ t('memory.merge.sourceLabel') }}
+          </label>
+          <select
+            id="memory-merge-source"
+            v-model="mergeSource"
+            :disabled="isMerging"
+            class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg px-3 py-1.5 text-base sm:text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500"
+          >
+            <option v-for="item in mergeableProjects" :key="item.project" :value="item.project">
+              {{ item.project }} ({{ item.count }})
+            </option>
+          </select>
+        </div>
+
+        <div>
+          <label for="memory-merge-target" class="block font-medium text-slate-200 mb-1">
+            {{ t('memory.merge.targetLabel') }}
+          </label>
+          <select
+            id="memory-merge-target"
+            v-model="mergeTargetChoice"
+            :disabled="isMerging"
+            class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg px-3 py-1.5 text-base sm:text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500"
+          >
+            <option value="__unassigned">{{ t('memory.merge.targetUnassigned') }}</option>
+            <option v-for="item in mergeTargetProjects" :key="item.project" :value="item.project">
+              {{ item.project }} ({{ item.count }})
+            </option>
+            <option value="__custom">{{ t('memory.merge.targetCustom') }}</option>
+          </select>
+        </div>
+
+        <div v-if="mergeTargetChoice === '__custom'">
+          <label for="memory-merge-custom-target" class="block font-medium text-slate-200 mb-1">
+            {{ t('memory.merge.customLabel') }}
+          </label>
+          <input
+            id="memory-merge-custom-target"
+            v-model="mergeCustomTarget"
+            type="text"
+            autocapitalize="none"
+            spellcheck="false"
+            :disabled="isMerging"
+            :placeholder="t('memory.merge.customPlaceholder')"
+            class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg px-3 py-1.5 text-base sm:text-xs text-slate-100 font-mono focus:outline-none focus:border-cyan-500"
+          />
+        </div>
+
+        <p v-if="mergeValidationMessage" class="text-xs text-amber-300">
+          {{ mergeValidationMessage }}
+        </p>
+
+        <div class="rounded-lg border border-amber-800/60 bg-amber-950/35 p-3 text-amber-100 leading-relaxed">
+          {{ mergeImpactLabel }}
+        </div>
+
+        <div
+          v-if="mergeError"
+          role="alert"
+          class="rounded-lg border border-rose-800/70 bg-rose-950/45 p-3 text-rose-200"
+        >
+          {{ mergeError }}
+        </div>
+      </form>
+
+      <template #footer>
+        <Button variant="secondary" size="sm" :disabled="isMerging" @click="closeMergeModal">
+          {{ t('cancel') }}
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          type="submit"
+          form="memory-merge-form"
+          :loading="isMerging"
+          :disabled="!mergeFormValid"
+        >
+          {{ t('memory.merge.confirm') }}
+        </Button>
+      </template>
+    </Modal>
+
     <!-- Create Memory Modal -->
     <Modal
       :is-open="showCreateModal"
@@ -479,7 +610,7 @@
 
 <script setup lang="ts">
 import { apiErrorMessage } from '../api/errors'
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useMemoryStore } from '../stores/memory'
 import { useI18n } from '../i18n'
@@ -500,7 +631,8 @@ import {
   Network as NetworkIcon,
   Link2 as Link2Icon,
   ShieldCheck as ShieldCheckIcon,
-  Sparkles as SparklesIcon
+  Sparkles as SparklesIcon,
+  GitMerge as GitMergeIcon
 } from 'lucide-vue-next'
 
 const memoryStore = useMemoryStore()
@@ -517,7 +649,11 @@ const {
   graphEdges,
   graphHealth,
   curatorStatus,
-  isCuratorRunning
+  isCuratorRunning,
+  totalCount,
+  hasMore,
+  isLoadingMore,
+  hideReceipts
 } = storeToRefs(memoryStore)
 
 const { locale, t } = useI18n()
@@ -547,7 +683,6 @@ const deletingNode = ref(false)
 const nodeContent = ref<string>('')
 const nodeBacklinks = ref<BacklinkItem[]>([])
 const rawTags = ref('')
-const hideReceipts = ref(false)
 const showDiscardEntryConfirm = ref(false)
 const actionNotice = ref('')
 let actionNoticeTimer: ReturnType<typeof setTimeout> | null = null
@@ -558,6 +693,98 @@ function showActionNotice(message: string) {
     actionNotice.value = ''
     actionNoticeTimer = null
   }, 4000)
+}
+
+function interpolateMessage(template: string, values: Record<string, string | number>): string {
+  let out = template
+  for (const [key, value] of Object.entries(values)) {
+    out = out.split(`{${key}}`).join(String(value))
+  }
+  return out
+}
+
+const showMergeModal = ref(false)
+const mergeSource = ref('')
+const mergeTargetChoice = ref('__unassigned')
+const mergeCustomTarget = ref('')
+const isMerging = ref(false)
+const mergeError = ref('')
+
+const mergeableProjects = computed(() => projects.value.filter((item) => item.project))
+const mergeTargetProjects = computed(() => mergeableProjects.value.filter((item) => item.project !== mergeSource.value))
+const mergeTargetProject = computed(() => {
+  if (mergeTargetChoice.value === '__unassigned') return ''
+  if (mergeTargetChoice.value === '__custom') return mergeCustomTarget.value.trim().toLowerCase()
+  return mergeTargetChoice.value
+})
+const mergeCustomSlugValid = computed(() => /^[a-z0-9_-]{1,64}$/.test(mergeTargetProject.value))
+const mergeValidationMessage = computed(() => {
+  if (mergeTargetChoice.value === '__custom') {
+    if (!mergeTargetProject.value) return t('memory.merge.customRequired')
+    if (!mergeCustomSlugValid.value) return t('memory.merge.customInvalid')
+  }
+  if (mergeTargetProject.value && mergeTargetProject.value === mergeSource.value) {
+    return t('memory.merge.sameProject')
+  }
+  return ''
+})
+const mergeFormValid = computed(() => {
+  if (!mergeSource.value || mergeValidationMessage.value) return false
+  return mergeTargetProject.value !== mergeSource.value
+})
+const mergeImpactLabel = computed(() => {
+  const count = mergeableProjects.value.find((item) => item.project === mergeSource.value)?.count ?? 0
+  const target = mergeTargetProject.value || t('memory.merge.targetUnassigned')
+  return interpolateMessage(t('memory.merge.warning'), {
+    count,
+    source: mergeSource.value,
+    target
+  })
+})
+const mergeScopeLabel = computed(() => interpolateMessage(t('memory.merge.scopeNote'), { scope: activeScope.value }))
+
+watch(mergeSource, (source) => {
+  if (mergeTargetChoice.value === source) {
+    mergeTargetChoice.value = '__unassigned'
+  }
+})
+
+function openMergeModal() {
+  mergeError.value = ''
+  const filtered = filterProject.value && filterProject.value !== '_unassigned' ? filterProject.value : ''
+  mergeSource.value = mergeableProjects.value.some((item) => item.project === filtered)
+    ? filtered
+    : (mergeableProjects.value[0]?.project || '')
+  mergeTargetChoice.value = '__unassigned'
+  mergeCustomTarget.value = ''
+  showMergeModal.value = true
+}
+
+function closeMergeModal() {
+  if (isMerging.value) return
+  showMergeModal.value = false
+  mergeError.value = ''
+}
+
+async function handleMergeProject() {
+  if (!mergeFormValid.value || isMerging.value) return
+  const source = mergeSource.value
+  const target = mergeTargetProject.value
+  isMerging.value = true
+  mergeError.value = ''
+  try {
+    const res = await memoryStore.mergeProject(source, target, activeScope.value)
+    showMergeModal.value = false
+    showActionNotice(interpolateMessage(t('memory.merge.success'), {
+      count: res.updated_count,
+      source,
+      target: target || t('memory.merge.targetUnassigned')
+    }))
+  } catch (err) {
+    mergeError.value = apiErrorMessage(err, t)
+  } finally {
+    isMerging.value = false
+  }
 }
 
 const newEntry = ref<MemorySaveRequest>({
@@ -622,6 +849,38 @@ function isTaskReceipt(tags: string[] | undefined, id: string): boolean {
 const visibleEntries = computed(() => {
   if (!hideReceipts.value) return entries.value
   return entries.value.filter((e) => !isTaskReceipt(e.tags, e.memory_id))
+})
+
+const entriesCountLabel = computed(() => {
+  const shown = visibleEntries.value.length
+  const total = totalCount.value || shown
+  return total > shown ? `${shown} / ${total}` : String(total)
+})
+const remainingCount = computed(() => Math.max((totalCount.value || 0) - visibleEntries.value.length, 0))
+const showingCountLabel = computed(() => interpolateMessage(t('memory.showingCount'), {
+  shown: visibleEntries.value.length,
+  total: totalCount.value || visibleEntries.value.length
+}))
+
+const loadMoreSentinel = ref<HTMLElement | null>(null)
+let loadMoreObserver: IntersectionObserver | null = null
+
+watch(loadMoreSentinel, (el) => {
+  loadMoreObserver?.disconnect()
+  loadMoreObserver = null
+  if (!el || typeof IntersectionObserver === 'undefined') return
+  loadMoreObserver = new IntersectionObserver((observed) => {
+    if (observed.some((item) => item.isIntersecting)) {
+      void memoryStore.loadMoreMemory()
+    }
+  }, { rootMargin: '240px 0px' })
+  loadMoreObserver.observe(el)
+}, { flush: 'post' })
+
+onBeforeUnmount(() => {
+  loadMoreObserver?.disconnect()
+  loadMoreObserver = null
+  if (actionNoticeTimer) clearTimeout(actionNoticeTimer)
 })
 
 const filteredGraphNodes = computed(() => {
@@ -694,7 +953,7 @@ watch(activeScope, () => {
   }
 })
 
-watch([filterProject, filterKind, filterTag], () => {
+watch([filterProject, filterKind, filterTag, hideReceipts], () => {
   if (viewMode.value !== 'graph') {
     memoryStore.fetchMemory()
   }

@@ -196,10 +196,25 @@ export interface MemoryProjectItem {
   count: number
 }
 
+export interface MemoryProjectMergeRequest {
+  source_project: string
+  target_project: string
+  scope?: string
+}
+
+export interface MemoryProjectMergeResponse {
+  ok: boolean
+  source_project: string
+  target_project: string
+  updated_count: number
+  error?: string
+}
+
 export interface MemoryEntry {
   memory_id: string
   title: string
   content: string
+  preview?: string
   kind: MemoryKind
   tags: string[]
   origin?: string
@@ -213,6 +228,19 @@ export interface MemoryEntry {
   compiled_truth?: boolean
   links?: string[]
   timestamp?: string
+}
+
+export interface MemoryListResponse {
+  ok: boolean
+  results?: MemoryEntry[]
+  memories?: MemoryEntry[]
+  entry?: MemoryEntry
+  total?: number
+  count?: number
+  has_more?: boolean
+  offset?: number
+  limit?: number | null
+  error?: string
 }
 
 export interface MemorySaveRequest {
