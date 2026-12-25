@@ -61,6 +61,12 @@ MODEL_PRICING_ESTIMATES = {
     "anthropic/claude-3.7-sonnet": {"prompt": 3.00, "completion": 15.00},
     "google/gemini-2.5-pro": {"prompt": 1.25, "completion": 5.00},
     "google/gemini-2.5-flash": {"prompt": 0.075, "completion": 0.30},
+    "google/gemini-2.5-flash-lite": {"prompt": 0.10, "completion": 0.40},
+    "google/gemini-3-flash": {"prompt": 0.50, "completion": 3.00},
+    "google/gemini-3-flash-preview": {"prompt": 0.50, "completion": 3.00},
+    "google/gemini-3-pro": {"prompt": 2.00, "completion": 12.00},
+    "google/gemini-3.1-pro": {"prompt": 2.00, "completion": 12.00},
+    "google/gemini-3.1-pro-preview": {"prompt": 2.00, "completion": 12.00},
 }
 
 # Canonical cost-provenance enum stored on ledger entries. Raw engine/provider
@@ -250,6 +256,11 @@ def _lookup_pricing_per_m(model: str, provider_name: str = "") -> tuple[Dict[str
     if catalog_pricing is not None:
         return catalog_pricing, True
     pricing = MODEL_PRICING_ESTIMATES.get(model)
+    if pricing is None and isinstance(model, str):
+        norm_slug = model.strip().removeprefix("models/").lower()
+        pricing = MODEL_PRICING_ESTIMATES.get(norm_slug)
+        if pricing is None and norm_slug.startswith("gemini-"):
+            pricing = MODEL_PRICING_ESTIMATES.get(f"google/{norm_slug}")
     if pricing is not None:
         return pricing, False
     return {"prompt": 0.20, "completion": 0.80}, False
