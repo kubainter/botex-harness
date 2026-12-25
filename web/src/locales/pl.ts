@@ -293,6 +293,7 @@ export const pl: Record<string, string> = {
   'channels.finalize.title': 'Zamknąć i podsumować kanał?',
   'channels.finalize.body': 'Dyskusja zostanie zsyntetyzowana do wspólnej pamięci, a kanał zostanie zamknięty dla nowych wiadomości.',
   'channels.finalize.confirm': 'Zamknij i zapisz',
+  'channels.finalize.error': 'Nie udało się zamknąć kanału.',
   'channels.finalize.memoryLinked': 'Zapisano w pamięci',
   'channels.related.heading': 'Znaleziono powiązane kanały lub notatki',
   'channels.related.channels': 'Istniejące kanały',

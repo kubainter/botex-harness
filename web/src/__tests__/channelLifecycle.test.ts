@@ -91,6 +91,31 @@ describe('useSwarmStore · finalizeChannel', () => {
     expect(store.channelError).toContain('SAVE_FAILED')
     expect(store.channels[0].status).toBe('open')
   })
+
+  it('handles non-throwing ok=false finalize responses and updates channel via channel_update WS', async () => {
+    const store = useSwarmStore()
+    store.channels = [makeChannel()]
+
+    vi.spyOn(api, 'finalizeChannel').mockResolvedValue({
+      ok: false,
+      channel_id: 'arena-deploy',
+      error: 'SYNTHESIS_FAILED'
+    })
+
+    const res = await store.finalizeChannel('arena-deploy')
+    expect(res).toEqual({ ok: false, message: 'SYNTHESIS_FAILED' })
+    expect(store.finalizingChannelId).toBeNull()
+    expect(store.channels[0].status).toBe('open')
+
+    store.applyRealtimeEvent({
+      type: 'channel_update',
+      channel_id: 'arena-deploy',
+      status: 'closed',
+      memory_id: 'mem_ws_001'
+    })
+    expect(store.channels[0].status).toBe('closed')
+    expect(store.channels[0].memory_id).toBe('mem_ws_001')
+  })
 })
 
 describe('api · channel lifecycle endpoints', () => {
@@ -101,7 +126,7 @@ describe('api · channel lifecycle endpoints', () => {
           ok: true,
           topic: 'a/b & c',
           channels: [makeChannel()],
-          vault: [{ id: 'mem_123', title: 'Rollout note', project: 'swarm' }],
+          vault: [{ memory_id: 'mem_123', title: 'Rollout note', kind: 'decision', snippet: 'Rollout summary' }],
           count: 2
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -116,7 +141,7 @@ describe('api · channel lifecycle endpoints', () => {
     )
     expect(res.count).toBe(2)
     expect(res.channels).toHaveLength(1)
-    expect(res.vault[0].id).toBe('mem_123')
+    expect(res.vault[0].memory_id).toBe('mem_123')
   })
 
   it('finalizeChannel POSTs to /api/swarm/channels/<encoded>/finalize', async () => {

@@ -170,6 +170,8 @@
                 type="button"
                 class="min-h-[44px] lg:min-h-[36px] px-2.5 py-1 rounded-lg bg-amber-950/50 hover:bg-amber-900/60 border border-amber-500/40 text-xs font-medium text-amber-200 transition flex items-center gap-1.5 shrink-0 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
                 :disabled="isFinalizingSelected"
+                :aria-label="isFinalizingSelected ? t('channels.finalize.busy') : t('channels.finalize.button')"
+                :title="isFinalizingSelected ? t('channels.finalize.busy') : t('channels.finalize.button')"
                 @click="openFinalizeConfirm()"
               >
                 <Loader2Icon v-if="isFinalizingSelected" class="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
@@ -433,7 +435,7 @@
           :hint="t('channels.form.topicHint')"
         />
         <div
-          v-if="relatedResult && relatedResult.count > 0"
+          v-if="relatedChannelsPreview.length || relatedVaultPreview.length"
           role="status"
           aria-live="polite"
           class="rounded-lg border border-amber-500/40 bg-amber-950/35 p-2.5 space-y-2 text-xs text-amber-100"
@@ -469,11 +471,11 @@
             <ul class="space-y-1">
               <li
                 v-for="hit in relatedVaultPreview"
-                :key="hit.id"
+                :key="hit.memory_id || hit.id"
                 class="rounded-md border border-amber-500/20 bg-botex-950/50 px-2.5 py-1.5 flex items-center justify-between gap-2"
               >
-                <span class="truncate text-slate-200">{{ hit.title || hit.id }}</span>
-                <span class="font-mono text-[11px] text-amber-300/90 shrink-0">{{ hit.id }}</span>
+                <span class="truncate text-slate-200">{{ hit.title || hit.memory_id || hit.id }}</span>
+                <span class="font-mono text-[11px] text-amber-300/90 shrink-0">{{ hit.memory_id || hit.id }}</span>
               </li>
             </ul>
           </div>
@@ -538,7 +540,7 @@
       :title="t('channels.finalize.title')"
       :body="t('channels.finalize.body')"
       :confirm-label="t('channels.finalize.confirm')"
-      :danger="false"
+      :danger="true"
       :busy="isFinalizingSelected"
       @close="showFinalizeConfirm = false"
       @confirm="confirmFinalize()"
@@ -813,7 +815,7 @@ async function confirmFinalize(): Promise<void> {
   const res = await swarm.finalizeChannel(channelId)
   showFinalizeConfirm.value = false
   if (!res.ok) {
-    finalizeError.value = res.message ?? ''
+    finalizeError.value = res.message || t('channels.finalize.error')
   }
 }
 
@@ -869,7 +871,7 @@ watch([showCreate, () => form.value.topic], ([open, topic]) => {
     resetRelatedLookup()
     return
   }
-  const trimmed = topic.trim()
+  const trimmed = topic.trim().slice(0, 256)
   if (trimmed.length < 3) {
     resetRelatedLookup()
     return

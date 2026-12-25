@@ -1193,8 +1193,11 @@ export interface ChannelMessagePayload {
 }
 
 export interface RelatedChannelVaultHit {
-  id: string
+  memory_id: string
+  id?: string
   title?: string
+  kind?: string
+  snippet?: string
   project?: string
   summary?: string
 }

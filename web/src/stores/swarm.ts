@@ -829,8 +829,8 @@ export const useSwarmStore = defineStore('swarm', () => {
     try {
       const res = await api.finalizeChannel(channelId)
       if (!res.ok) {
-        const message = res.error || 'Could not finalize channel.'
-        channelError.value = message
+        const message = res.error || ''
+        if (message) channelError.value = message
         return { ok: false, message }
       }
       const idx = channels.value.findIndex((c) => c.channel_id === channelId)
@@ -964,9 +964,17 @@ export const useSwarmStore = defineStore('swarm', () => {
         const idx = channels.value.findIndex((c) => c.channel_id === cid)
         if (idx >= 0) {
           const existing = channels.value[idx]
+          const ch = event.channel
           channels.value[idx] = {
             ...existing,
-            ...(event.channel ?? {}),
+            ...(ch?.name !== undefined ? { name: ch.name } : {}),
+            ...(ch?.topic !== undefined ? { topic: ch.topic } : {}),
+            ...(ch?.updated_at !== undefined ? { updated_at: ch.updated_at } : {}),
+            ...(ch?.status !== undefined ? { status: ch.status } : {}),
+            ...(ch?.memory_id !== undefined ? { memory_id: ch.memory_id } : {}),
+            ...(ch?.summary !== undefined ? { summary: ch.summary } : {}),
+            ...(ch?.conclusion !== undefined ? { conclusion: ch.conclusion } : {}),
+            ...(ch?.closed_at !== undefined ? { closed_at: ch.closed_at } : {}),
             ...(event.status !== undefined ? { status: event.status } : {}),
             ...(event.memory_id !== undefined ? { memory_id: event.memory_id } : {}),
             ...(event.summary !== undefined ? { summary: event.summary } : {}),
@@ -1020,7 +1028,11 @@ export const useSwarmStore = defineStore('swarm', () => {
     const offEvents = wsManager.onSwarmEvent(applyRealtimeEvent)
     const offFallback = wsManager.onChunk((chunk) => {
       const rawType = (chunk as { type?: string } | null)?.type
-      if (rawType === 'host_workspaces_update' || rawType === 'work_order_event') {
+      if (
+        rawType === 'host_workspaces_update' ||
+        rawType === 'work_order_event' ||
+        rawType === 'channel_update'
+      ) {
         applyRealtimeEvent(chunk as unknown as SwarmRealtimeEvent)
       }
     })

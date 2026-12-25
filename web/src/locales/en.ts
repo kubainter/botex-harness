@@ -293,6 +293,7 @@ export const en: Record<string, string> = {
   'channels.finalize.title': 'Finalize and close channel?',
   'channels.finalize.body': 'This synthesizes the discussion into shared memory and closes the channel so no new messages can be posted.',
   'channels.finalize.confirm': 'Finalize & close',
+  'channels.finalize.error': 'Could not finalize the channel.',
   'channels.finalize.memoryLinked': 'Saved to memory',
   'channels.related.heading': 'Related channels or memory notes found',
   'channels.related.channels': 'Existing channels',

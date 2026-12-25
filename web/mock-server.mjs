@@ -664,7 +664,12 @@ function route(method, pathname, query, body, res) {
             m.content.toLowerCase().includes(topic)
         )
           .slice(0, 5)
-          .map((m) => ({ id: m.memory_id, title: m.title, project: m.project, summary: m.content.slice(0, 120) }))
+          .map((m) => ({
+            memory_id: m.memory_id,
+            title: m.title,
+            kind: m.kind,
+            snippet: m.content.slice(0, 120)
+          }))
       : []
     return json(res, 200, {
       ok: true,
