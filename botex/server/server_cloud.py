@@ -177,6 +177,7 @@ from botex.memory import (
     get_backlinks,
     list_memories,
     list_memory_projects,
+    merge_memory_project,
     read_memory,
     save_memory,
     search_memory,
@@ -3493,22 +3494,58 @@ async def decide_approval(
 # ---------------------------------------------------------------------------
 
 
+class MemoryProjectMergeRequest(BaseModel):
+    source_project: str = Field(..., min_length=1, max_length=64)
+    target_project: str = Field(default="", max_length=64)
+    scope: str = Field(default="all")
+    workspace_dir: str = Field(default=".")
+
+
 @app.get("/api/memory/projects")
 async def get_memory_projects_endpoint(
+    request: Request,
     scope: str = Query(default="all"),
     workspace_dir: str = Query(default="."),
+    status_filter: str = Query(default="active", alias="status"),
 ) -> Dict[str, Any]:
     """List distinct projects and note counts across the requested memory scopes."""
     ws = resolve_workspace(workspace_dir)
+    is_op = request.scope.get("botex_principal") == "operator"
     res = await asyncio.to_thread(
         list_memory_projects,
         workspace_dir=ws,
         scope=scope,
+        status=status_filter,
+        caller_workspace=workspace_dir,
+        allow_restricted=is_op,
     )
     if not res.get("ok"):
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to list memory projects.",
+        )
+    return mask_secrets_recursive(res)
+
+
+@app.post("/api/memory/projects/merge")
+async def merge_memory_project_endpoint(
+    request: Request,
+    body: MemoryProjectMergeRequest,
+) -> Dict[str, Any]:
+    """Operator-only bulk re-assignment of all notes from one project slug to another."""
+    _require_operator_browser_session(request)
+    ws = resolve_workspace(body.workspace_dir)
+    res = await asyncio.to_thread(
+        merge_memory_project,
+        workspace_dir=ws,
+        source_project=body.source_project,
+        target_project=body.target_project,
+        scope=body.scope,
+    )
+    if not res.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(res.get("error") or "Failed to merge memory project."),
         )
     return mask_secrets_recursive(res)
 
@@ -3523,6 +3560,11 @@ async def get_memory(
     project: str = Query(default=""),
     workspace_dir: str = Query(default="."),
     memory_id: Optional[str] = Query(default=None),
+    limit: Optional[int] = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    include_content: bool = Query(default=True),
+    exclude_receipts: bool = Query(default=False),
+    status_filter: str = Query(default="active", alias="status"),
 ) -> Dict[str, Any]:
     """Search or read entries from the Memory Vault across local, global, or all scopes."""
     ws = resolve_workspace(workspace_dir)
@@ -3558,8 +3600,13 @@ async def get_memory(
         kind=kind,
         scope=scope,
         project=project or None,
+        status=status_filter,
         caller_workspace=workspace_dir,
         allow_restricted=is_op,
+        limit=limit,
+        offset=offset,
+        include_content=include_content,
+        exclude_receipts=exclude_receipts,
     )
     if not res.get("ok"):
         logger.warning("Memory search failed.")

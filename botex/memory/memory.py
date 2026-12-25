@@ -1239,6 +1239,15 @@ def _match_centered_preview(body: str, q_lower: str) -> str:
     return ("…" if start > 0 else "") + body[start:end].strip() + ("…" if end < len(body) else "")
 
 
+_EDGE_WS_HASH_RE = re.compile(r"^ws[-_][0-9a-f]{8,}$", re.IGNORECASE)
+
+
+def _is_task_receipt_entry(entry_id: str, entry_tags: List[Any]) -> bool:
+    if entry_id.startswith("mem_task_"):
+        return True
+    return any(str(t).strip().lower() == "task-receipt" for t in entry_tags)
+
+
 def search_memory(
     workspace_dir: str = ".",
     query: str = "",
@@ -1253,6 +1262,10 @@ def search_memory(
     status: Optional[str] = "active",
     caller_workspace: str = "",
     allow_restricted: bool = False,
+    limit: Optional[int] = None,
+    offset: int = 0,
+    include_content: bool = True,
+    exclude_receipts: bool = False,
 ) -> Dict[str, Any]:
     """
     Search memories by keyword query, tag, or kind across local, global, or all scopes.
@@ -1320,6 +1333,22 @@ def search_memory(
                 }
             min_conf_val = min(max(min_conf_val, 0.0), 1.0)
 
+        safe_limit: Optional[int] = None
+        if limit is not None:
+            if isinstance(limit, bool):
+                return {"ok": False, "error": "Invalid 'limit'; expected a positive integer."}
+            try:
+                safe_limit = max(1, min(int(limit), 1000))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "Invalid 'limit'; expected a positive integer."}
+
+        if isinstance(offset, bool):
+            return {"ok": False, "error": "Invalid 'offset'; expected a non-negative integer."}
+        try:
+            safe_offset = max(0, int(offset))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "Invalid 'offset'; expected a non-negative integer."}
+
         search_dirs: list[tuple[Path, str]] = []
         search_dirs = _resolve_scope_dirs(workspace_dir, norm_scope)
 
@@ -1332,6 +1361,15 @@ def search_memory(
             target_project = ""
         elif norm_project:
             target_project = norm_project
+
+        matching_project_slugs: Optional[list[str]] = None
+        if target_project is not None:
+            slugs_set = {target_project}
+            if target_project:
+                for alias_k, alias_v in _get_project_aliases().items():
+                    if alias_v == target_project:
+                        slugs_set.add(alias_k)
+            matching_project_slugs = sorted(slugs_set)
 
         results = []
         seen_ids = set()
@@ -1364,27 +1402,29 @@ def search_memory(
                         _ensure_synced(mem_dir)
                         conn = _get_index_db(mem_dir)
                         try:
+                            sql_clauses = [
+                                "(? IS NULL OR (timestamp <> '' AND timestamp >= ?))",
+                                "(? IS NULL OR (timestamp <> '' AND timestamp <= ?))",
+                                "(? IS NULL OR confidence >= ?)",
+                                "(? IS NULL OR status = ?)",
+                            ]
+                            sql_params: list[Any] = [
+                                since_str,
+                                since_str,
+                                until_str,
+                                until_str,
+                                min_conf_val,
+                                min_conf_val,
+                                status_filter,
+                                status_filter,
+                            ]
+                            if matching_project_slugs is not None:
+                                ph = ",".join("?" for _ in matching_project_slugs)
+                                sql_clauses.append(f"project IN ({ph})")
+                                sql_params.extend(matching_project_slugs)
                             rows = conn.execute(
-                                """
-                                SELECT id FROM memories_meta
-                                WHERE (? IS NULL OR (timestamp <> '' AND timestamp >= ?))
-                                  AND (? IS NULL OR (timestamp <> '' AND timestamp <= ?))
-                                  AND (? IS NULL OR confidence >= ?)
-                                  AND (? IS NULL OR project = ?)
-                                  AND (? IS NULL OR status = ?);
-                                """,
-                                (
-                                    since_str,
-                                    since_str,
-                                    until_str,
-                                    until_str,
-                                    min_conf_val,
-                                    min_conf_val,
-                                    target_project,
-                                    target_project,
-                                    status_filter,
-                                    status_filter,
-                                ),
+                                f"SELECT id FROM memories_meta WHERE {' AND '.join(sql_clauses)};",
+                                tuple(sql_params),
                             ).fetchall()
                             ids_set = {r["id"] for r in rows}
                         finally:
@@ -1550,6 +1590,10 @@ def search_memory(
                 elif q_lower not in searchable:
                     return
 
+            # Filter out task receipts when requested (before pagination)
+            if exclude_receipts and _is_task_receipt_entry(entry_id, entry_tags):
+                return
+
             seen_ids.add((sc, entry_id))
             preview = _match_centered_preview(body, q_lower)
             if sc == "global":
@@ -1558,25 +1602,25 @@ def search_memory(
                 path_str = f"swarm memory/{file_name}"
             else:
                 path_str = f".botex/memory/{file_name}"
-            results.append(
-                {
-                    "id": entry_id,
-                    "title": entry_title,
-                    "kind": entry_kind,
-                    "tags": entry_tags,
-                    "links": entry_links,
-                    "status": entry_status,
-                    "compiled_truth": entry_compiled,
-                    "confidence": entry_conf,
-                    "project": entry_project,
-                    "activated": entry_id in activation_candidates,
-                    "timestamp": entry_ts,
-                    "preview": preview,
-                    "content": body,
-                    "path": path_str,
-                    "scope": sc,
-                }
-            )
+            entry_dict: Dict[str, Any] = {
+                "id": entry_id,
+                "title": entry_title,
+                "kind": entry_kind,
+                "tags": entry_tags,
+                "links": entry_links,
+                "status": entry_status,
+                "compiled_truth": entry_compiled,
+                "confidence": entry_conf,
+                "project": entry_project,
+                "activated": entry_id in activation_candidates,
+                "timestamp": entry_ts,
+                "preview": preview,
+                "path": path_str,
+                "scope": sc,
+            }
+            if include_content:
+                entry_dict["content"] = body
+            results.append(entry_dict)
 
         def _consider_file(sc: str, mem_dir: Path, file_p: Path) -> None:
             meta, body = _parse_frontmatter(file_p.read_text(encoding="utf-8", errors="replace"))
@@ -1689,7 +1733,24 @@ def search_memory(
         else:
             results.sort(key=lambda r: r.get("timestamp", ""), reverse=True)
 
-        return {"ok": True, "count": len(results), "memories": results}
+        total = len(results)
+        if safe_limit is not None:
+            sliced = results[safe_offset : safe_offset + safe_limit]
+        elif safe_offset > 0:
+            sliced = results[safe_offset:]
+        else:
+            sliced = results
+        has_more = (safe_offset + len(sliced)) < total
+
+        return {
+            "ok": True,
+            "count": len(sliced),
+            "total": total,
+            "offset": safe_offset,
+            "limit": safe_limit,
+            "has_more": has_more,
+            "memories": sliced,
+        }
     except Exception as exc:
         return {
             "ok": False,
@@ -1880,12 +1941,34 @@ def list_memory_projects(
     workspace_dir: str = ".",
     scope: str = "all",
     namespace: Optional[str] = None,
+    status: Optional[str] = "active",
+    caller_workspace: str = "",
+    allow_restricted: bool = False,
 ) -> Dict[str, Any]:
     """Aggregate distinct projects and their note counts across requested scopes with ID deduplication."""
     try:
         norm_scope = _VALID_SCOPES_MAP.get(str(scope).strip().lower(), "all")
         if namespace == "_global":
             norm_scope = "global"
+
+        if isinstance(status, bool):
+            return {
+                "ok": False,
+                "error": "Invalid 'status' filter; expected a string, not a boolean.",
+            }
+        if status is None or (isinstance(status, str) and status.strip().lower() in ("", "all")):
+            status_filter: Optional[str] = None
+        else:
+            raw_status = str(status).strip().lower()
+            status_filter = _VALID_STATUSES_MAP.get(raw_status)
+            if status_filter is None:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Invalid 'status' filter '{coerce_text(str(status))[:32]}'; "
+                        f"expected one of: {', '.join(sorted(VALID_STATUSES))}, all."
+                    ),
+                }
 
         search_dirs = _resolve_scope_dirs(workspace_dir, norm_scope)
         seen_ids: set[str] = set()
@@ -1899,15 +1982,25 @@ def list_memory_projects(
                 sync_memory_index(mem_dir)
                 conn = _get_index_db(mem_dir)
                 try:
-                    rows = conn.execute("SELECT id, project FROM memories_meta;").fetchall()
+                    rows = conn.execute("SELECT id, project, status FROM memories_meta;").fetchall()
                     for r in rows:
                         mid = str(r["id"] or "")
                         if not mid or mid in seen_ids:
                             continue
-                        seen_ids.add(mid)
+                        row_status = str(r["status"] or "active").strip().lower()
+                        if status_filter is not None and row_status != status_filter:
+                            continue
                         proj = _normalize_project_slug(r["project"])
                         if proj == "_unassigned":
                             proj = ""
+                        if not is_project_accessible(
+                            proj,
+                            workspace_dir,
+                            caller_workspace=caller_workspace,
+                            allow_restricted=allow_restricted,
+                        ):
+                            continue
+                        seen_ids.add(mid)
                         counts[proj] = counts.get(proj, 0) + 1
                     indexed_ok = True
                 finally:
@@ -1925,10 +2018,20 @@ def list_memory_projects(
                         mid = file_p.stem
                         if not mid or mid in seen_ids:
                             continue
-                        seen_ids.add(mid)
+                        row_status = str(meta.get("status") or "active").strip().lower()
+                        if status_filter is not None and row_status != status_filter:
+                            continue
                         proj = _normalize_project_slug(meta.get("project"))
                         if proj == "_unassigned":
                             proj = ""
+                        if not is_project_accessible(
+                            proj,
+                            workspace_dir,
+                            caller_workspace=caller_workspace,
+                            allow_restricted=allow_restricted,
+                        ):
+                            continue
+                        seen_ids.add(mid)
                         counts[proj] = counts.get(proj, 0) + 1
                     except Exception:
                         continue
@@ -1948,6 +2051,86 @@ def list_memory_projects(
         return {
             "ok": False,
             "error": f"Failed to list memory projects: {coerce_text(mask_secrets(str(exc)))}",
+        }
+
+
+def merge_memory_project(
+    workspace_dir: str = ".",
+    source_project: str = "",
+    target_project: str = "",
+    scope: str = "all",
+    namespace: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Re-assign all memory notes (across all statuses) from ``source_project`` to ``target_project``."""
+    try:
+        norm_scope = _VALID_SCOPES_MAP.get(str(scope).strip().lower(), "all")
+        if namespace == "_global":
+            norm_scope = "global"
+
+        src_raw = _raw_project_slug(source_project)
+        src_norm = _normalize_project_slug(source_project)
+        if not src_raw or src_raw == "_unassigned":
+            return {
+                "ok": False,
+                "error": "Invalid 'source_project'; must be a non-empty project slug.",
+            }
+
+        tgt_raw = _raw_project_slug(target_project) if target_project else ""
+        tgt_norm = (
+            "" if (not tgt_raw or tgt_raw == "_unassigned") else _normalize_project_slug(tgt_raw)
+        )
+
+        if src_raw == tgt_norm and src_norm == tgt_norm:
+            return {
+                "ok": True,
+                "source_project": src_raw,
+                "target_project": tgt_norm,
+                "updated_count": 0,
+            }
+
+        search_dirs = _resolve_scope_dirs(workspace_dir, norm_scope)
+        updated = 0
+
+        for mem_dir, _ in search_dirs:
+            if not mem_dir.exists() or not mem_dir.is_dir():
+                continue
+            dir_changed = False
+            for file_p in sorted(mem_dir.glob("*.md")):
+                if not file_p.is_file() or file_p.name.startswith("_"):
+                    continue
+                try:
+                    raw_text = file_p.read_text(encoding="utf-8", errors="replace")
+                    meta, body = _parse_frontmatter(raw_text)
+                    file_proj_raw = _raw_project_slug(meta.get("project"))
+                    file_proj_norm = _normalize_project_slug(meta.get("project"))
+                    if file_proj_raw != src_raw and file_proj_norm != src_norm:
+                        continue
+                    if tgt_norm:
+                        meta["project"] = tgt_norm
+                    else:
+                        meta.pop("project", None)
+                    new_content = _serialize_frontmatter(meta, body)
+                    file_p.write_text(new_content, encoding="utf-8")
+                    updated += 1
+                    dir_changed = True
+                except Exception:
+                    continue
+            if dir_changed:
+                try:
+                    sync_memory_index(mem_dir)
+                except Exception:
+                    pass
+
+        return {
+            "ok": True,
+            "source_project": src_raw,
+            "target_project": tgt_norm,
+            "updated_count": updated,
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "error": f"Failed to merge memory project: {coerce_text(mask_secrets(str(exc)))}",
         }
 
 

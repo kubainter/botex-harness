@@ -85,7 +85,9 @@ def canonicalize_tags(tags: list[str], project: str = "") -> tuple[list[str], st
             _, proj_name = token.split(":", 1)
             proj_name = proj_name.strip()
             if not inferred_project and proj_name:
-                inferred_project = proj_name
+                norm_proj = memory._normalize_project_slug(proj_name)
+                if norm_proj and not memory._EDGE_WS_HASH_RE.fullmatch(norm_proj):
+                    inferred_project = norm_proj
             continue
         if token not in seen:
             seen.add(token)

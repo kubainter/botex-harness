@@ -121,7 +121,10 @@
 
     <!-- Content Preview / Full -->
     <div :class="['overflow-hidden transition-all text-xs text-slate-200', expanded ? 'max-h-none' : 'max-h-24 relative']">
-      <MarkdownViewer :content="entry.content" @navigate-wikilink="(id) => emit('select-link', id)" />
+      <p v-if="!expanded" class="leading-relaxed break-words text-slate-200">
+        {{ previewText }}
+      </p>
+      <MarkdownViewer v-else :content="fullContent" @navigate-wikilink="(id) => emit('select-link', id)" />
       <div v-if="!expanded" class="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-botex-900 to-transparent pointer-events-none"></div>
     </div>
   </div>
@@ -152,6 +155,29 @@ const { locale, t } = useI18n()
 
 const expanded = ref(false)
 const confirmDelete = ref(false)
+
+const fullContent = computed(() => props.entry.content || props.entry.preview || '')
+const previewText = computed(() => {
+  const source = (props.entry.preview || props.entry.content || '').slice(0, 1600)
+  const cleaned = source
+    .replace(/<untrusted_memory_content[^>]*>/g, '')
+    .replace(/<\/untrusted_memory_content>/g, '')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_match: string, target: string, label?: string) => label || target)
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, '')
+    .replace(/```(?:\w+)?/g, '')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/(\*\*|__)(.*?)\1/g, '$2')
+    .replace(/(\*|_)(.*?)\1/g, '$2')
+    .replace(/~~(.*?)~~/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return t('memory.card.noPreview')
+  return cleaned.length > 320 ? `${cleaned.slice(0, 320).trimEnd()}…` : cleaned
+})
 
 const kindBadgeVariant = computed(() => {
   switch (props.entry.kind) {

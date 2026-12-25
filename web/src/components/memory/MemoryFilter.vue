@@ -195,7 +195,7 @@
           @change="$emit('update:hideReceipts', ($event.target as HTMLInputElement).checked)"
         />
         <span class="text-xs text-slate-300">
-          {{ locale === 'pl' ? 'Ukryj auto-raporty (task-receipt)' : 'Hide auto-reports (task-receipt)' }}
+          {{ t('memory.filter.hideReceipts') }}
         </span>
       </label>
     </div>
@@ -229,7 +229,7 @@ defineEmits<{
   (e: 'search'): void
 }>()
 
-const { locale } = useI18n()
+const { locale, t } = useI18n()
 
 const BASE_KIND_OPTIONS = ['context', 'decision', 'lesson', 'handoff']
 const kindOptions = computed(() => {
