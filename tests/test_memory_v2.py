@@ -561,15 +561,19 @@ def test_migrate_memory_dir_backfill_and_sentinel(tmp_path):
     assert res2["updated"] == 0
 
 
-def test_migrate_memory_dir_dry_run(tmp_path):
-    """dry_run classifies notes without writing files or the sentinel."""
+def test_migrate_memory_dir_dry_run(tmp_path, monkeypatch):
+    """dry_run classifies notes using config-driven inference rules without writing files."""
+    monkeypatch.setattr(
+        "botex.config.load_config",
+        lambda: {"memory": {"project_inference_rules": {"acme-app": ["acme-sdk"]}}},
+    )
     mem_dir = tmp_path / "vault"
     mem_dir.mkdir()
     note = _write_legacy_note(
         mem_dir,
         "mem_dry",
-        "id: mem_dry\ntitle: Witcher3 Scene\ntags: [tw3se]",
-        "w2scene composition notes.",
+        "id: mem_dry\ntitle: Acme Scene\ntags: [acme-sdk]",
+        "acme-sdk composition notes.",
     )
     before = note.read_text(encoding="utf-8")
 
@@ -577,9 +581,120 @@ def test_migrate_memory_dir_dry_run(tmp_path):
     assert res["ok"] is True
     assert res["skipped"] is False
     assert res["updated"] == 1
-    assert res["projects"].get("witcher3") == 1
+    assert res["projects"].get("acme-app") == 1
     assert note.read_text(encoding="utf-8") == before
     assert not (mem_dir / SENTINEL_FILENAME).exists()
+
+
+def test_restricted_project_acl_blocks_cross_workspace_reads(memory_dirs, monkeypatch):
+    """Notes in memory.restricted_projects stay invisible outside allowed workspaces."""
+    ws_dir, _global_dir = memory_dirs
+    monkeypatch.setattr(
+        "botex.config.load_config",
+        lambda: {
+            "memory": {
+                "restricted_projects": {
+                    "private-panel": {
+                        "allowed_workspaces": ["private-panel"],
+                        "allow_global_recall": False,
+                    }
+                }
+            }
+        },
+    )
+
+    memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_priv_secret",
+        title="Private Architecture",
+        content="Confidential roadmap linking [[mem_pub_anchor]].",
+        kind="context",
+        tags=["arch"],
+        scope="global",
+        project="private-panel",
+    )
+    memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_pub_anchor",
+        title="Public Anchor",
+        content="Public note referencing [[mem_priv_secret]].",
+        kind="context",
+        tags=["arch"],
+        scope="global",
+        project="swarm",
+    )
+
+    # Unauthorized workspaces (empty, /opt/botex, or another project) are denied fail-closed.
+    for bad_ws in ("", "/opt/botex", "C:/Projects/other-repo"):
+        s_res = memory.search_memory(
+            workspace_dir=str(ws_dir),
+            query="Private Architecture",
+            scope="global",
+            caller_workspace=bad_ws,
+        )
+        assert s_res["ok"] is True
+        assert all(m["id"] != "mem_priv_secret" for m in s_res["memories"])
+
+        r_res = memory.read_memory(
+            workspace_dir=str(ws_dir),
+            memory_id="mem_priv_secret",
+            scope="global",
+            caller_workspace=bad_ws,
+        )
+        assert r_res["ok"] is False
+
+        bl_res = memory.get_backlinks(
+            workspace_dir=str(ws_dir),
+            memory_id="mem_pub_anchor",
+            scope="global",
+            caller_workspace=bad_ws,
+        )
+        assert bl_res["ok"] is True
+        assert all(b["id"] != "mem_priv_secret" for b in bl_res["backlinks"])
+
+        rc_res = memory.gather_recall_context(
+            workspace_dir=str(ws_dir),
+            query="Public Anchor",
+            scope="global",
+            caller_workspace=bad_ws,
+        )
+        assert rc_res["ok"] is True
+        assert all(n["id"] != "mem_priv_secret" for n in rc_res["nodes"])
+
+    # Authorized workspace (path basename or edge:// suffix) and operator override succeed.
+    for good_ws in ("C:/Projects/private-panel", "edge://dev1/private-panel", "private-panel"):
+        s_ok = memory.search_memory(
+            workspace_dir=str(ws_dir),
+            query="Private Architecture",
+            scope="global",
+            caller_workspace=good_ws,
+        )
+        assert any(m["id"] == "mem_priv_secret" for m in s_ok["memories"])
+
+        r_ok = memory.read_memory(
+            workspace_dir=str(ws_dir),
+            memory_id="mem_priv_secret",
+            scope="global",
+            caller_workspace=good_ws,
+        )
+        assert r_ok["ok"] is True
+
+        bl_ok = memory.get_backlinks(
+            workspace_dir=str(ws_dir),
+            memory_id="mem_pub_anchor",
+            scope="global",
+            caller_workspace=good_ws,
+        )
+        assert any(b["id"] == "mem_priv_secret" for b in bl_ok["backlinks"])
+
+    r_op = memory.read_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_priv_secret",
+        scope="global",
+        caller_workspace="/opt/botex",
+        allow_restricted=True,
+    )
+    assert r_op["ok"] is True
 
 
 def test_migrate_projects_cli_dry_run(tmp_path, capsys):

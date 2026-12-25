@@ -70,28 +70,39 @@ def _write_raw_note(mem_dir, stem: str, frontmatter: str, body: str) -> None:
     (mem_dir / f"{stem}.md").write_text(f"---\n{frontmatter}\n---\n\n{body}\n", encoding="utf-8")
 
 
-def test_project_slug_alias_unification_and_migration_ordering(tmp_path):
-    assert _normalize_project_slug("the-witcher-3-wild-hunt-goty") == "witcher3"
-    assert _normalize_project_slug("witcher-3") == "witcher3"
+def test_project_slug_alias_unification_and_migration_ordering(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "botex.config.load_config",
+        lambda: {
+            "memory": {
+                "project_aliases": {
+                    "legacy-acme-edition": "acme-app",
+                    "acme-v1": "acme-app",
+                }
+            }
+        },
+    )
+    assert _normalize_project_slug("legacy-acme-edition") == "acme-app"
+    assert _normalize_project_slug("acme-v1") == "acme-app"
 
     mem_dir = tmp_path / "vault"
     mem_dir.mkdir()
     _write_raw_note(
         mem_dir,
-        "w3_goty",
-        "id: w3_goty\ntitle: GOTY Note\nproject: the-witcher-3-wild-hunt-goty",
-        "w2scene notes",
+        "acme_legacy",
+        "id: acme_legacy\ntitle: Legacy Note\nproject: legacy-acme-edition",
+        "legacy notes",
     )
     _write_raw_note(
         mem_dir,
-        "w3_dash",
-        "id: w3_dash\ntitle: Dash Note\nproject: witcher-3",
-        "cr2w notes",
+        "acme_v1",
+        "id: acme_v1\ntitle: V1 Note\nproject: acme-v1",
+        "v1 notes",
     )
     _write_raw_note(
         mem_dir,
-        "w3_canon",
-        "id: w3_canon\ntitle: Canon Note\nproject: witcher3",
+        "acme_canon",
+        "id: acme_canon\ntitle: Canon Note\nproject: acme-app",
         "already canonical",
     )
 
@@ -100,12 +111,16 @@ def test_project_slug_alias_unification_and_migration_ordering(tmp_path):
     assert res["updated"] == 2
     assert (mem_dir / SENTINEL_FILENAME).exists()
 
-    for stem in ("w3_goty", "w3_dash", "w3_canon"):
+    for stem in ("acme_legacy", "acme_v1", "acme_canon"):
         meta, _ = memory._parse_frontmatter((mem_dir / f"{stem}.md").read_text(encoding="utf-8"))
-        assert meta["project"] == "witcher3"
+        assert meta["project"] == "acme-app"
 
 
-def test_find_graph_health_project_ledger_split_and_sorting(tmp_path):
+def test_find_graph_health_project_ledger_split_and_sorting(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "botex.config.load_config",
+        lambda: {"memory": {"project_aliases": {"legacy-acme-edition": "acme-app"}}},
+    )
     ws = tmp_path / "ws"
     ws.mkdir()
 
@@ -120,12 +135,12 @@ def test_find_graph_health_project_ledger_split_and_sorting(tmp_path):
     )
     save_memory(
         workspace_dir=str(ws),
-        memory_id="a_witcher_note",
-        title="Witcher A",
-        content="isolated witcher",
+        memory_id="a_acme_note",
+        title="Acme A",
+        content="isolated acme",
         kind="context",
-        tags=["w2scene"],
-        project="the-witcher-3-wild-hunt-goty",
+        tags=["core"],
+        project="legacy-acme-edition",
     )
     save_memory(
         workspace_dir=str(ws),
@@ -162,8 +177,8 @@ def test_find_graph_health_project_ledger_split_and_sorting(tmp_path):
 
     orphans = health["orphans"]
     assert [(o["project"], o["id"]) for o in orphans] == [
+        ("acme-app", "a_acme_note"),
         ("botex", "z_botex_note"),
-        ("witcher3", "a_witcher_note"),
     ]
     assert orphans[0]["mtime"] > 0
     assert orphans[0]["confidence"] == 1.0
@@ -269,12 +284,12 @@ def test_apply_recommended_links_gates_and_append_only(tmp_path):
     )
     save_memory(
         workspace_dir=str(ws),
-        memory_id="tgt_witcher_ctx",
-        title="Witcher Context",
+        memory_id="tgt_acme_ctx",
+        title="Acme Context",
         content="Different project context.",
         kind="context",
         tags=["arch"],
-        project="witcher3",
+        project="acme-app",
     )
     save_memory(
         workspace_dir=str(ws),
@@ -312,7 +327,7 @@ def test_apply_recommended_links_gates_and_append_only(tmp_path):
     recs = [
         {"source_id": "src_botex", "target_id": "tgt_botex", "rationale": "Same project"},
         {"source_id": "src_botex", "target_id": "missing_id", "rationale": "Missing target"},
-        {"source_id": "src_botex", "target_id": "tgt_witcher_ctx", "rationale": "Cross ctx"},
+        {"source_id": "src_botex", "target_id": "tgt_acme_ctx", "rationale": "Cross ctx"},
         {"source_id": "src_botex", "target_id": "temp_handoff_node", "rationale": "Ledger"},
         {"source_id": "src_dec", "target_id": "tgt_dec", "rationale": "Cross high-conf"},
     ]

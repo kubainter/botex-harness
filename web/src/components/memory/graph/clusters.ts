@@ -166,11 +166,6 @@ export function resolveCanonicalDomain(node: GraphNode): CanonicalDomainKey {
   }
   if (
     tStr.includes('modding') ||
-    tStr.includes('skellige') ||
-    tStr.includes('witcher') ||
-    tStr.includes('wiedźmin') ||
-    tStr.includes('mcme') ||
-    tStr.includes('pyrkon') ||
     tStr.includes('rpg') ||
     tStr.includes('sandbox')
   ) {

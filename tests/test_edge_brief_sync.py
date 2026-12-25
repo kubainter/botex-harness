@@ -47,8 +47,8 @@ def test_write_and_double_overwrite_atomic_on_windows_and_masks_secrets(tmp_path
     secret = "sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
     bearer = "Bearer abcdefghijklmnopqrstuvwxyz0123456789"
     p1 = write_local_bot_brief(
-        "witcher3-guardian",
-        namespace="witcher3",
+        "acme-guardian",
+        namespace="acme-app",
         etag="etag-v1",
         fencing_epoch=1,
         content=f"Keep script invariants safe.\nleak {secret}",
@@ -57,8 +57,8 @@ def test_write_and_double_overwrite_atomic_on_windows_and_masks_secrets(tmp_path
     assert p1 is not None and p1.exists()
 
     p2 = write_local_bot_brief(
-        "witcher3-guardian",
-        namespace="witcher3",
+        "acme-guardian",
+        namespace="acme-app",
         etag="etag-v2",
         fencing_epoch=2,
         content="Updated brief body.",
@@ -73,9 +73,9 @@ def test_write_and_double_overwrite_atomic_on_windows_and_masks_secrets(tmp_path
     assert bearer not in text
     assert "etag: etag-v2" in text
 
-    entries = read_local_bot_briefs(namespace="witcher3")
+    entries = read_local_bot_briefs(namespace="acme-app")
     assert len(entries) == 1
-    assert entries[0]["slug"] == "witcher3-guardian"
+    assert entries[0]["slug"] == "acme-guardian"
     assert entries[0]["etag"] == "etag-v2"
     assert entries[0]["fencing_epoch"] == 2
     assert entries[0]["content"] == "Updated brief body."
