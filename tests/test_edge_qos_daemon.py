@@ -1832,7 +1832,7 @@ def test_loopback_control_rejects_dispatch_and_orders_enforces_ceilings_and_idem
                     "order_id": "ord-conf-1",
                     "mode": "edit",
                     "confirmation": {
-                        "confirmed_by": "kubai@win11",
+                        "confirmed_by": "dev@win11",
                         "confirmed_at": "2026-01-01T00:00:00+00:00",
                         "ceiling_ack": True,
                     },

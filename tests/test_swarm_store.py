@@ -485,7 +485,7 @@ def test_steward_origin_claims_blocked(claim):
 
 
 def test_steward_guard_keeps_normal_claims():
-    assert sanitize_origin_claim("devin@Botek") == "devin@Botek"
+    assert sanitize_origin_claim("devin@workstation") == "devin@workstation"
     assert sanitize_origin_claim("botex@vps-01") == "botex@vps-01"
     assert sanitize_origin_claim("stewardly") == "stewardly"
 

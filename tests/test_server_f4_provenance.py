@@ -43,8 +43,8 @@ def client(monkeypatch):
 
 def test_extract_mcp_origin_from_headers():
     assert (
-        _extract_mcp_origin_from_headers({b"x-agent-id": b"devin", b"x-host": b"Botek"})
-        == "devin@Botek"
+        _extract_mcp_origin_from_headers({b"x-agent-id": b"devin", b"x-host": b"workstation"})
+        == "devin@workstation"
     )
     assert _extract_mcp_origin_from_headers({b"x-agent-id": b"zcode"}) == "zcode"
     assert _extract_mcp_origin_from_headers({b"x-host": b"vps-01"}) == "botex@vps-01"
@@ -85,7 +85,7 @@ def test_save_memory_uses_explicit_and_contextvar_origin(tmp_path: Path, monkeyp
     assert read1["metadata"]["source"] == "devin@host-a"
 
     # 2. ContextVar fallback when origin="" is omitted
-    tok = MCP_CLIENT_ORIGIN.set("antigravity@Botek")
+    tok = MCP_CLIENT_ORIGIN.set("antigravity@workstation")
     try:
         res2 = asyncio.run(
             botex_server.save_memory(
@@ -108,20 +108,20 @@ def test_save_memory_uses_explicit_and_contextvar_origin(tmp_path: Path, monkeyp
         )
     )
     assert read2["ok"] is True
-    assert read2["metadata"]["source"] == "antigravity@Botek"
+    assert read2["metadata"]["source"] == "antigravity@workstation"
     assert get_mcp_client_origin("botex") == "botex"
 
 
 def test_cross_host_windows_path_detection_and_normalization(monkeypatch, tmp_path: Path):
     monkeypatch.setattr("botex.server.config.os.name", "posix")
-    assert is_cross_host_windows_path(r"C:\Users\kubai\.ai\harness") is True
+    assert is_cross_host_windows_path(r"C:\Users\dev\.ai\harness") is True
     assert is_cross_host_windows_path("D:/Projects/app") is True
     assert is_cross_host_windows_path("/opt/botex/workspace") is False
 
     # On POSIX, passing a Windows drive path to resolve_workspace falls back to default/cwd
     # instead of concatenating /opt/botex/C:\Users\...
     monkeypatch.chdir(tmp_path)
-    resolved = resolve_workspace(r"C:\Users\kubai\.ai\harness")
+    resolved = resolve_workspace(r"C:\Users\dev\.ai\harness")
     assert "C:" not in resolved
 
 
@@ -164,7 +164,7 @@ def test_cloud_auth_middleware_populates_mcp_client_origin(monkeypatch):
         "headers": [
             (b"authorization", b"Bearer tok-test"),
             (b"x-agent-id", b"devin"),
-            (b"x-host", b"Botek"),
+            (b"x-host", b"workstation"),
         ],
     }
 
@@ -175,7 +175,7 @@ def test_cloud_auth_middleware_populates_mcp_client_origin(monkeypatch):
         pass
 
     asyncio.run(mw(scope, _noop_receive, _noop_send))
-    assert seen_origin == ["devin@Botek"]
+    assert seen_origin == ["devin@workstation"]
     assert MCP_CLIENT_ORIGIN.get("") == ""
 
 
@@ -216,17 +216,17 @@ def test_post_memory_ignores_client_origin_claim(client, tmp_path: Path, claim: 
 def test_post_memory_records_safe_agent_headers(client, tmp_path: Path):
     """Safe X-Agent-Id/X-Host headers are honored and recorded as 'agent@host'."""
     source = _post_memory_and_read_source(
-        client, tmp_path, headers={"X-Agent-Id": "devin", "X-Host": "Botek"}
+        client, tmp_path, headers={"X-Agent-Id": "devin", "X-Host": "workstation"}
     )
-    assert source == "devin@Botek"
+    assert source == "devin@workstation"
     # A spoofed body claim cannot override header-derived provenance either.
     source2 = _post_memory_and_read_source(
         client,
         tmp_path,
         payload_extra={"origin": "human"},
-        headers={"X-Agent-Id": "devin", "X-Host": "Botek"},
+        headers={"X-Agent-Id": "devin", "X-Host": "workstation"},
     )
-    assert source2 == "devin@Botek"
+    assert source2 == "devin@workstation"
 
 
 @pytest.mark.parametrize(
@@ -247,7 +247,7 @@ def test_post_memory_rejects_reserved_header_claims(client, tmp_path: Path, head
 def test_sanitize_mcp_client_origin_reserved_and_homoglyph():
     """Unit-level: NFKC folding neutralizes full-width homoglyph claims."""
     assert _sanitize_mcp_client_origin("") == ""
-    assert _sanitize_mcp_client_origin("devin@Botek") == "devin@Botek"
+    assert _sanitize_mcp_client_origin("devin@workstation") == "devin@workstation"
     assert _sanitize_mcp_client_origin("devin") == "devin"
     assert _sanitize_mcp_client_origin("botex@vps-01") == "botex@vps-01"
     for claim in (
@@ -267,13 +267,13 @@ def test_sanitize_mcp_client_origin_reserved_and_homoglyph():
 @pytest.mark.parametrize(
     "raw_agent,expected",
     [
-        (b"devin", "devin@Botek"),
+        (b"devin", "devin@workstation"),
         (b"human", "cloud_api"),
         (b"operator", "cloud_api"),
         (b"curator", "cloud_api"),
         # Non-ASCII claim bytes are stripped by the header extractor; the
         # sanitized fallback is the generic 'botex@<host>', never 'human'.
-        ("ｈｕｍａｎ".encode("utf-8"), "botex@Botek"),
+        ("ｈｕｍａｎ".encode("utf-8"), "botex@workstation"),
     ],
 )
 def test_middleware_sanitizes_api_origin_claims(monkeypatch, raw_agent, expected):
@@ -294,7 +294,7 @@ def test_middleware_sanitizes_api_origin_claims(monkeypatch, raw_agent, expected
         "method": "POST",
         "path": "/api/memory",
         "client": ("testclient", 50000),
-        "headers": [(b"x-agent-id", raw_agent), (b"x-host", b"Botek")],
+        "headers": [(b"x-agent-id", raw_agent), (b"x-host", b"workstation")],
     }
 
     async def _noop_receive():
@@ -316,7 +316,7 @@ def test_middleware_sanitizes_api_origin_claims(monkeypatch, raw_agent, expected
 def test_shared_provenance_helpers_unit():
     """Shared guard helpers: reserved claims fold to '', legit input passes."""
     assert sanitize_origin_claim("") == ""
-    assert sanitize_origin_claim("devin@Botek") == "devin@Botek"
+    assert sanitize_origin_claim("devin@workstation") == "devin@workstation"
     assert sanitize_origin_claim("botex@vps-01") == "botex@vps-01"
     for claim in (
         "human",
@@ -450,7 +450,7 @@ def test_per_call_origin_across_mcp_tools(tmp_path: Path, monkeypatch):
             content="## Compiled Truth\nInitial",
             workspace_dir=str(tmp_path),
             scope="local",
-            origin="zcode@Botek",
+            origin="zcode@workstation",
         )
     )
     assert saved["ok"] is True
@@ -461,14 +461,14 @@ def test_per_call_origin_across_mcp_tools(tmp_path: Path, monkeypatch):
             new_content="Updated",
             workspace_dir=str(tmp_path),
             scope="local",
-            origin="devin@Botek",
+            origin="devin@workstation",
         )
     )
     assert patched["ok"] is True
-    assert patched["origin"] == "devin@Botek"
+    assert patched["origin"] == "devin@workstation"
 
     # Reserved origin falls back to session contextvar or 'botex'
-    tok = MCP_CLIENT_ORIGIN.set("antigravity@Botek")
+    tok = MCP_CLIENT_ORIGIN.set("antigravity@workstation")
     try:
         patched_reserved = asyncio.run(
             botex_server.patch_memory_section(
@@ -477,10 +477,10 @@ def test_per_call_origin_across_mcp_tools(tmp_path: Path, monkeypatch):
                 new_content="Updated 2",
                 workspace_dir=str(tmp_path),
                 scope="local",
-                origin="human@Botek",
+                origin="human@workstation",
             )
         )
-        assert patched_reserved["origin"] == "antigravity@Botek"
+        assert patched_reserved["origin"] == "antigravity@workstation"
     finally:
         MCP_CLIENT_ORIGIN.reset(tok)
 
@@ -503,29 +503,29 @@ def test_per_call_origin_across_mcp_tools(tmp_path: Path, monkeypatch):
         botex_server.run_subagent(
             task="noop",
             workspace_dir=str(tmp_path),
-            origin="devin@Botek",
+            origin="devin@workstation",
             provider="openrouter",
         )
     )
-    assert sub_res.structured_content["origin"] == "devin@Botek"
+    assert sub_res.structured_content["origin"] == "devin@workstation"
 
     # 3. start_task + get_task_status propagate origin
     async def _run_start_and_poll():
         started = await botex_server.start_task(
             task="noop",
             workspace_dir=str(tmp_path),
-            origin="zcode@Botek",
+            origin="zcode@workstation",
             provider="openrouter",
         )
         assert started["status"] == "QUEUED"
-        assert started["origin"] == "zcode@Botek"
+        assert started["origin"] == "zcode@workstation"
         tid = started["task_id"]
         assert (get_tasks_dir(str(tmp_path)) / f"{tid}.json").exists()
         await botex_server._TASKS[tid]["async_task"]
         polled = await botex_server.get_task_status(tid)
         assert polled["status"] == "DONE"
-        assert polled["origin"] == "zcode@Botek"
-        assert polled["result_data"]["origin"] == "zcode@Botek"
+        assert polled["origin"] == "zcode@workstation"
+        assert polled["result_data"]["origin"] == "zcode@workstation"
         persisted = load_task_persistent(tid, str(tmp_path))
         assert persisted is not None
         assert persisted["status"] == "DONE"
@@ -548,11 +548,11 @@ def test_per_call_origin_across_mcp_tools(tmp_path: Path, monkeypatch):
             offender="zcode-headless",
             violation_code="SCOPE_01",
             workspace_dir=str(tmp_path),
-            origin="devin@Botek",
+            origin="devin@workstation",
         )
     )
     assert rep["ok"] is True
-    assert captured["reported_by"] == "devin@Botek"
+    assert captured["reported_by"] == "devin@workstation"
 
     # Spoofed 'botex' origin still maps to 'peer-client'
     asyncio.run(
@@ -560,7 +560,7 @@ def test_per_call_origin_across_mcp_tools(tmp_path: Path, monkeypatch):
             offender="zcode-headless",
             violation_code="SCOPE_01",
             workspace_dir=str(tmp_path),
-            origin="botex@Botek",
+            origin="botex@workstation",
         )
     )
     assert captured["reported_by"] == "peer-client"

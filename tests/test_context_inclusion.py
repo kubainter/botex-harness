@@ -74,9 +74,9 @@ class TestOutputNormalizer:
         assert turn.role == "assistant"
 
     def test_windows_paths_are_converted_to_posix(self):
-        payload = {"content": "x", "files": ["C:\\Users\\kubai\\repo\\botex\\state.py"]}
+        payload = {"content": "x", "files": ["C:\\Users\\dev\\repo\\botex\\state.py"]}
         turn = OutputNormalizer().normalize(payload, "botex")
-        assert turn.mutated_files == ["Users/kubai/repo/botex/state.py"]
+        assert turn.mutated_files == ["Users/dev/repo/botex/state.py"]
         assert all("\\" not in p for p in turn.mutated_files)
 
     def test_blocking_reason_captured(self):

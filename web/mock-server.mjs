@@ -123,7 +123,7 @@ const RECOMMENDED_BY_TASK = {
 
 const CHAT_SESSIONS = [
   {
-    session_id: 'sess_audit_01', title: 'Audyt UX PWA — zakładki wallet/memory/chat', workspace_dir: 'C:/Users/kubai/.ai/harness', model: 'deepseek/deepseek-v3.2', provider: 'openrouter', message_count: 6, created_at: now - 86400e3, updated_at: now - 3600e3,
+    session_id: 'sess_audit_01', title: 'Audyt UX PWA — zakładki wallet/memory/chat', workspace_dir: 'C:/Users/dev/.ai/harness', model: 'deepseek/deepseek-v3.2', provider: 'openrouter', message_count: 6, created_at: now - 86400e3, updated_at: now - 3600e3,
     messages: [
       { id: 'm1', role: 'user', content: 'Przeanalizuj zakładki wallet, memory i chat pod kątem responsywności.', timestamp: now - 86400e3 },
       { id: 'm2', role: 'assistant', content: 'Przeprowadziłem audyt impeccable (dual-agent). Wynik: **23/40 — Acceptable**. Kluczowe problemy:\n\n- **[P1]** Mobilna nawygacja chowa 3 z 10 zakładek (scrollWidth 626px vs viewport ~481px, scrollbar ukryty)\n- **[P1]** Gołe `API Error 401/403` w banerach i jako fałszywe wiadomości asystenta\n- **[P1]** Przeciążenie kognitywne Wallet + graf Memory\n- **[P2]** Wycieki i18n PL/EN, mylące stany "No limit" przy 401', reasoning: 'Muszę sprawdzić czy nawigacja mobilna faktycznie chowa zakładki — potwierdzone w DOM: scrollWidth 626px > viewport. Błędy API renderowane verbatim to antywzorzec.', timestamp: now - 86400e3 + 45000, model: 'deepseek/deepseek-v3.2', cost_usd: 0.012, duration_ms: 18400 },
@@ -134,7 +134,7 @@ const CHAT_SESSIONS = [
     ],
   },
   {
-    session_id: 'sess_swarm_02', title: 'Diagnoza lease fencing w swarm', workspace_dir: 'C:/Users/kubai/.ai/harness', model: 'meta-llama/llama-3.3-70b-instruct', provider: 'nvidia', message_count: 4, created_at: now - 3 * 86400e3, updated_at: now - 2 * 86400e3,
+    session_id: 'sess_swarm_02', title: 'Diagnoza lease fencing w swarm', workspace_dir: 'C:/Users/dev/.ai/harness', model: 'meta-llama/llama-3.3-70b-instruct', provider: 'nvidia', message_count: 4, created_at: now - 3 * 86400e3, updated_at: now - 2 * 86400e3,
     messages: [
       { id: 's1', role: 'user', content: 'Dlaczego order fencing odrzuca stale epoch?', timestamp: now - 3 * 86400e3 },
       { id: 's2', role: 'assistant', content: 'Fencing epoch inkrementuje się przy każdym claim; supervisor odrzuca dispatch z starszym epoch. Sprawdź `swarm_store.py` — `SWARM_SCHEMA_VERSION=5`.', timestamp: now - 3 * 86400e3 + 21000, model: 'meta-llama/llama-3.3-70b-instruct', cost_usd: 0, duration_ms: 8400 },
@@ -143,7 +143,7 @@ const CHAT_SESSIONS = [
     ],
   },
   {
-    session_id: 'sess_i18n_03', title: 'Przepięcie i18n na PL-first', workspace_dir: 'C:/Users/kubai/.ai/harness', model: 'google/gemini-2.5-flash', provider: 'google', message_count: 2, created_at: now - 5 * 86400e3, updated_at: now - 5 * 86400e3,
+    session_id: 'sess_i18n_03', title: 'Przepięcie i18n na PL-first', workspace_dir: 'C:/Users/dev/.ai/harness', model: 'google/gemini-2.5-flash', provider: 'google', message_count: 2, created_at: now - 5 * 86400e3, updated_at: now - 5 * 86400e3,
     messages: [
       { id: 'i1', role: 'user', content: 'Gdzie są hardcodowane stringi PL/EN?', timestamp: now - 5 * 86400e3 },
       { id: 'i2', role: 'assistant', content: 'ModelSelectorModal (`Wszyscy Dostawcy`), ChatView inspector (cały EN), WalletView role names, SaveToMemoryModal. `t()` fallbackuje PL→EN cicho.', timestamp: now - 5 * 86400e3 + 18000, model: 'google/gemini-2.5-flash', cost_usd: 0.002, duration_ms: 6100 },
@@ -347,17 +347,17 @@ const orderRow = (order_id, status, msAgo, extra = {}) => ({
 })
 
 const WORK_ORDERS = [
-  orderRow('wo_5f3a9c', 'RUNNING', 52 * 60e3, { bot_slug: 'web-pwa-polisher', epoch: 4, host_id: 'desktop-kubai-win', workspace_id: 'ws_web_pwa', harness_id: 'devin', pid: 48212, fencing_token: 27, last_event_kind: 'tool_result', last_event_ts: iso(4e3), last_event_seq: 38, updated_at: iso(4e3), budget: { usd: 0.118, acu: 0, quota_units: 0, turns: 9 } }),
-  orderRow('wo_2b7de1', 'QUEUED', 9 * 60e3, { host_id: 'desktop-kubai-win', workspace_id: 'ws_harness', budget: { usd: 0.05, acu: 0, quota_units: 3, turns: 4 } }),
+  orderRow('wo_5f3a9c', 'RUNNING', 52 * 60e3, { bot_slug: 'web-pwa-polisher', epoch: 4, host_id: 'desktop-dev-win', workspace_id: 'ws_web_pwa', harness_id: 'devin', pid: 48212, fencing_token: 27, last_event_kind: 'tool_result', last_event_ts: iso(4e3), last_event_seq: 38, updated_at: iso(4e3), budget: { usd: 0.118, acu: 0, quota_units: 0, turns: 9 } }),
+  orderRow('wo_2b7de1', 'QUEUED', 9 * 60e3, { host_id: 'desktop-dev-win', workspace_id: 'ws_harness', budget: { usd: 0.05, acu: 0, quota_units: 3, turns: 4 } }),
   orderRow('wo_9c4f02', 'QUEUED', 14 * 60e3, { bot_slug: 'curator-nightly' }),
   orderRow('wo_7a1e58', 'PAUSED', 31 * 60e3, { epoch: 3, host_id: 'oracle-vps-1', workspace_id: 'ws_swarm', harness_id: 'botex', pid: 9041, fencing_token: 12, status_reason: 'paused from cockpit', updated_at: iso(6 * 60e3), budget: { usd: 0.031, acu: 0, quota_units: 0, turns: 2 } }),
-  orderRow('wo_d2b673', 'BLOCKED', 47 * 60e3, { epoch: 2, bot_slug: 'web-pwa-polisher', host_id: 'desktop-kubai-win', workspace_id: 'ws_harness', harness_id: 'zcode', pid: 51007, fencing_token: 19, status_reason: 'approval_required: exec not granted', last_event_kind: 'waiting_for_input', last_event_ts: iso(40 * 60e3), last_event_seq: 9, updated_at: iso(40 * 60e3) }),
+  orderRow('wo_d2b673', 'BLOCKED', 47 * 60e3, { epoch: 2, bot_slug: 'web-pwa-polisher', host_id: 'desktop-dev-win', workspace_id: 'ws_harness', harness_id: 'zcode', pid: 51007, fencing_token: 19, status_reason: 'approval_required: exec not granted', last_event_kind: 'waiting_for_input', last_event_ts: iso(40 * 60e3), last_event_seq: 9, updated_at: iso(40 * 60e3) }),
   orderRow('wo_6c95b4', 'NEEDS_HUMAN', 22 * 60e3, { epoch: 2, host_id: 'oracle-vps-1', workspace_id: 'ws_swarm', harness_id: 'botex', status_reason: 'awaiting operator approval', last_event_kind: 'approval_requested', last_event_ts: iso(3 * 60e3), last_event_seq: 5, updated_at: iso(3 * 60e3) }),
-  orderRow('wo_e08a17', 'DONE', 3 * 3600e3, { epoch: 2, host_id: 'desktop-kubai-win', workspace_id: 'ws_harness', harness_id: 'devin', last_event_kind: 'exited', last_event_ts: iso(3 * 3600e3 - 60e3), last_event_seq: 21, budget: { usd: 0.204, acu: 0, quota_units: 0, turns: 12 } }),
+  orderRow('wo_e08a17', 'DONE', 3 * 3600e3, { epoch: 2, host_id: 'desktop-dev-win', workspace_id: 'ws_harness', harness_id: 'devin', last_event_kind: 'exited', last_event_ts: iso(3 * 3600e3 - 60e3), last_event_seq: 21, budget: { usd: 0.204, acu: 0, quota_units: 0, turns: 12 } }),
   orderRow('wo_3f51d0', 'DONE', 7 * 3600e3, { epoch: 1, host_id: 'oracle-vps-1', workspace_id: 'ws_swarm', harness_id: 'botex', last_event_kind: 'exited', last_event_ts: iso(7 * 3600e3 - 30e3), last_event_seq: 14, budget: { usd: 0.077, acu: 0, quota_units: 0, turns: 6 } }),
-  orderRow('wo_b9c4e2', 'FAILED', 11 * 3600e3, { epoch: 3, bot_slug: 'web-pwa-polisher', host_id: 'desktop-kubai-win', workspace_id: 'ws_web_pwa', harness_id: 'devin', status_reason: 'exit_code=2 after 3 attempts', last_event_kind: 'exited', last_event_ts: iso(11 * 3600e3 - 5e3), last_event_seq: 17 }),
+  orderRow('wo_b9c4e2', 'FAILED', 11 * 3600e3, { epoch: 3, bot_slug: 'web-pwa-polisher', host_id: 'desktop-dev-win', workspace_id: 'ws_web_pwa', harness_id: 'devin', status_reason: 'exit_code=2 after 3 attempts', last_event_kind: 'exited', last_event_ts: iso(11 * 3600e3 - 5e3), last_event_seq: 17 }),
   orderRow('wo_47d7f5', 'CANCELLED', 26 * 3600e3, { epoch: 2, status_reason: 'cancelled from cockpit', last_event_kind: 'harness_cancel_task', last_event_ts: iso(26 * 3600e3 - 10e3), last_event_seq: 6 }),
-  orderRow('wo_a16e08', 'FENCED', 2 * 86400e3, { epoch: 6, host_id: 'laptop-kubai-roam', workspace_id: 'ws_harness', harness_id: 'devin', status_reason: 'stale epoch rejected', last_event_kind: 'fenced', last_event_seq: 11 }),
+  orderRow('wo_a16e08', 'FENCED', 2 * 86400e3, { epoch: 6, host_id: 'laptop-dev-roam', workspace_id: 'ws_harness', harness_id: 'devin', status_reason: 'stale epoch rejected', last_event_kind: 'fenced', last_event_seq: 11 }),
   orderRow('wo_5823ba', 'DONE', 3 * 86400e3, { epoch: 1, host_id: 'oracle-vps-1', workspace_id: 'ws_swarm', harness_id: 'botex', last_event_kind: 'exited', last_event_seq: 9, budget: { usd: 0.012, acu: 0, quota_units: 0, turns: 2 } }),
 ]
 
@@ -417,13 +417,13 @@ const WATCH_POLICY = {
 // SECONDS (floats, time.time()), harnesses/workspaces carry ISO strings.
 
 const EDGE_DEVICES = [
-  { device_id: 'desktop-kubai-win', workspace_id: 'ws_harness', jti: 'jti_a1', healthy: true, can_delegate: true, connected_at: epochS(3 * 3600e3), last_seen_at: epochS(15e3), pending_calls: 2, protocol_version: '1.4', client_version: 'botex-edge/2.2.5 win64', capabilities: { allow_exec: true, allow_destructive: false, harness_spawn: true, max_output_bytes: 65536, allowed_tools: ['exec_command', 'read_file', 'patch_file'], delegation: { enabled: true, skills: [{ name: 'build-resolver', sha256: 'ab12cd', read_only: false }] } } },
+  { device_id: 'desktop-dev-win', workspace_id: 'ws_harness', jti: 'jti_a1', healthy: true, can_delegate: true, connected_at: epochS(3 * 3600e3), last_seen_at: epochS(15e3), pending_calls: 2, protocol_version: '1.4', client_version: 'botex-edge/2.2.5 win64', capabilities: { allow_exec: true, allow_destructive: false, harness_spawn: true, max_output_bytes: 65536, allowed_tools: ['exec_command', 'read_file', 'patch_file'], delegation: { enabled: true, skills: [{ name: 'build-resolver', sha256: 'ab12cd', read_only: false }] } } },
   { device_id: 'oracle-vps-1', workspace_id: 'ws_swarm', jti: 'jti_b2', healthy: true, can_delegate: false, connected_at: epochS(26 * 3600e3), last_seen_at: epochS(45e3), pending_calls: 0, protocol_version: '1.4', client_version: 'botex-edge/2.2.5 linux', capabilities: { allow_exec: true, allow_destructive: false, harness_spawn: true, max_output_bytes: 65536, allowed_tools: ['exec_command'], delegation: { enabled: false, skills: [] } } },
-  { device_id: 'laptop-kubai-roam', workspace_id: 'ws_harness', jti: 'jti_c3', healthy: false, can_delegate: false, connected_at: epochS(4 * 86400e3), last_seen_at: epochS(4 * 86400e3 + 3600e3), pending_calls: 0, protocol_version: '1.3', client_version: 'botex-edge/2.2.3 win64', capabilities: { allow_exec: false, allow_destructive: false, harness_spawn: false, max_output_bytes: 16384, allowed_tools: [], delegation: { enabled: false, skills: [] } } },
+  { device_id: 'laptop-dev-roam', workspace_id: 'ws_harness', jti: 'jti_c3', healthy: false, can_delegate: false, connected_at: epochS(4 * 86400e3), last_seen_at: epochS(4 * 86400e3 + 3600e3), pending_calls: 0, protocol_version: '1.3', client_version: 'botex-edge/2.2.3 win64', capabilities: { allow_exec: false, allow_destructive: false, harness_spawn: false, max_output_bytes: 16384, allowed_tools: [], delegation: { enabled: false, skills: [] } } },
 ]
 
 const HOST_WORKSPACES = {
-  'desktop-kubai-win': [
+  'desktop-dev-win': [
     { workspace_id: 'ws_harness', label: 'harness', state: 'enrolled', connected: true, last_seen: iso(20e3) },
     { workspace_id: 'ws_web_pwa', label: 'web-pwa', state: 'enrolled', connected: true, last_seen: iso(95e3) },
     { workspace_id: 'ws_experimental', label: '', state: 'candidate', connected: false, last_seen: iso(2 * 86400e3) },
@@ -431,24 +431,24 @@ const HOST_WORKSPACES = {
   'oracle-vps-1': [
     { workspace_id: 'ws_swarm', label: 'swarm', state: 'enrolled', connected: true, last_seen: iso(50e3) },
   ],
-  'laptop-kubai-roam': [],
+  'laptop-dev-roam': [],
 }
 
 const HOST_HARNESSES = {
-  'desktop-kubai-win': [
-    { host_id: 'desktop-kubai-win', harness_id: 'devin', transport: 'wss', status: 'online', last_seen: iso(30e3), age_s: 30, capabilities: { exec: true, patch: true, destructive: false }, limits: { unit: 'requests', used: 312, remaining: 688, limit: 1000, reset_at: iso(-6 * 3600e3), window_s: 86400, source: 'nvidia', confidence: 'exact', collected_at: iso(30e3) } },
-    { host_id: 'desktop-kubai-win', harness_id: 'zcode', transport: 'wss', status: 'stale', last_seen: iso(38 * 60e3), age_s: 2280, capabilities: { exec: true, patch: true }, limits: { unit: 'tokens', used: 412000, remaining: null, limit: null, reset_at: null, window_s: null, source: 'openrouter', confidence: 'estimated', collected_at: iso(38 * 60e3) } },
+  'desktop-dev-win': [
+    { host_id: 'desktop-dev-win', harness_id: 'devin', transport: 'wss', status: 'online', last_seen: iso(30e3), age_s: 30, capabilities: { exec: true, patch: true, destructive: false }, limits: { unit: 'requests', used: 312, remaining: 688, limit: 1000, reset_at: iso(-6 * 3600e3), window_s: 86400, source: 'nvidia', confidence: 'exact', collected_at: iso(30e3) } },
+    { host_id: 'desktop-dev-win', harness_id: 'zcode', transport: 'wss', status: 'stale', last_seen: iso(38 * 60e3), age_s: 2280, capabilities: { exec: true, patch: true }, limits: { unit: 'tokens', used: 412000, remaining: null, limit: null, reset_at: null, window_s: null, source: 'openrouter', confidence: 'estimated', collected_at: iso(38 * 60e3) } },
   ],
   'oracle-vps-1': [
     { host_id: 'oracle-vps-1', harness_id: 'botex', transport: 'wss', status: 'online', last_seen: iso(12e3), age_s: 12, capabilities: { exec: true, patch: true, destructive: false }, limits: { unit: 'unknown', used: null, remaining: null, limit: null, reset_at: null, window_s: null, source: '', confidence: 'unknown', collected_at: iso(12e3) } },
   ],
-  'laptop-kubai-roam': [],
+  'laptop-dev-roam': [],
 }
 
 const EDGE_TOKENS = [
-  { jti: 'jti_a1', device_id: 'desktop-kubai-win', workspace_id: 'ws_harness', scopes: ['task_pull', 'result_push', 'delegate_local:ws_harness'], issued_at: epochS(20 * 86400e3), expires_at: epochS(-10 * 86400e3), revoked: false, label: 'desktop primary' },
+  { jti: 'jti_a1', device_id: 'desktop-dev-win', workspace_id: 'ws_harness', scopes: ['task_pull', 'result_push', 'delegate_local:ws_harness'], issued_at: epochS(20 * 86400e3), expires_at: epochS(-10 * 86400e3), revoked: false, label: 'desktop primary' },
   { jti: 'jti_b2', device_id: 'oracle-vps-1', workspace_id: 'ws_swarm', scopes: ['task_pull', 'result_push'], issued_at: epochS(5 * 86400e3), expires_at: epochS(-25 * 86400e3), revoked: false, label: 'oracle vps' },
-  { jti: 'jti_c3', device_id: 'laptop-kubai-roam', workspace_id: 'ws_harness', scopes: ['task_pull'], issued_at: epochS(60 * 86400e3), expires_at: epochS(2 * 86400e3), revoked: true, label: 'old laptop token' },
+  { jti: 'jti_c3', device_id: 'laptop-dev-roam', workspace_id: 'ws_harness', scopes: ['task_pull'], issued_at: epochS(60 * 86400e3), expires_at: epochS(2 * 86400e3), revoked: true, label: 'old laptop token' },
 ]
 
 const BOTS = [
@@ -459,11 +459,11 @@ const BOTS = [
 
 const BOT_LEASES = {
   sentinel: [
-    { lease_key: 'lk_sentinel_desktop', bot_slug: 'sentinel', host_id: 'desktop-kubai-win', scope_path: 'edge://ws_harness/ws_harness', fencing_token: 14, expires_at: epochS(-540e3), summary: 'Fencing lease for watchdog sweeps' },
+    { lease_key: 'lk_sentinel_desktop', bot_slug: 'sentinel', host_id: 'desktop-dev-win', scope_path: 'edge://ws_harness/ws_harness', fencing_token: 14, expires_at: epochS(-540e3), summary: 'Fencing lease for watchdog sweeps' },
     { lease_key: 'lk_sentinel_oracle', bot_slug: 'sentinel', host_id: 'oracle-vps-1', scope_path: 'edge://ws_swarm/ws_swarm', fencing_token: 7, expires_at: epochS(-480e3), summary: 'Oracle VPS lease' },
   ],
   'curator-nightly': [
-    { lease_key: 'lk_curator_desktop', bot_slug: 'curator-nightly', host_id: 'desktop-kubai-win', scope_path: 'edge://ws_harness/ws_harness', fencing_token: 3, expires_at: epochS(1800e3), summary: 'EXPIRED lease left after aborted night-pulse' },
+    { lease_key: 'lk_curator_desktop', bot_slug: 'curator-nightly', host_id: 'desktop-dev-win', scope_path: 'edge://ws_harness/ws_harness', fencing_token: 3, expires_at: epochS(1800e3), summary: 'EXPIRED lease left after aborted night-pulse' },
   ],
   'web-pwa-polisher': [],
 }
