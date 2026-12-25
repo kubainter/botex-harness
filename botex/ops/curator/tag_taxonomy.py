@@ -292,15 +292,18 @@ def soft_deprecate_stale_notes(
 
         # Rule 0: Explicit frontmatter `expires` date/timestamp (all kinds, unless protected)
         if rec["expires_ts"] is not None and rec["expires_ts"] < ref_now:
-            expired_notes += 1
-            if not dry_run:
-                memory.set_memory_status(
-                    workspace_dir=workspace_dir,
-                    memory_id=rec["id"],
-                    status="deprecated",
-                    reason=f"Curator explicit expires ({rec['expires_raw'][:32]})",
-                    scope=rec["scope"],
-                )
+            if dry_run:
+                expired_notes += 1
+            elif memory.set_memory_status(
+                workspace_dir=workspace_dir,
+                memory_id=rec["id"],
+                status="deprecated",
+                reason=f"Curator explicit expires ({rec['expires_raw'][:32]})",
+                scope=rec["scope"],
+            ):
+                expired_notes += 1
+            else:
+                logger.warning("Failed to soft-deprecate expired note %s", rec["id"])
             continue
 
         if rec["kind"] == "decision":

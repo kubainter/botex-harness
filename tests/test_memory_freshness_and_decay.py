@@ -10,7 +10,11 @@ from pathlib import Path
 import pytest
 
 from botex.memory import memory
-from botex.ops.curator.tag_taxonomy import _parse_expires_ts, soft_deprecate_stale_notes
+from botex.ops.curator.tag_taxonomy import (
+    _STALENESS_PROTECTED,
+    _parse_expires_ts,
+    soft_deprecate_stale_notes,
+)
 
 
 def _write_note(
@@ -253,3 +257,66 @@ def test_search_memory_ranks_fresh_context_above_stale_context(tmp_path: Path) -
         == 1.0
     )
     assert res_truth["memories"][0]["id"] == "mem_ctx_stale"
+
+
+def test_soft_deprecate_expires_decision_boundary_origin_and_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mem_dir = tmp_path / ".botex" / "memory"
+    boundary_ts = _parse_expires_ts("2026-06-01")
+    assert boundary_ts is not None
+
+    _write_note(
+        mem_dir,
+        "mem_exp_decision",
+        title="Time-boxed decision",
+        body="Temporary decision with explicit expiry.",
+        kind="decision",
+        expires="2026-05-31",
+    )
+    _write_note(
+        mem_dir,
+        "mem_exp_exact",
+        title="Boundary expiry",
+        body="Expires exactly at ref_now.",
+        kind="context",
+        expires="2026-06-01",
+    )
+    _write_note(
+        mem_dir,
+        "mem_exp_human_origin",
+        title="Human origin note",
+        body="Protected by origin=human.",
+        kind="context",
+        origin="human",
+        expires="2020-01-01",
+    )
+    memory.sync_memory_index(mem_dir)
+
+    res = soft_deprecate_stale_notes(
+        str(tmp_path), scope="local", dry_run=False, now_ts=boundary_ts
+    )
+    assert res["expired_notes"] == 1
+    assert _note_status(mem_dir, "mem_exp_decision") == "deprecated"
+    assert _note_status(mem_dir, "mem_exp_exact") == "active"
+    assert _note_status(mem_dir, "mem_exp_human_origin") == "active"
+
+    # Failed set_memory_status must not inflate expired_notes
+    _write_note(
+        mem_dir,
+        "mem_exp_fail",
+        title="Will fail write",
+        body="Simulates write failure.",
+        kind="context",
+        expires="2020-01-01",
+    )
+    monkeypatch.setattr(memory, "set_memory_status", lambda *a, **kw: False)
+    res_fail = soft_deprecate_stale_notes(
+        str(tmp_path), scope="local", dry_run=False, now_ts=boundary_ts
+    )
+    assert res_fail["expired_notes"] == 0
+    assert _note_status(mem_dir, "mem_exp_fail") == "active"
+
+
+def test_protected_tag_sets_stay_aligned() -> None:
+    assert _STALENESS_PROTECTED <= memory._RECENCY_DECAY_PROTECTED_TAGS
