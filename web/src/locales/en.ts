@@ -288,6 +288,16 @@ export const en: Record<string, string> = {
   'channels.form.errName': 'Channel name is required.',
   'channels.form.errParticipant': 'Participant slug: letters, digits, - and _.',
   'channels.form.errSubmit': 'Could not create the channel.',
+  'channels.finalize.button': 'Finalize & close',
+  'channels.finalize.busy': 'Finalizing…',
+  'channels.finalize.title': 'Finalize and close channel?',
+  'channels.finalize.body': 'This synthesizes the discussion into shared memory and closes the channel so no new messages can be posted.',
+  'channels.finalize.confirm': 'Finalize & close',
+  'channels.finalize.memoryLinked': 'Saved to memory',
+  'channels.related.heading': 'Related channels or memory notes found',
+  'channels.related.channels': 'Existing channels',
+  'channels.related.vault': 'Memory notes',
+  'channels.related.open': 'Open',
 
   // Header & Sidebar
   'app.subtitle': 'Cloud Gateway & MCP',

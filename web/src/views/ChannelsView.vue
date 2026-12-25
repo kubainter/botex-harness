@@ -154,9 +154,28 @@
               <Badge v-if="isClosed(swarm.selectedChannel)" variant="default" class="shrink-0">
                 {{ t('channels.status.closed') }}
               </Badge>
+              <span
+                v-if="isClosed(swarm.selectedChannel) && swarm.selectedChannel.memory_id"
+                class="inline-flex items-center gap-1 text-xs font-mono text-emerald-300 bg-emerald-950/60 border border-emerald-500/30 rounded px-1.5 py-0.5 shrink-0 max-w-[150px]"
+                :title="`${t('channels.finalize.memoryLinked')}: ${swarm.selectedChannel.memory_id}`"
+              >
+                <BookmarkCheckIcon class="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span class="truncate">{{ swarm.selectedChannel.memory_id }}</span>
+              </span>
               <Badge :variant="isClosed(swarm.selectedChannel) ? 'default' : (swarm.selectedChannel.acl_mode === 'open' ? 'success' : 'info')" class="shrink-0">
                 {{ aclLabel(swarm.selectedChannel.acl_mode) }}
               </Badge>
+              <button
+                v-if="!isClosed(swarm.selectedChannel)"
+                type="button"
+                class="min-h-[44px] lg:min-h-[36px] px-2.5 py-1 rounded-lg bg-amber-950/50 hover:bg-amber-900/60 border border-amber-500/40 text-xs font-medium text-amber-200 transition flex items-center gap-1.5 shrink-0 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
+                :disabled="isFinalizingSelected"
+                @click="openFinalizeConfirm()"
+              >
+                <Loader2Icon v-if="isFinalizingSelected" class="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                <CheckCircle2Icon v-else class="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span class="hidden sm:inline">{{ isFinalizingSelected ? t('channels.finalize.busy') : t('channels.finalize.button') }}</span>
+              </button>
               <button
                 type="button"
                 class="lg:hidden min-h-[36px] px-2 py-1 rounded-lg bg-botex-950 border border-botex-700 text-xs font-mono text-slate-200 flex items-center gap-1 shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60"
@@ -182,6 +201,16 @@
               <span class="hidden lg:inline ml-auto text-xs font-mono text-slate-400 shrink-0">
                 {{ formatRelative(swarm.selectedChannel.updated_at) }}
               </span>
+            </div>
+            <div
+              v-if="finalizeError"
+              role="alert"
+              class="p-2 rounded-lg bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 flex items-center justify-between gap-2"
+            >
+              <span class="font-mono break-words">{{ apiErrorMessage(finalizeError, t) }}</span>
+              <button type="button" class="shrink-0 underline hover:text-white min-h-[44px] lg:min-h-[32px] px-1.5" @click="finalizeError = null">
+                {{ t('channels.dismiss') }}
+              </button>
             </div>
             <div :class="showMobileDetails ? 'block' : 'hidden lg:block'" class="space-y-1.5 pt-1">
               <div v-if="swarm.selectedChannel.topic" class="flex items-start justify-between gap-2">
@@ -403,6 +432,52 @@
           :label="t('channels.form.topic')"
           :hint="t('channels.form.topicHint')"
         />
+        <div
+          v-if="relatedResult && relatedResult.count > 0"
+          role="status"
+          aria-live="polite"
+          class="rounded-lg border border-amber-500/40 bg-amber-950/35 p-2.5 space-y-2 text-xs text-amber-100"
+        >
+          <div class="flex items-center gap-1.5 font-medium text-amber-200">
+            <AlertTriangleIcon class="w-3.5 h-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+            <span>{{ t('channels.related.heading') }}</span>
+          </div>
+          <div v-if="relatedChannelsPreview.length" class="space-y-1">
+            <p class="text-[11px] uppercase tracking-wider font-mono text-amber-300/80">
+              {{ t('channels.related.channels') }}
+            </p>
+            <ul class="space-y-1">
+              <li v-for="ch in relatedChannelsPreview" :key="ch.channel_id">
+                <button
+                  type="button"
+                  class="w-full min-h-[44px] lg:min-h-[36px] text-left rounded-md border border-amber-500/25 bg-botex-950/60 hover:bg-botex-900 px-2.5 py-1.5 flex items-center justify-between gap-2 transition"
+                  @click="jumpToRelatedChannel(ch.channel_id)"
+                >
+                  <span class="min-w-0">
+                    <span class="block font-mono text-xs text-amber-100 truncate">{{ ch.name }}</span>
+                    <span v-if="ch.topic" class="block text-[11px] text-slate-400 truncate">{{ ch.topic }}</span>
+                  </span>
+                  <span class="text-xs font-medium text-amber-300 shrink-0">{{ t('channels.related.open') }}</span>
+                </button>
+              </li>
+            </ul>
+          </div>
+          <div v-if="relatedVaultPreview.length" class="space-y-1">
+            <p class="text-[11px] uppercase tracking-wider font-mono text-amber-300/80">
+              {{ t('channels.related.vault') }}
+            </p>
+            <ul class="space-y-1">
+              <li
+                v-for="hit in relatedVaultPreview"
+                :key="hit.id"
+                class="rounded-md border border-amber-500/20 bg-botex-950/50 px-2.5 py-1.5 flex items-center justify-between gap-2"
+              >
+                <span class="truncate text-slate-200">{{ hit.title || hit.id }}</span>
+                <span class="font-mono text-[11px] text-amber-300/90 shrink-0">{{ hit.id }}</span>
+              </li>
+            </ul>
+          </div>
+        </div>
         <div>
           <span class="block text-xs font-medium text-slate-300 mb-1.5">{{ t('channels.form.acl') }}</span>
           <div
@@ -457,17 +532,30 @@
         </Button>
       </template>
     </Modal>
+
+    <ConfirmDialog
+      :open="showFinalizeConfirm"
+      :title="t('channels.finalize.title')"
+      :body="t('channels.finalize.body')"
+      :confirm-label="t('channels.finalize.confirm')"
+      :danger="false"
+      :busy="isFinalizingSelected"
+      @close="showFinalizeConfirm = false"
+      @confirm="confirmFinalize()"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { api } from '../api/client'
 import { useSwarmStore } from '../stores/swarm'
 import { apiErrorMessage } from '../api/errors'
-import type { SwarmChannelInfo } from '../api/types'
+import type { ChannelRelatedResponse, SwarmChannelInfo } from '../api/types'
 import { useI18n } from '../i18n'
 import Badge from '../components/common/Badge.vue'
 import Button from '../components/common/Button.vue'
+import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import Input from '../components/common/Input.vue'
 import Modal from '../components/common/Modal.vue'
 import { useChannelAutoScroll } from '../composables/useChannelAutoScroll'
@@ -480,10 +568,14 @@ import {
   type ParticipantColorToken
 } from '../composables/useChannelParticipantStyle'
 import {
+  AlertTriangle as AlertTriangleIcon,
   ArrowDown as ArrowDownIcon,
   ArrowLeft as ArrowLeftIcon,
+  BookmarkCheck as BookmarkCheckIcon,
+  CheckCircle2 as CheckCircle2Icon,
   ChevronDown as ChevronDownIcon,
   Hash as HashIcon,
+  Loader2 as Loader2Icon,
   MessageSquare as MessageSquareIcon,
   Plus as PlusIcon,
   RefreshCw as RefreshCwIcon,
@@ -702,8 +794,33 @@ async function send(): Promise<void> {
 }
 
 // --- Scroll management ---------------------------------------------------------
+const showFinalizeConfirm = ref(false)
+const finalizeError = ref<string | null>(null)
+
+const isFinalizingSelected = computed(
+  () => Boolean(swarm.selectedChannelId && swarm.finalizingChannelId === swarm.selectedChannelId)
+)
+
+function openFinalizeConfirm(): void {
+  finalizeError.value = null
+  showFinalizeConfirm.value = true
+}
+
+async function confirmFinalize(): Promise<void> {
+  const channelId = swarm.selectedChannelId
+  if (!channelId || isFinalizingSelected.value) return
+  finalizeError.value = null
+  const res = await swarm.finalizeChannel(channelId)
+  showFinalizeConfirm.value = false
+  if (!res.ok) {
+    finalizeError.value = res.message ?? ''
+  }
+}
+
 watch(() => swarm.selectedChannelId, () => {
   postError.value = null
+  finalizeError.value = null
+  showFinalizeConfirm.value = false
   showMobileDetails.value = false
 })
 
@@ -731,16 +848,70 @@ const form = ref({
   participantsRaw: ''
 })
 
+const relatedResult = ref<ChannelRelatedResponse | null>(null)
+let relatedDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let relatedRequestSeq = 0
+
+const relatedChannelsPreview = computed(() => (relatedResult.value?.channels ?? []).slice(0, 3))
+const relatedVaultPreview = computed(() => (relatedResult.value?.vault ?? []).slice(0, 3))
+
+function resetRelatedLookup(): void {
+  if (relatedDebounceTimer !== null) {
+    clearTimeout(relatedDebounceTimer)
+    relatedDebounceTimer = null
+  }
+  relatedRequestSeq += 1
+  relatedResult.value = null
+}
+
+watch([showCreate, () => form.value.topic], ([open, topic]) => {
+  if (!open) {
+    resetRelatedLookup()
+    return
+  }
+  const trimmed = topic.trim()
+  if (trimmed.length < 3) {
+    resetRelatedLookup()
+    return
+  }
+  if (relatedDebounceTimer !== null) clearTimeout(relatedDebounceTimer)
+  const seq = ++relatedRequestSeq
+  relatedDebounceTimer = setTimeout(async () => {
+    relatedDebounceTimer = null
+    try {
+      const res = await api.getRelatedChannels(trimmed)
+      if (seq === relatedRequestSeq && showCreate.value) {
+        relatedResult.value = res
+      }
+    } catch {
+      if (seq === relatedRequestSeq) {
+        relatedResult.value = null
+      }
+    }
+  }, 350)
+})
+
+onUnmounted(() => {
+  resetRelatedLookup()
+})
+
+function jumpToRelatedChannel(channelId: string): void {
+  closeCreate()
+  openChannel(channelId)
+}
+
 function openCreate(): void {
   form.value = { channelId: '', name: '', topic: '', aclMode: 'participants', participantsRaw: '' }
   errors.value = {}
   formError.value = null
+  resetRelatedLookup()
   showCreate.value = true
 }
 
 function closeCreate(): void {
   showCreate.value = false
   formError.value = null
+  resetRelatedLookup()
 }
 
 function parseParticipants(raw: string): string[] | null {

@@ -54,6 +54,8 @@ import type {
   ChannelMessageInfo,
   ChannelCreatePayload,
   ChannelMessagePayload,
+  ChannelRelatedResponse,
+  ChannelFinalizeResponse,
   TruthProposalsListResponse,
   TruthProposalStatsResponse,
   TruthProposalDecideResponse
@@ -1019,6 +1021,19 @@ export const api = {
       { method: 'POST', body: JSON.stringify(body) }
     )
     return { ok: data.ok, message: data.message ?? data }
+  },
+
+  async getRelatedChannels(topic: string): Promise<ChannelRelatedResponse> {
+    return request<ChannelRelatedResponse>(
+      `/api/swarm/channels/related?topic=${encodeURIComponent(topic)}`
+    )
+  },
+
+  async finalizeChannel(channelId: string): Promise<ChannelFinalizeResponse> {
+    return request<ChannelFinalizeResponse>(
+      `/api/swarm/channels/${encodeURIComponent(channelId)}/finalize`,
+      { method: 'POST' }
+    )
   }
 }
 

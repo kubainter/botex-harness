@@ -288,6 +288,16 @@ export const pl: Record<string, string> = {
   'channels.form.errName': 'Nazwa kanału jest wymagana.',
   'channels.form.errParticipant': 'Slug uczestnika: litery, cyfry, - i _.',
   'channels.form.errSubmit': 'Nie udało się utworzyć kanału.',
+  'channels.finalize.button': 'Zamknij i zapisz',
+  'channels.finalize.busy': 'Zamykanie…',
+  'channels.finalize.title': 'Zamknąć i podsumować kanał?',
+  'channels.finalize.body': 'Dyskusja zostanie zsyntetyzowana do wspólnej pamięci, a kanał zostanie zamknięty dla nowych wiadomości.',
+  'channels.finalize.confirm': 'Zamknij i zapisz',
+  'channels.finalize.memoryLinked': 'Zapisano w pamięci',
+  'channels.related.heading': 'Znaleziono powiązane kanały lub notatki',
+  'channels.related.channels': 'Istniejące kanały',
+  'channels.related.vault': 'Notatki pamięci',
+  'channels.related.open': 'Otwórz',
 
   // Header & Sidebar
   'app.subtitle': 'Brama Cloud i MCP',

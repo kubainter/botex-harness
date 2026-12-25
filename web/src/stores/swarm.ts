@@ -135,6 +135,7 @@ export const useSwarmStore = defineStore('swarm', () => {
   const loadingChannels = ref<boolean>(false)
   const loadingMessages = ref<boolean>(false)
   const postingMessage = ref<boolean>(false)
+  const finalizingChannelId = ref<string | null>(null)
   const channelError = ref<string | null>(null)
   const realtimeStatus = ref<ConnectionStatus>('DISCONNECTED')
   let realtimeCleanup: (() => void) | null = null
@@ -820,6 +821,37 @@ export const useSwarmStore = defineStore('swarm', () => {
     }
   }
 
+  async function finalizeChannel(
+    channelId: string
+  ): Promise<ActionResult & { memoryId?: string; already?: boolean }> {
+    finalizingChannelId.value = channelId
+    channelError.value = null
+    try {
+      const res = await api.finalizeChannel(channelId)
+      if (!res.ok) {
+        const message = res.error || 'Could not finalize channel.'
+        channelError.value = message
+        return { ok: false, message }
+      }
+      const idx = channels.value.findIndex((c) => c.channel_id === channelId)
+      if (idx >= 0) {
+        const existing = channels.value[idx]
+        channels.value[idx] = {
+          ...existing,
+          status: res.status ?? 'closed',
+          memory_id: res.memory_id ?? existing.memory_id
+        }
+      }
+      return { ok: true, memoryId: res.memory_id, already: res.already }
+    } catch (e) {
+      const message = errorMessage(e)
+      channelError.value = message
+      return { ok: false, message }
+    } finally {
+      finalizingChannelId.value = null
+    }
+  }
+
   // --- Realtime push reconciliation -----------------------------------------
 
   // Mirror of the supervisor WorkOrder FSM's terminal statuses: once terminal,
@@ -923,6 +955,24 @@ export const useSwarmStore = defineStore('swarm', () => {
         if (event.channel_id && event.message) {
           appendChannelMessage(event.channel_id, event.message)
           bumpChannelUpdated(event.channel_id, event.message.created_at)
+        }
+        break
+      }
+      case 'channel_update': {
+        const cid = event.channel_id ?? event.channel?.channel_id
+        if (!cid) break
+        const idx = channels.value.findIndex((c) => c.channel_id === cid)
+        if (idx >= 0) {
+          const existing = channels.value[idx]
+          channels.value[idx] = {
+            ...existing,
+            ...(event.channel ?? {}),
+            ...(event.status !== undefined ? { status: event.status } : {}),
+            ...(event.memory_id !== undefined ? { memory_id: event.memory_id } : {}),
+            ...(event.summary !== undefined ? { summary: event.summary } : {}),
+            ...(event.conclusion !== undefined ? { conclusion: event.conclusion } : {}),
+            ...(event.closed_at !== undefined ? { closed_at: event.closed_at } : {})
+          }
         }
         break
       }
@@ -1047,6 +1097,7 @@ export const useSwarmStore = defineStore('swarm', () => {
     loadingChannels,
     loadingMessages,
     postingMessage,
+    finalizingChannelId,
     channelError,
     realtimeStatus,
     fetchChannels,
@@ -1054,6 +1105,7 @@ export const useSwarmStore = defineStore('swarm', () => {
     selectChannel,
     fetchChannelMessages,
     postChannelMessage,
+    finalizeChannel,
     applyRealtimeEvent,
     handleSwarmEvent,
     initRealtime,
