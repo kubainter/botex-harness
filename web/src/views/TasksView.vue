@@ -11,24 +11,52 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
-        <div class="flex overflow-hidden rounded-lg border border-botex-700 bg-botex-900" role="tablist">
+        <div
+          class="flex overflow-hidden rounded-lg border border-botex-700 bg-botex-900"
+          role="tablist"
+          @keydown="onTabKeydown"
+        >
           <button
+            :ref="(el) => setTabRef('tasks', el)"
             type="button"
             role="tab"
             :aria-selected="activeTab === 'tasks'"
+            :tabindex="activeTab === 'tasks' ? 0 : -1"
             :class="tabClass(activeTab === 'tasks')"
             @click="activeTab = 'tasks'"
           >
             {{ t('tasksTitle') }}
           </button>
           <button
+            :ref="(el) => setTabRef('orders', el)"
             type="button"
             role="tab"
             :aria-selected="activeTab === 'orders'"
+            :tabindex="activeTab === 'orders' ? 0 : -1"
             :class="tabClass(activeTab === 'orders')"
             @click="activeTab = 'orders'"
           >
             {{ t('orders.title') }}
+          </button>
+          <button
+            :ref="(el) => setTabRef('backlog', el)"
+            type="button"
+            role="tab"
+            :aria-selected="activeTab === 'backlog'"
+            :tabindex="activeTab === 'backlog' ? 0 : -1"
+            :aria-label="t('backlog.tab.aria').replace('{count}', String(pendingBacklogCount))"
+            :class="tabClass(activeTab === 'backlog')"
+            @click="activeTab = 'backlog'"
+          >
+            <span class="inline-flex items-center gap-1.5">
+              <span>{{ t('backlog.title') }}</span>
+              <span
+                v-if="pendingBacklogCount > 0"
+                class="inline-flex min-w-[1.25rem] items-center justify-center rounded-full border border-amber-500/40 bg-amber-950/70 px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-none text-amber-200 tabular-nums"
+              >
+                {{ pendingBacklogCount }}
+              </span>
+            </span>
           </button>
         </div>
         <button
@@ -58,9 +86,19 @@
       class="mx-4 mt-3 flex shrink-0 items-center justify-between gap-3 rounded-xl border border-rose-700/60 bg-rose-950/50 p-3 text-xs text-rose-200 sm:mx-6"
     >
       <span class="min-w-0 truncate font-mono">{{ apiErrorMessage(activeError, t) }}</span>
-      <button type="button" class="min-h-[44px] shrink-0 px-2 underline hover:text-white" @click="refreshCurrent">
-        {{ t('refresh') }}
-      </button>
+      <div class="flex shrink-0 items-center gap-2">
+        <button type="button" class="min-h-[44px] px-2 underline hover:text-white lg:min-h-[36px]" @click="refreshCurrent">
+          {{ t('refresh') }}
+        </button>
+        <button
+          v-if="activeTab === 'backlog'"
+          type="button"
+          class="min-h-[44px] px-2 text-rose-300 hover:text-white lg:min-h-[36px]"
+          @click="backlogError = null"
+        >
+          {{ t('backlog.dismiss_error') }}
+        </button>
+      </div>
     </div>
 
     <!-- Body: rail (list) + live workspace inspector -->
@@ -68,7 +106,7 @@
       <!-- Rail -->
       <section
         :class="['min-h-0 flex-col gap-3 lg:col-span-4', mobileShowsDetail ? 'hidden lg:flex' : 'flex']"
-        :aria-label="activeTab === 'tasks' ? t('tasks.list.label') : t('orders.list.label')"
+        :aria-label="activeTab === 'tasks' ? t('tasks.list.label') : activeTab === 'orders' ? t('orders.list.label') : t('backlog.list.label')"
       >
         <!-- Connected Devices (tasks tab) -->
         <div
@@ -127,7 +165,102 @@
           </ul>
         </div>
 
-        <!-- Filter pills + search -->
+        <!-- Backlog rail controls & list -->
+        <template v-if="activeTab === 'backlog'">
+          <form class="flex shrink-0 items-center gap-2" @submit.prevent="submitQuickBacklog">
+            <input
+              v-model="quickBacklogText"
+              type="text"
+              :aria-label="t('backlog.quick_add.label')"
+              :placeholder="t('backlog.quick_add.placeholder')"
+              :disabled="mutatingBacklogId === '__create__'"
+              class="min-h-[44px] min-w-0 flex-1 rounded-lg border border-botex-700 bg-botex-950 px-3 py-1.5 text-base text-slate-100 placeholder:text-slate-400 focus:border-sky-400 focus:outline-none disabled:opacity-50 sm:text-xs lg:min-h-[36px]"
+            />
+            <button
+              type="submit"
+              :disabled="!quickBacklogText.trim() || mutatingBacklogId === '__create__'"
+              class="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg border border-botex-700 bg-botex-800 px-3 py-1.5 text-xs font-medium text-slate-100 transition hover:bg-botex-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 disabled:opacity-50 lg:min-h-[36px]"
+            >
+              <Loader2Icon v-if="mutatingBacklogId === '__create__'" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <PlusIcon v-else class="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+              <span>{{ t('backlog.quick_add.submit') }}</span>
+            </button>
+          </form>
+
+          <div
+            class="flex shrink-0 overflow-x-auto rounded-lg border border-botex-700 bg-botex-900"
+            role="group"
+            :aria-label="t('backlog.filter.label')"
+          >
+            <button
+              v-for="option in backlogFilterOptions"
+              :key="option.value"
+              type="button"
+              :aria-pressed="backlogStatusFilter === option.value"
+              :class="pillClass(backlogStatusFilter === option.value)"
+              @click="backlogStatusFilter = option.value"
+            >
+              {{ t(option.labelKey) }}
+            </button>
+          </div>
+
+          <div class="min-h-0 flex-1 overflow-y-auto" :aria-busy="loadingBacklog ? 'true' : 'false'">
+            <div v-if="loadingBacklog && !filteredBacklogItems.length" class="space-y-2" aria-hidden="true">
+              <div
+                v-for="idx in 3"
+                :key="idx"
+                class="flex animate-pulse items-center justify-between rounded-lg border border-botex-800 bg-botex-900/60 p-3"
+              >
+                <div class="space-y-2">
+                  <div class="h-4 w-44 rounded bg-botex-800"></div>
+                  <div class="h-3 w-28 rounded bg-botex-800/70"></div>
+                </div>
+                <div class="h-5 w-16 rounded bg-botex-800"></div>
+              </div>
+            </div>
+
+            <div
+              v-else-if="!filteredBacklogItems.length"
+              class="rounded-xl border border-botex-800 bg-botex-900/50 p-6 text-center"
+            >
+              <p class="text-xs leading-relaxed text-slate-300">
+                {{ backlogItems.length > 0 ? t('backlog.empty.filter') : t('backlog.empty') }}
+              </p>
+            </div>
+
+            <ul v-else class="space-y-1.5">
+              <li v-for="item in filteredBacklogItems" :key="item.item_id">
+                <button
+                  type="button"
+                  :aria-current="item.item_id === selectedBacklogId ? 'true' : undefined"
+                  :class="rowClass(item.item_id === selectedBacklogId)"
+                  @click="selectBacklogItem(item.item_id)"
+                >
+                  <span class="flex items-start justify-between gap-2">
+                    <span class="line-clamp-2 min-w-0 flex-1 text-xs font-medium leading-snug text-slate-100">
+                      {{ item.transcript_masked || item.item_id }}
+                    </span>
+                    <Badge :variant="backlogBadgeVariant(item.status)" class="shrink-0">
+                      <span class="inline-flex items-center gap-1">
+                        <component :is="backlogStatusIcon(item.status)" class="h-3 w-3" aria-hidden="true" />
+                        <span>{{ backlogStatusLabel(item.status) }}</span>
+                      </span>
+                    </Badge>
+                  </span>
+                  <span class="mt-1.5 flex items-center justify-between gap-2 font-mono text-[11px] text-slate-400 tabular-nums">
+                    <span class="min-w-0 truncate">
+                      {{ [item.repo_hint, item.workspace_id].filter(Boolean).join(' · ') || item.item_id }}
+                    </span>
+                    <span class="shrink-0">{{ formatIsoTime(item.created_at) }}</span>
+                  </span>
+                </button>
+              </li>
+            </ul>
+          </div>
+        </template>
+
+        <!-- Filter pills + search (tasks / orders) -->
+        <template v-else>
         <div class="shrink-0 space-y-2">
           <div
             class="flex overflow-x-auto rounded-lg border border-botex-700 bg-botex-900"
@@ -234,12 +367,13 @@
             </button>
           </section>
         </div>
+        </template>
       </section>
 
       <!-- Live Workspace Inspector -->
       <section
         :class="['min-h-0 flex-col gap-3 lg:col-span-8', mobileShowsDetail ? 'flex' : 'hidden lg:flex']"
-        :aria-label="activeTab === 'tasks' ? t('tasks.inspector.label') : t('orders.inspector.label')"
+        :aria-label="activeTab === 'tasks' ? t('tasks.inspector.label') : activeTab === 'orders' ? t('orders.inspector.label') : t('backlog.inspector.label')"
       >
         <div class="shrink-0 lg:hidden">
           <button
@@ -271,6 +405,125 @@
             </div>
             <div v-else class="rounded-xl border border-botex-800 bg-botex-900/50 p-6 text-center text-xs text-slate-300">
               {{ t('selectTaskPrompt') }}
+            </div>
+          </template>
+
+          <template v-else-if="activeTab === 'backlog'">
+            <div v-if="promoteSuccessOrderId" role="status" class="mx-5 mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200">
+              <span>{{ t('backlog.promote.success').replace('{id}', promoteSuccessOrderId) }}</span>
+              <button
+                type="button"
+                class="min-h-[44px] font-mono text-xs font-semibold text-emerald-300 underline hover:text-white lg:min-h-[36px]"
+                @click="openPromotedOrder(promoteSuccessOrderId)"
+              >
+                {{ t('backlog.promote.open_order') }}
+              </button>
+            </div>
+            <div v-if="selectedBacklogItem" class="flex min-h-0 flex-1 flex-col overflow-y-auto">
+              <div class="sticky top-0 z-10 flex flex-wrap items-start justify-between gap-3 border-b border-botex-800 bg-botex-900 px-5 py-3">
+                <div class="min-w-0">
+                  <h3 class="break-words font-mono text-sm font-bold text-slate-100">{{ selectedBacklogItem.item_id }}</h3>
+                  <p v-if="selectedBacklogItem.host_origin" class="mt-0.5 font-mono text-xs text-slate-400">
+                    {{ selectedBacklogItem.host_origin }}
+                  </p>
+                </div>
+                <Badge :variant="backlogBadgeVariant(selectedBacklogItem.status)">
+                  <span class="inline-flex items-center gap-1">
+                    <component :is="backlogStatusIcon(selectedBacklogItem.status)" class="h-3 w-3" aria-hidden="true" />
+                    <span>{{ backlogStatusLabel(selectedBacklogItem.status) }}</span>
+                  </span>
+                </Badge>
+              </div>
+
+              <div class="space-y-5 p-5">
+                <p class="break-words text-sm leading-relaxed text-slate-100">
+                  {{ selectedBacklogItem.transcript_masked || '—' }}
+                </p>
+
+                <dl class="grid grid-cols-1 gap-3 rounded-xl border border-botex-800 bg-botex-950/60 p-4 sm:grid-cols-2">
+                  <div>
+                    <dt class="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-400">{{ t('backlog.field.origin') }}</dt>
+                    <dd class="mt-1 break-words font-mono text-xs text-slate-200">{{ selectedBacklogItem.host_origin || '—' }}</dd>
+                  </div>
+                  <div>
+                    <dt class="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-400">{{ t('backlog.field.workspace') }}</dt>
+                    <dd class="mt-1 break-words font-mono text-xs text-slate-200">{{ selectedBacklogItem.workspace_id || '—' }}</dd>
+                  </div>
+                  <div>
+                    <dt class="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-400">{{ t('backlog.field.repo') }}</dt>
+                    <dd class="mt-1 break-words font-mono text-xs text-slate-200">{{ selectedBacklogItem.repo_hint || '—' }}</dd>
+                  </div>
+                  <div>
+                    <dt class="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-400">{{ t('backlog.field.created') }}</dt>
+                    <dd class="mt-1 font-mono text-xs text-slate-200 tabular-nums">{{ formatIsoTime(selectedBacklogItem.created_at) }}</dd>
+                  </div>
+                  <div>
+                    <dt class="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-400">{{ t('backlog.field.expires') }}</dt>
+                    <dd class="mt-1 font-mono text-xs text-slate-200 tabular-nums">{{ formatIsoTime(selectedBacklogItem.expires_at) }}</dd>
+                  </div>
+                </dl>
+
+                <div v-if="selectedBacklogParsedPreview" class="space-y-2">
+                  <h4 class="font-mono text-xs font-semibold uppercase tracking-wider text-slate-300">
+                    {{ t('backlog.field.parsed') }}
+                  </h4>
+                  <pre class="overflow-x-auto rounded-xl border border-botex-800 bg-botex-950 p-3 font-mono text-xs leading-relaxed text-slate-200">{{ selectedBacklogParsedPreview }}</pre>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2 border-t border-botex-800 pt-4">
+                  <button
+                    type="button"
+                    :disabled="selectedBacklogItem.status === 'dispatched' || mutatingBacklogId === selectedBacklogItem.item_id"
+                    class="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-brand-blue px-4 py-2 text-xs font-semibold text-white transition hover:bg-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 disabled:opacity-50 lg:min-h-[36px]"
+                    @click="openPromoteModal(selectedBacklogItem)"
+                  >
+                    <ArrowUpRightIcon class="h-4 w-4" aria-hidden="true" />
+                    <span>{{ t('backlog.action.promote') }}</span>
+                  </button>
+
+                  <button
+                    v-if="selectedBacklogItem.status !== 'deferred'"
+                    type="button"
+                    :disabled="mutatingBacklogId === selectedBacklogItem.item_id"
+                    class="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-botex-700 bg-botex-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-botex-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 disabled:opacity-50 lg:min-h-[36px]"
+                    @click="setBacklogStatus(selectedBacklogItem.item_id, 'deferred')"
+                  >
+                    <span>{{ t('backlog.action.defer') }}</span>
+                  </button>
+                  <button
+                    v-else
+                    type="button"
+                    :disabled="mutatingBacklogId === selectedBacklogItem.item_id"
+                    class="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-botex-700 bg-botex-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-botex-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 disabled:opacity-50 lg:min-h-[36px]"
+                    @click="setBacklogStatus(selectedBacklogItem.item_id, 'pending')"
+                  >
+                    <span>{{ t('backlog.action.restore') }}</span>
+                  </button>
+
+                  <button
+                    v-if="selectedBacklogItem.status !== 'dismissed'"
+                    type="button"
+                    :disabled="mutatingBacklogId === selectedBacklogItem.item_id"
+                    class="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-botex-700 bg-botex-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-botex-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 disabled:opacity-50 lg:min-h-[36px]"
+                    @click="setBacklogStatus(selectedBacklogItem.item_id, 'dismissed')"
+                  >
+                    <span>{{ t('backlog.action.dismiss') }}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    :disabled="mutatingBacklogId === selectedBacklogItem.item_id"
+                    class="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-rose-700/50 bg-rose-950/40 px-3 py-1.5 text-xs font-medium text-rose-200 transition hover:bg-rose-900/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/60 disabled:opacity-50 lg:min-h-[36px]"
+                    @click="deleteBacklogTarget = selectedBacklogItem"
+                  >
+                    <Trash2Icon class="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{{ t('backlog.action.delete') }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div v-else class="p-6 text-center text-xs text-slate-300">
+              {{ t('backlog.select_prompt') }}
             </div>
           </template>
 
@@ -617,6 +870,90 @@
       </template>
     </Modal>
 
+    <!-- Promote Backlog Item Modal -->
+    <Modal
+      :is-open="Boolean(promoteTarget)"
+      :title="t('backlog.promote.title')"
+      max-width="md"
+      @close="promoteTarget = null"
+    >
+      <form v-if="promoteTarget" class="space-y-4" @submit.prevent="confirmPromoteBacklog">
+        <p class="rounded-lg border border-amber-500/30 bg-amber-950/30 p-3 text-xs leading-relaxed text-amber-100">
+          {{ t('backlog.promote.consequence') }}
+        </p>
+
+        <div>
+          <label for="promote-goal" class="mb-1 block font-mono text-xs font-semibold uppercase tracking-wider text-slate-300">
+            {{ t('backlog.promote.goal') }}
+          </label>
+          <textarea
+            id="promote-goal"
+            v-model="promoteForm.goal"
+            rows="3"
+            required
+            :placeholder="t('backlog.promote.goal_placeholder')"
+            class="w-full rounded-lg border border-botex-700 bg-botex-950 px-3 py-2 text-base text-slate-100 placeholder:text-slate-400 focus:border-sky-400 focus:outline-none sm:text-xs"
+          ></textarea>
+        </div>
+
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label for="promote-workspace" class="mb-1 block font-mono text-xs font-semibold uppercase tracking-wider text-slate-300">
+              {{ t('backlog.promote.workspace') }}
+            </label>
+            <input
+              id="promote-workspace"
+              v-model="promoteForm.workspace_id"
+              type="text"
+              :placeholder="t('backlog.promote.workspace_placeholder')"
+              class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 px-3 py-1.5 font-mono text-base text-slate-100 placeholder:text-slate-400 focus:border-sky-400 focus:outline-none sm:text-xs lg:min-h-[36px]"
+            />
+          </div>
+
+          <div>
+            <label for="promote-mode" class="mb-1 block font-mono text-xs font-semibold uppercase tracking-wider text-slate-300">
+              {{ t('backlog.promote.mode') }}
+            </label>
+            <select
+              id="promote-mode"
+              v-model="promoteForm.mode"
+              class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 px-3 py-1.5 text-base text-slate-100 focus:border-sky-400 focus:outline-none sm:text-xs lg:min-h-[36px]"
+            >
+              <option value="readonly">{{ t('backlog.promote.mode.readonly') }}</option>
+              <option value="edit">{{ t('backlog.promote.mode.edit') }}</option>
+              <option value="destructive">{{ t('backlog.promote.mode.destructive') }}</option>
+              <option value="full">{{ t('backlog.promote.mode.full') }}</option>
+            </select>
+          </div>
+        </div>
+      </form>
+
+      <template #footer>
+        <Button variant="secondary" size="sm" @click="promoteTarget = null">{{ t('cancel') }}</Button>
+        <Button
+          variant="primary"
+          size="sm"
+          :disabled="!promoteForm.goal.trim()"
+          :loading="Boolean(promoteTarget && mutatingBacklogId === promoteTarget.item_id)"
+          @click="confirmPromoteBacklog"
+        >
+          {{ t('backlog.promote.confirm') }}
+        </Button>
+      </template>
+    </Modal>
+
+    <!-- Delete Backlog Item Confirmation -->
+    <ConfirmDialog
+      :open="Boolean(deleteBacklogTarget)"
+      :title="t('backlog.delete.title')"
+      :body="deleteBacklogTarget ? t('backlog.delete.body').replace('{id}', deleteBacklogTarget.item_id) : ''"
+      :confirm-label="t('backlog.delete.confirm')"
+      :danger="true"
+      :busy="Boolean(deleteBacklogTarget && mutatingBacklogId === deleteBacklogTarget.item_id)"
+      @close="deleteBacklogTarget = null"
+      @confirm="confirmDeleteBacklog"
+    />
+
     <!-- Dynamic Model Selector Modal -->
     <ModelSelectorModal
       :is-open="showModelSelector"
@@ -643,6 +980,8 @@ import { useSwarmStore } from '../stores/swarm'
 import { useI18n } from '../i18n'
 import { parseHashQuery, parseHashRoute } from '../utils/hashRoute'
 import type {
+  BacklogItem,
+  BacklogStatus,
   CatalogModel,
   ConnectedDeviceInfo,
   ConnectedDeviceSkill,
@@ -655,6 +994,7 @@ import type {
 } from '../api/types'
 import { api } from '../api/client'
 import Modal from '../components/common/Modal.vue'
+import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import Button from '../components/common/Button.vue'
 import Badge from '../components/common/Badge.vue'
 import Input from '../components/common/Input.vue'
@@ -673,13 +1013,19 @@ import {
 } from '../components/tasks/statusMaps'
 import {
   ArrowLeft as ArrowLeftIcon,
+  ArrowUpRight as ArrowUpRightIcon,
+  CheckCircle2 as CheckCircle2Icon,
   ChevronDown as ChevronDownIcon,
+  Clock as ClockIcon,
   Cpu as CpuIcon,
   Loader2 as Loader2Icon,
+  PauseCircle as PauseCircleIcon,
   Plus as PlusIcon,
   RefreshCw as RefreshCwIcon,
   Search as SearchIcon,
-  Send as SendIcon
+  Send as SendIcon,
+  Trash2 as Trash2Icon,
+  XCircle as XCircleIcon
 } from 'lucide-vue-next'
 
 const HISTORY_PAGE = 10
@@ -692,10 +1038,211 @@ const chatStore = useChatStore()
 const approvalsStore = useApprovalsStore()
 const swarmStore = useSwarmStore()
 const { tasks, currentTask } = storeToRefs(tasksStore)
-const { orders, loadingOrders, mutatingOrderId, error: swarmError } = storeToRefs(swarmStore)
+const {
+  orders,
+  loadingOrders,
+  mutatingOrderId,
+  error: swarmError,
+  backlogItems,
+  loadingBacklog,
+  backlogError,
+  mutatingBacklogId
+} = storeToRefs(swarmStore)
 const { t, tc } = useI18n()
 
-const activeTab = ref<'tasks' | 'orders'>('tasks')
+type TasksTab = 'tasks' | 'orders' | 'backlog'
+const TAB_ORDER: readonly TasksTab[] = ['tasks', 'orders', 'backlog']
+const activeTab = ref<TasksTab>('tasks')
+const tabRefs = ref<Partial<Record<TasksTab, HTMLButtonElement | null>>>({})
+
+function setTabRef(tab: TasksTab, el: unknown): void {
+  tabRefs.value[tab] = el instanceof HTMLButtonElement ? el : null
+}
+
+function onTabKeydown(e: KeyboardEvent): void {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+  e.preventDefault()
+  const idx = TAB_ORDER.indexOf(activeTab.value)
+  const nextIdx = (idx + (e.key === 'ArrowRight' ? 1 : -1) + TAB_ORDER.length) % TAB_ORDER.length
+  const nextTab = TAB_ORDER[nextIdx]
+  activeTab.value = nextTab
+  tabRefs.value[nextTab]?.focus()
+}
+
+// --- Personal Backlog --------------------------------------------------------
+
+type BacklogFilter = BacklogStatus | 'all'
+
+const backlogFilterOptions: ReadonlyArray<{ value: BacklogFilter; labelKey: string }> = [
+  { value: 'pending', labelKey: 'backlog.filter.pending' },
+  { value: 'all', labelKey: 'backlog.filter.all' },
+  { value: 'dispatched', labelKey: 'backlog.filter.dispatched' },
+  { value: 'deferred', labelKey: 'backlog.filter.deferred' },
+  { value: 'dismissed', labelKey: 'backlog.filter.dismissed' }
+]
+
+const backlogStatusFilter = ref<BacklogFilter>('pending')
+const quickBacklogText = ref('')
+const selectedBacklogId = ref<string>('')
+const deleteBacklogTarget = ref<BacklogItem | null>(null)
+const promoteTarget = ref<BacklogItem | null>(null)
+const promoteSuccessOrderId = ref<string | null>(null)
+const promoteForm = ref<{ goal: string; workspace_id: string; mode: string }>({
+  goal: '',
+  workspace_id: '',
+  mode: 'readonly'
+})
+
+const pendingBacklogCount = computed(
+  () => backlogItems.value.filter((item) => item.status === 'pending').length
+)
+
+const filteredBacklogItems = computed(() => {
+  if (backlogStatusFilter.value === 'all') return backlogItems.value
+  return backlogItems.value.filter((item) => item.status === backlogStatusFilter.value)
+})
+
+const selectedBacklogItem = computed<BacklogItem | null>(
+  () => backlogItems.value.find((item) => item.item_id === selectedBacklogId.value) ?? null
+)
+
+function parseBacklogPayload(item: BacklogItem): Record<string, unknown> {
+  if (item.parsed_work_order && typeof item.parsed_work_order === 'object') {
+    return item.parsed_work_order
+  }
+  const raw = item.parsed_work_order_json
+  if (raw && typeof raw === 'object') return raw
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>
+      }
+    } catch {
+      return {}
+    }
+  }
+  return {}
+}
+
+const selectedBacklogParsedPreview = computed<string>(() => {
+  if (!selectedBacklogItem.value) return ''
+  const parsed = parseBacklogPayload(selectedBacklogItem.value)
+  if (Object.keys(parsed).length === 0) return ''
+  return JSON.stringify(parsed, null, 2)
+})
+
+function backlogBadgeVariant(status: string): BadgeVariant {
+  if (status === 'dispatched') return 'success'
+  if (status === 'pending') return 'warning'
+  if (status === 'deferred') return 'info'
+  return 'default'
+}
+
+function backlogStatusIcon(status: string) {
+  if (status === 'dispatched') return CheckCircle2Icon
+  if (status === 'pending') return ClockIcon
+  if (status === 'deferred') return PauseCircleIcon
+  return XCircleIcon
+}
+
+function backlogStatusLabel(status: string): string {
+  const key = `backlog.status.${status}`
+  const translated = t(key)
+  return translated === key ? status : translated
+}
+
+function formatIsoTime(raw?: string | null): string {
+  if (!raw) return '—'
+  const d = new Date(raw)
+  if (Number.isNaN(d.getTime())) return raw
+  const sameDay = d.toDateString() === new Date().toDateString()
+  return d.toLocaleString(
+    [],
+    sameDay
+      ? { hour: '2-digit', minute: '2-digit' }
+      : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+  )
+}
+
+function selectBacklogItem(itemId: string): void {
+  selectedBacklogId.value = itemId
+  promoteSuccessOrderId.value = null
+  mobileDetailOpen.value = true
+  syncSelectionHash()
+}
+
+async function submitQuickBacklog(): Promise<void> {
+  const text = quickBacklogText.value.trim()
+  if (!text) return
+  const res = await swarmStore.createBacklogItem({ transcript_masked: text, status: 'pending' })
+  if (res.ok && res.item) {
+    quickBacklogText.value = ''
+    if (backlogStatusFilter.value !== 'all' && backlogStatusFilter.value !== 'pending') {
+      backlogStatusFilter.value = 'pending'
+    }
+    selectBacklogItem(res.item.item_id)
+  }
+}
+
+async function setBacklogStatus(itemId: string, status: BacklogStatus): Promise<void> {
+  await swarmStore.updateBacklogItem(itemId, { status })
+}
+
+function openPromoteModal(item: BacklogItem): void {
+  const parsed = parseBacklogPayload(item)
+  const parsedGoal = typeof parsed.goal === 'string' && parsed.goal.trim() ? parsed.goal.trim() : ''
+  const parsedWs =
+    typeof parsed.workspace_id === 'string' && parsed.workspace_id.trim()
+      ? parsed.workspace_id.trim()
+      : ''
+  const parsedMode =
+    typeof parsed.mode_request === 'string' &&
+    ['readonly', 'edit', 'destructive', 'full'].includes(parsed.mode_request.trim())
+      ? parsed.mode_request.trim()
+      : 'readonly'
+  promoteForm.value = {
+    goal: parsedGoal || item.transcript_masked || item.item_id,
+    workspace_id: parsedWs || item.workspace_id || item.repo_hint || '',
+    mode: parsedMode
+  }
+  promoteTarget.value = item
+}
+
+async function confirmPromoteBacklog(): Promise<void> {
+  const item = promoteTarget.value
+  if (!item || !promoteForm.value.goal.trim()) return
+  const res = await swarmStore.promoteBacklogToOrder(item, {
+    payload: {
+      goal: promoteForm.value.goal.trim(),
+      workspace_id: promoteForm.value.workspace_id.trim(),
+      mode_request: promoteForm.value.mode
+    }
+  })
+  if (res.ok && res.order_id) {
+    promoteTarget.value = null
+    promoteSuccessOrderId.value = res.order_id
+  }
+}
+
+function openPromotedOrder(orderId: string): void {
+  activeTab.value = 'orders'
+  void selectOrder(orderId)
+  mobileDetailOpen.value = true
+}
+
+async function confirmDeleteBacklog(): Promise<void> {
+  const item = deleteBacklogTarget.value
+  if (!item) return
+  const res = await swarmStore.deleteBacklogItem(item.item_id)
+  if (res.ok) {
+    if (selectedBacklogId.value === item.item_id) {
+      selectedBacklogId.value = ''
+      mobileDetailOpen.value = false
+    }
+    deleteBacklogTarget.value = null
+  }
+}
 
 // --- Rail: filter, search, bounded history ----------------------------------
 
@@ -797,9 +1344,21 @@ const listGroups = computed(() => {
   return groups.filter((group) => group.rows.length > 0)
 })
 
-const isListLoading = computed(() => (activeTab.value === 'tasks' ? tasksStore.isLoading : loadingOrders.value))
+const isListLoading = computed(() =>
+  activeTab.value === 'tasks'
+    ? tasksStore.isLoading
+    : activeTab.value === 'orders'
+      ? loadingOrders.value
+      : loadingBacklog.value
+)
 const isRefreshing = isListLoading
-const activeError = computed(() => (activeTab.value === 'tasks' ? tasksStore.errorMessage : swarmError.value))
+const activeError = computed(() =>
+  activeTab.value === 'tasks'
+    ? tasksStore.errorMessage
+    : activeTab.value === 'orders'
+      ? swarmError.value
+      : backlogError.value
+)
 const emptyListLabel = computed(() => (activeTab.value === 'tasks' ? t('noTasksYet') : t('orders.empty')))
 
 // --- Selection, deep links & mobile navigation -------------------------------
@@ -817,7 +1376,11 @@ const onLgChange = (e: MediaQueryListEvent) => {
 const mobileDetailOpen = ref(false)
 
 const selectedId = computed(() =>
-  activeTab.value === 'tasks' ? selectedTaskId.value : (swarmStore.selectedOrderId ?? '')
+  activeTab.value === 'tasks'
+    ? selectedTaskId.value
+    : activeTab.value === 'orders'
+      ? (swarmStore.selectedOrderId ?? '')
+      : selectedBacklogId.value
 )
 const mobileShowsDetail = computed(() => !isDesktop.value && mobileDetailOpen.value && selectedId.value !== '')
 const selectedTask = computed<TaskDetail | null>(() =>
@@ -830,9 +1393,9 @@ const selectedOrder = computed<WorkOrderInfo | null>(
 // Keeps the URL shareable without firing a hashchange round-trip.
 function syncSelectionHash(): void {
   if (parseHashRoute(window.location.hash, TASKS_ROUTE_VIEWS).view !== 'tasks') return
-  const query = selectedId.value
-    ? `${activeTab.value === 'tasks' ? 'task' : 'order'}=${encodeURIComponent(selectedId.value)}`
-    : ''
+  const paramKey =
+    activeTab.value === 'tasks' ? 'task' : activeTab.value === 'orders' ? 'order' : 'backlog'
+  const query = selectedId.value ? `${paramKey}=${encodeURIComponent(selectedId.value)}` : ''
   const next = `#tasks${query ? `?${query}` : ''}`
   if (window.location.hash !== next) window.history.replaceState(null, '', next)
 }
@@ -855,14 +1418,18 @@ function selectRow(id: string): void {
   else void selectOrder(id)
 }
 
-// `#tasks?order=<id>` and `#tasks?task=<id>` (also the target of Swarm Watch toasts).
+// `#tasks?order=<id>`, `#tasks?task=<id>`, `#tasks?backlog=<id>`
 function applyDeepLink(): void {
   const route = parseHashRoute(window.location.hash, TASKS_ROUTE_VIEWS)
   if (route.view !== 'tasks') return
-  const params = parseHashQuery(route.query, ['order', 'task'])
+  const params = parseHashQuery(route.query, ['order', 'task', 'backlog'])
   if (params.order) {
     activeTab.value = 'orders'
     void selectOrder(params.order)
+    mobileDetailOpen.value = true
+  } else if (params.backlog) {
+    activeTab.value = 'backlog'
+    selectedBacklogId.value = params.backlog
     mobileDetailOpen.value = true
   } else if (params.task) {
     activeTab.value = 'tasks'
@@ -879,6 +1446,12 @@ function ensureAutoSelection(): void {
     if (firstActive) selectTask(firstActive.task_id)
     return
   }
+  if (activeTab.value === 'backlog') {
+    if (selectedBacklogId.value) return
+    const firstPending = filteredBacklogItems.value[0]
+    if (firstPending) selectedBacklogId.value = firstPending.item_id
+    return
+  }
   if (swarmStore.selectedOrderId) return
   const firstActive =
     orders.value.find((o) => o.status === 'RUNNING') ?? orders.value.find((o) => o.status === 'QUEUED')
@@ -887,7 +1460,8 @@ function ensureAutoSelection(): void {
 
 async function refreshCurrent(): Promise<void> {
   if (activeTab.value === 'tasks') await tasksStore.fetchTasks()
-  else await refreshOrders()
+  else if (activeTab.value === 'orders') await refreshOrders()
+  else await swarmStore.fetchBacklog()
 }
 
 // --- WorkOrder lifecycle -----------------------------------------------------
@@ -1105,12 +1679,14 @@ watch(activeTab, (tab) => {
   historyLimit.value = HISTORY_PAGE
   if (tab === 'orders') {
     void swarmStore.fetchHosts()
+  } else if (tab === 'backlog') {
+    void swarmStore.fetchBacklog()
   }
   ensureAutoSelection()
   syncSelectionHash()
 })
 
-watch([tasks, orders], ensureAutoSelection)
+watch([tasks, orders, backlogItems], ensureAutoSelection)
 
 watch([statusFilter, search], () => {
   historyLimit.value = HISTORY_PAGE
@@ -1223,6 +1799,7 @@ onMounted(() => {
   tasksStore.fetchTasks()
   tasksStore.startPolling()
   refreshOrders()
+  void swarmStore.fetchBacklog()
   if (chatStore.catalogModels.length === 0) {
     chatStore.fetchCatalogModels()
   }
@@ -1363,7 +1940,7 @@ async function handleCreateTask() {
 
 function tabClass(active: boolean): string[] {
   return [
-    'min-h-[44px] px-3 py-1.5 text-xs font-medium transition lg:min-h-[36px]',
+    'min-h-[44px] px-3 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-500/60 lg:min-h-[36px]',
     active ? 'bg-botex-800 text-sky-300' : 'text-slate-300 hover:text-white'
   ]
 }

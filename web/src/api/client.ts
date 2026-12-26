@@ -48,6 +48,11 @@ import type {
   WorkOrderActionRequest,
   WorkOrderFenceRequest,
   WorkOrderDetailResponse,
+  BacklogStatus,
+  BacklogItem,
+  BacklogCreatePayload,
+  BacklogPatchPayload,
+  BacklogListResponse,
   SwarmWatchPolicyPatch,
   SwarmWatchPolicyResponse,
   SwarmChannelInfo,
@@ -1033,6 +1038,46 @@ export const api = {
     return request<ChannelFinalizeResponse>(
       `/api/swarm/channels/${encodeURIComponent(channelId)}/finalize`,
       { method: 'POST' }
+    )
+  },
+
+  // 15. Personal Backlog (voice & quick-add items)
+  async listBacklog(params?: {
+    status?: BacklogStatus | ''
+    workspace_id?: string
+    limit?: number
+  }): Promise<BacklogListResponse> {
+    const q = new URLSearchParams()
+    if (params?.status) q.set('status', params.status)
+    if (params?.workspace_id) q.set('workspace_id', params.workspace_id)
+    if (params?.limit !== undefined) q.set('limit', String(params.limit))
+    const qs = q.toString()
+    return request<BacklogListResponse>(`/api/backlog${qs ? '?' + qs : ''}`)
+  },
+
+  async createBacklogItem(body: BacklogCreatePayload): Promise<BacklogItem & { ok: boolean }> {
+    return request<BacklogItem & { ok: boolean }>('/api/backlog', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    })
+  },
+
+  async updateBacklogItem(
+    itemId: string,
+    body: BacklogPatchPayload
+  ): Promise<BacklogItem & { ok: boolean }> {
+    return request<BacklogItem & { ok: boolean }>(
+      `/api/backlog/${encodeURIComponent(itemId)}`,
+      { method: 'PATCH', body: JSON.stringify(body) }
+    )
+  },
+
+  async deleteBacklogItem(
+    itemId: string
+  ): Promise<{ ok: boolean; item_id?: string; deleted?: boolean }> {
+    return request<{ ok: boolean; item_id?: string; deleted?: boolean }>(
+      `/api/backlog/${encodeURIComponent(itemId)}`,
+      { method: 'DELETE' }
     )
   }
 }

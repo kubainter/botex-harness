@@ -4912,9 +4912,20 @@ def _raise_backlog_mutation_error(res: Dict[str, Any]) -> None:
     )
 
 
-async def _owned_backlog_item_or_404(item_id: str, owner: str) -> Dict[str, Any]:
+def _is_operator_backlog_scope(request: Request) -> bool:
+    return request.scope.get("botex_principal") == "operator" and not bool(
+        request.headers.get("x-agent-id")
+    )
+
+
+async def _owned_backlog_item_or_404(
+    item_id: str,
+    owner: str,
+    *,
+    allow_any_owner: bool = False,
+) -> Dict[str, Any]:
     item = await asyncio.to_thread(get_backlog_item, item_id)
-    if item is None or str(item.get("host_origin") or "") != owner:
+    if item is None or (not allow_any_owner and str(item.get("host_origin") or "") != owner):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"ok": False, "error": "item_not_found"},
@@ -4930,27 +4941,38 @@ async def list_backlog_endpoint(
     host_origin: Optional[str] = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
 ) -> Dict[str, Any]:
-    owner = _request_origin(request)
-    requested_owner = owner
-    if host_origin is not None and str(host_origin).strip():
-        requested_owner = sanitize_origin_claim(str(host_origin))
-        if requested_owner != owner:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail={"ok": False, "error": "forbidden_owner_scope"},
-            )
+    operator_scope = _is_operator_backlog_scope(request)
+    if operator_scope:
+        requested_owner = (
+            sanitize_origin_claim(str(host_origin))
+            if host_origin is not None and str(host_origin).strip()
+            else ""
+        )
+    else:
+        owner = _request_origin(request)
+        requested_owner = owner
+        if host_origin is not None and str(host_origin).strip():
+            requested_owner = sanitize_origin_claim(str(host_origin))
+            if requested_owner != owner:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={"ok": False, "error": "forbidden_owner_scope"},
+                )
+    clean_status = ""
     if status_filter is not None and str(status_filter).strip():
-        if _BACKLOG_STATUS_MAP.get(str(status_filter).strip().lower()) is None:
+        mapped = _BACKLOG_STATUS_MAP.get(str(status_filter).strip().lower())
+        if mapped is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail={"ok": False, "error": "invalid_status"},
             )
+        clean_status = mapped
     await asyncio.to_thread(sweep_expired_backlog_items)
     items = await asyncio.to_thread(
         list_backlog_items,
         host_origin=requested_owner,
         workspace_id=str(workspace_id or ""),
-        status=str(status_filter or ""),
+        status=clean_status,
         limit=limit,
     )
     return mask_secrets_recursive({"ok": True, "items": items, "count": len(items)})
@@ -4998,7 +5020,11 @@ async def patch_backlog_endpoint(
     request: Request,
 ) -> Dict[str, Any]:
     owner = _request_origin(request)
-    await _owned_backlog_item_or_404(item_id, owner)
+    await _owned_backlog_item_or_404(
+        item_id,
+        owner,
+        allow_any_owner=_is_operator_backlog_scope(request),
+    )
     updates = body.model_dump(exclude_unset=True)
     if "transcript" in updates and "transcript_masked" not in updates:
         updates["transcript_masked"] = updates.pop("transcript")
@@ -5021,7 +5047,11 @@ async def patch_backlog_endpoint(
 @app.delete("/api/backlog/{item_id}")
 async def delete_backlog_endpoint(item_id: str, request: Request) -> Dict[str, Any]:
     owner = _request_origin(request)
-    await _owned_backlog_item_or_404(item_id, owner)
+    await _owned_backlog_item_or_404(
+        item_id,
+        owner,
+        allow_any_owner=_is_operator_backlog_scope(request),
+    )
     res = await asyncio.to_thread(delete_backlog_item, item_id)
     if not res.get("ok"):
         _raise_backlog_mutation_error(res)

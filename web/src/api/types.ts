@@ -1117,6 +1117,54 @@ export interface WorkOrderDetailResponse {
 }
 
 // ---------------------------------------------------------------------------
+// Personal Backlog (voice-captured & quick-added items promoted to WorkOrders)
+// ---------------------------------------------------------------------------
+
+export type BacklogStatus = 'pending' | 'deferred' | 'dispatched' | 'dismissed'
+
+export interface BacklogItem {
+  item_id: string
+  host_origin?: string
+  workspace_id?: string
+  repo_hint?: string
+  transcript_masked: string
+  parsed_work_order_json?: Record<string, unknown> | string | null
+  parsed_work_order?: Record<string, unknown> | null
+  status: BacklogStatus | string
+  created_at?: string
+  expires_at?: string | null
+}
+
+export interface BacklogCreatePayload {
+  item_id?: string
+  workspace_id?: string
+  repo_hint?: string
+  transcript_masked?: string
+  transcript?: string
+  parsed_work_order?: Record<string, unknown>
+  parsed_work_order_json?: string | null
+  status?: BacklogStatus
+  expires_at?: string | null
+}
+
+export interface BacklogPatchPayload {
+  workspace_id?: string
+  repo_hint?: string
+  transcript_masked?: string
+  transcript?: string
+  parsed_work_order?: Record<string, unknown>
+  parsed_work_order_json?: string | null
+  status?: BacklogStatus
+  expires_at?: string | null
+}
+
+export interface BacklogListResponse {
+  ok: boolean
+  items: BacklogItem[]
+  count: number
+}
+
+// ---------------------------------------------------------------------------
 // Swarm Watch (shared notification policy across PWA and the desktop HUD)
 // ---------------------------------------------------------------------------
 
