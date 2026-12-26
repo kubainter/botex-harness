@@ -1,6 +1,6 @@
 # Edge remote `verify_command` — design spec (spike, Plan 035)
 
-Status: **DRAFT — awaiting operator decisions (see Open Questions).** No runtime code changes accompany this document.
+Status: **Operator decisions recorded (see Section 5); pending review and merge.** No runtime code changes accompany this document.
 
 ## 1. Gap today
 
@@ -19,7 +19,7 @@ Net: an Edge worker cannot self-verify, so the orchestrator verifies by hand. Ge
 2. **Dual enforcement** (Cloud cannot widen, host has the final word):
    - Cloud: `command_policy_error()` on the `verify_command` before dispatch; preflight requires the edge to advertise `allow_edge_verify`.
    - Edge: command must match a host-side **verify allowlist** (argv-prefix match after `_split_verify_command`, no shell, no `;`/`&&`/pipes). Env is built by `build_clean_verify_env()` (secrets scrubbed). cwd is pinned to the workspace root via `resolve_safe_path`.
-3. **Process containment.** Windows: Job Object (`WindowsJobGuard`) with kill-on-close; POSIX: new process group, `killpg` on timeout. Timeout is clamped to `min(requested, host exec_timeout_s, 120)`.
+3. **Process containment.** Windows: Job Object (`WindowsJobGuard`) with kill-on-close; POSIX: new process group, `killpg` on timeout. Timeout is clamped to `min(requested, host verify_timeout_ceiling_s)`; default 120 s, host-configurable up to 900 s (Section 5, decision 3).
 4. **Test taint.** `scan_test_taint` runs on the Edge side against the edit diff before the verify command is spawned. Proposed: **fail closed (`BLOCKED`, `error_code=verify_taint`)** for protected paths (`.github/`, `skills/`, `pyproject.toml`, `pytest.ini`, `package.json`, `botex.config.json`); assertion deletions/test edits only **WARN** (reported in the result, do not block). Rationale: protected paths change what the verifier executes; test edits are normal in TDD.
 5. **No new trust in Cloud output.** Cloud-supplied strings are data; the Edge ignores any Cloud-supplied env, cwd, or shell flags.
 
@@ -47,7 +47,7 @@ Response:
 
 Rules:
 - Output captured through `_OutputRing` (bounded), then `mask_secrets` before leaving the host. Size is `min(requested, host max_output_bytes)`.
-- Timeout ≤ 120 s hard ceiling; on expiry the process tree is killed and `status="timeout"` is returned.
+- Timeout defaults to 120 s; the host may raise its ceiling (`verify_timeout_ceiling_s`) up to a hard cap of 900 s. While a verify runs longer than 30 s the Edge sends a `verify_progress` keepalive frame so WSS idle timeouts do not read as a disconnect. On expiry the process tree is killed and `status="timeout"` is returned.
 - `verify_id` makes the call idempotent-by-id for reconnect handling (Section 4).
 - `status="blocked"` is returned for: `allow_edge_verify=false`, allowlist miss, taint block. These are not retried.
 - Missing `edge_verify` in the edge's advertised capabilities → preflight keeps `edge_verify_unsupported` (backward compatible with old Edges).
@@ -58,13 +58,13 @@ Rules:
 - `passed` → completion allowed. `failed`/`timeout` → same path as local failure: snapshot rollback, counted in `verify_failures`.
 - `blocked` → task fails with the `error_code`; **no rollback loop retry**, edits are rolled back once.
 - **WSS disconnect mid-verify**: result is unknown, so treated as failed. Engine retries `edge_verify` once with the same `verify_id` after reconnect (the Edge returns the cached result if the run finished, otherwise runs again). If still unreachable, roll back; if rollback cannot be confirmed clean (`edge_stat_and_hash` manifest), **freeze the workspace** per AGENTS.md invariant. Never leave dirty files unfrozen.
-- **`recipe="tdd"`**: if the host has `allow_edge_verify`, `tdd` satisfies its `exec` requirement via `edge_verify` only (no general `run_command`). Without the opt-in it keeps failing with `capability_missing: exec`. (Depends on Open Question 2.)
+- **`recipe="tdd"`**: if the host has `allow_edge_verify`, `tdd` satisfies its `exec` requirement via `edge_verify` only (no general `run_command`). Without the opt-in it keeps failing with `capability_missing: exec`. (Decision 2: approved, opt-in only.)
 
-## 5. Open questions (operator decision)
+## 5. Operator decisions (2026-12-26)
 
-1. **Default allowlist presets.** Ship presets per stack (`pytest`, `ruff check`, `ruff format --check`, `npm test`, `npm run build`), or require every host to list commands explicitly (empty by default)?
-2. **`recipe="tdd"` auto-enable.** Should `tdd` automatically use `edge_verify` when the host opted in, or require the task to pass `verify_command` explicitly?
-3. **Timeout ceiling.** Keep 120 s hard max (matches current `exec_timeout_s`), or allow a host-configured higher ceiling (e.g. 300 s) for slower suites?
+1. **Default allowlist: empty.** Every host lists its verify commands explicitly; no per-stack presets ship by default.
+2. **`recipe="tdd"`: auto-enable only after host opt-in** (`allow_edge_verify=true`). Without opt-in it keeps failing with `capability_missing: exec`.
+3. **Timeout: default 120 s, host-configurable ceiling, hard cap 900 s.** The operator judged 300 s too low for work over Edge. The 900 s cap is a proposal from the spec author and needs operator confirmation at implementation time. Long runs require the `verify_progress` keepalive (Section 3) and the engine-level wall-clock budget must exceed the verify timeout.
 
 ## 6. Implementation split (0% file overlap)
 
