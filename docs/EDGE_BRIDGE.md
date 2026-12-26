@@ -133,7 +133,7 @@ Note: Only **one** `botex edge` process should be active per `(device_id, worksp
 
 To dispatch an MCP task from BoteX Cloud onto the connected workstation, pass `workspace_dir="edge://<device_id>/<workspace_id>"` (or `"<workspace_id>"`) to `start_task` / `run_subagent`.
 
-> `verify_command` is not yet supported for `edge://` workspaces (preflight fails closed with `edge_verify_unsupported`). The approved design for a host opt-in `edge_verify` lane is in [`EDGE_VERIFY_SPEC.md`](EDGE_VERIFY_SPEC.md) (design only, no runtime change yet).
+> `verify_command` is not yet supported for `edge://` workspaces (preflight fails closed with `edge_verify_unsupported`). The proposed design for a host opt-in `edge_verify` lane is in [`EDGE_VERIFY_SPEC.md`](EDGE_VERIFY_SPEC.md) (design only, no runtime change yet).
 
 ## 4. Optional: PWA Skill Delegation (`delegate_local`)
 
