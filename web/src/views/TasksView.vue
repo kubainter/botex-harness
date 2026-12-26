@@ -585,22 +585,31 @@
                         <span>{{ triagingOrderId === order.order_id ? t('orders.triage.running') : t('orders.triage.button') }}</span>
                       </button>
                     </div>
-                    <div
-                      v-if="triageResultByOrder[order.order_id]"
-                      role="status"
-                      class="rounded-lg border border-sky-700/40 bg-sky-950/30 px-3 py-2 text-xs text-sky-100"
+                    <p
+                      v-if="triageErrorByOrder[order.order_id]"
+                      role="alert"
+                      class="rounded-lg border border-rose-700/50 bg-rose-950/40 px-3 py-2 font-mono text-xs text-rose-200"
                     >
-                      <p class="font-mono font-semibold">
-                        {{
-                          t('orders.triage.result')
-                            .replace('{decision}', triageResultByOrder[order.order_id].decision || '—')
-                            .replace('{bot}', triageResultByOrder[order.order_id].bot_slug || t('orders.triage.unassigned'))
-                        }}
-                      </p>
-                      <p v-if="triageResultByOrder[order.order_id].reason" class="mt-0.5 break-words text-slate-300">
-                        {{ triageResultByOrder[order.order_id].reason }}
-                      </p>
-                    </div>
+                      {{ triageErrorByOrder[order.order_id] }}
+                    </p>
+                  </div>
+
+                  <!-- Triage outcome survives status transitions (e.g. auto_dispatch -> RUNNING) -->
+                  <div
+                    v-if="triageResultByOrder[order.order_id]"
+                    role="status"
+                    class="rounded-lg border border-sky-700/40 bg-sky-950/30 px-3 py-2 text-xs text-sky-100"
+                  >
+                    <p class="font-mono font-semibold">
+                      {{
+                        t('orders.triage.result')
+                          .replace('{decision}', triageResultByOrder[order.order_id].decision || '—')
+                          .replace('{bot}', triageResultByOrder[order.order_id].bot_slug || t('orders.triage.unassigned'))
+                      }}
+                    </p>
+                    <p v-if="triageResultByOrder[order.order_id].reason" class="mt-0.5 break-words text-slate-300">
+                      {{ triageResultByOrder[order.order_id].reason }}
+                    </p>
                   </div>
 
                   <!-- Inline dispatch controls for QUEUED orders -->
@@ -1563,6 +1572,7 @@ async function refreshCurrent(): Promise<void> {
 // --- WorkOrder Triage, 2-Step Stale Reconcile & Recipes ---------------------
 
 const triageResultByOrder = ref<Record<string, WorkOrderTriageResponse>>({})
+const triageErrorByOrder = ref<Record<string, string>>({})
 const reconcileCandidates = ref<string[]>([])
 const reconcileNotice = ref<string | null>(null)
 const availableRecipes = ref<RecipeInfo[]>([])
@@ -1582,11 +1592,18 @@ const reconcileConfirmBody = computed(() => {
 })
 
 async function runOrderTriage(orderId: string): Promise<void> {
+  const { [orderId]: _prevErr, ...restErr } = triageErrorByOrder.value
+  triageErrorByOrder.value = restErr
   const res = await swarmStore.triageWorkOrder(orderId)
   if (res.ok && res.triage) {
     triageResultByOrder.value = {
       ...triageResultByOrder.value,
       [orderId]: res.triage
+    }
+  } else if (!res.ok && res.message) {
+    triageErrorByOrder.value = {
+      ...triageErrorByOrder.value,
+      [orderId]: res.message
     }
   }
 }

@@ -107,7 +107,7 @@ describe('api & swarm store · Operator Cockpit Actions (Plan 037)', () => {
     const store = useSwarmStore()
     store.orders = [makeOrder({ order_id: 'wo-stale-1', status: 'QUEUED' }), makeOrder({ order_id: 'wo-active-2', status: 'RUNNING' })]
 
-    const preview = await store.reconcileWorkOrders({ dry_run: true })
+    const preview = await store.reconcileWorkOrders()
     expect(preview.ok).toBe(true)
     expect(preview.result?.candidates).toEqual(['wo-stale-1'])
     expect(store.orders[0].status).toBe('QUEUED')
