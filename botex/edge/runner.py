@@ -55,10 +55,21 @@ from botex.edge.delegation import EdgeDelegationHandler, EdgeDelegationPolicy
 from botex.edge.host_os_driver import (
     SingleInstanceLock,
     SingleInstanceLockError,
+    WindowsJobGuard,
     cancel_process_tree,
     default_swarm_home,
     fence_local_epoch,
+    kill_posix_process_group,
     pdeathsig_preexec,
+)
+from botex.edge.verify_gate import (
+    build_isolated_verify_env,
+    collect_host_diff_for_taint,
+    match_verify_allowlist,
+    parse_verify_command,
+    redact_host_paths,
+    resolve_pinned_executable,
+    scan_test_taint,
 )
 from botex.tools.exec_tools import GIT_READ_LIFTED_DENY_ARGS, git_only_allowlist, run_command
 from botex.tools.file_tools import (
@@ -70,7 +81,7 @@ from botex.tools.file_tools import (
     read_file,
     read_file_lines,
 )
-from botex.tools.patch_engine import apply_patch
+from botex.tools.patch_engine import apply_patch, snapshot_manager
 from botex.tools.security import (
     SecurityError,
     coerce_text,
@@ -113,6 +124,8 @@ EDGE_TOOL_NAMES = frozenset(
         "move_file",
         "run_command",
         "edge_stat_and_hash",
+        "edge_verify",
+        "edge_rollback",
     }
 )
 
@@ -300,6 +313,7 @@ CONTROL_LANE_FRAME_TYPES = frozenset(
         "control_ack",
         "control_nack",
         "work_order_event",
+        "verify_progress",
         *TYPED_CONTROL_FRAME_TYPES,
     }
 )
@@ -1527,23 +1541,129 @@ async def _read_and_auth_loopback_request(
     return method, path_only, query, headers, body_obj
 
 
+_EDGE_VERIFY_SCHEMA_VERSION = 1
+_EDGE_VERIFY_CMD_MAX_CHARS = 1024
+_EDGE_VERIFY_TIMEOUT_MAX_S = 900
+_EDGE_VERIFY_OUTPUT_MIN_BYTES = 1024
+_EDGE_VERIFY_OUTPUT_MAX_BYTES = 262_144
+_EDGE_VERIFY_RECONNECT_GRACE_S = 300.0
+_EDGE_VERIFY_MIN_CACHE_TTL_S = 1200.0
+_UUID4_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+
+
+class _VerifyStateStore:
+    """Single-flight, lease-bound state machine + extended-TTL terminal cache."""
+
+    def __init__(self) -> None:
+        self._active_key: Optional[Tuple[str, str]] = None
+        self._active_lease: str = ""
+        self._active_future: Optional[asyncio.Future[Dict[str, Any]]] = None
+        self._terminal: "OrderedDict[Tuple[str, str], Tuple[float, str, Dict[str, Any]]]" = (
+            OrderedDict()
+        )
+        self._task_leases: "OrderedDict[str, str]" = OrderedDict()
+
+    def _evict_expired(self, now: float) -> None:
+        expired = [k for k, (exp, _lease, _res) in self._terminal.items() if exp <= now]
+        for k in expired:
+            self._terminal.pop(k, None)
+
+    def has_active_verify(self) -> bool:
+        return self._active_key is not None
+
+    def validate_task_lease(self, task_id: str, lease_token: str) -> bool:
+        expected = self._task_leases.get(task_id)
+        if expected is None:
+            return True
+        return secrets.compare_digest(expected, lease_token)
+
+    def get_terminal(
+        self, task_id: str, verify_id: str, lease_token: str
+    ) -> Tuple[str, Optional[Dict[str, Any]]]:
+        now = time.monotonic()
+        self._evict_expired(now)
+        entry = self._terminal.get((task_id, verify_id))
+        if entry is None:
+            return "miss", None
+        _exp, stored_lease, res = entry
+        if not secrets.compare_digest(stored_lease, lease_token):
+            return "lease_mismatch", None
+        return "hit", dict(res)
+
+    def begin(
+        self, task_id: str, verify_id: str, lease_token: str
+    ) -> Tuple[str, Optional[asyncio.Future[Dict[str, Any]]]]:
+        key = (task_id, verify_id)
+        if self._active_key is not None:
+            if self._active_key == key and self._active_future is not None:
+                if not secrets.compare_digest(self._active_lease, lease_token):
+                    return "lease_mismatch", None
+                return "attach", self._active_future
+            return "busy", None
+        if not self.validate_task_lease(task_id, lease_token):
+            return "lease_mismatch", None
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[Dict[str, Any]] = loop.create_future()
+        self._active_key = key
+        self._active_lease = lease_token
+        self._active_future = fut
+        self._task_leases[task_id] = lease_token
+        self._task_leases.move_to_end(task_id)
+        while len(self._task_leases) > 128:
+            self._task_leases.popitem(last=False)
+        return "new", fut
+
+    def finish(
+        self,
+        task_id: str,
+        verify_id: str,
+        lease_token: str,
+        result: Dict[str, Any],
+        *,
+        ttl_s: float = _EDGE_VERIFY_MIN_CACHE_TTL_S,
+    ) -> None:
+        key = (task_id, verify_id)
+        now = time.monotonic()
+        self._evict_expired(now)
+        eff_ttl = max(_EDGE_VERIFY_MIN_CACHE_TTL_S, float(ttl_s))
+        self._terminal[key] = (now + eff_ttl, lease_token, dict(result))
+        self._terminal.move_to_end(key)
+        while len(self._terminal) > 64:
+            self._terminal.popitem(last=False)
+        if self._active_key == key:
+            fut = self._active_future
+            self._active_key = None
+            self._active_lease = ""
+            self._active_future = None
+            if fut is not None and not fut.done():
+                fut.set_result(dict(result))
+
+
 @dataclass
 class EdgeCapabilities:
     """Local capability ceiling advertised to and enforced against the cloud."""
 
     allow_exec: bool = False
     allow_destructive: bool = False
+    allow_edge_verify: bool = False
     harness_spawn: bool = False
     max_output_bytes: int = 65536
     allowed_tools: frozenset = field(default_factory=lambda: DEFAULT_ALLOWED_TOOLS)
     exec_allowlist: List[str] = field(default_factory=list)
     exec_deny_args: List[str] = field(default_factory=list)
     exec_timeout_s: int = 120
+    verify_allowlist: List[str] = field(default_factory=list)
+    verify_timeout_ceiling_s: int = 120
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "allow_exec": bool(self.allow_exec),
             "allow_destructive": bool(self.allow_destructive),
+            "allow_edge_verify": bool(self.allow_edge_verify),
+            "verify_timeout_ceiling_s": int(self.verify_timeout_ceiling_s),
             "harness_spawn": bool(self.harness_spawn),
             "max_output_bytes": int(self.max_output_bytes),
             "allowed_tools": sorted(self.allowed_tools),
@@ -1557,6 +1677,7 @@ class EdgeCapabilities:
             return caps
         caps.allow_exec = bool(data.get("allow_exec", caps.allow_exec))
         caps.allow_destructive = bool(data.get("allow_destructive", caps.allow_destructive))
+        caps.allow_edge_verify = bool(data.get("allow_edge_verify", caps.allow_edge_verify))
         caps.harness_spawn = bool(data.get("harness_spawn", caps.harness_spawn))
         try:
             caps.max_output_bytes = max(1, int(data.get("max_output_bytes", caps.max_output_bytes)))
@@ -1565,18 +1686,31 @@ class EdgeCapabilities:
         tools = data.get("allowed_tools")
         if isinstance(tools, (list, tuple, set)):
             caps.allowed_tools = frozenset(str(t) for t in tools) & EDGE_TOOL_NAMES
+        elif caps.allow_edge_verify:
+            caps.allowed_tools = caps.allowed_tools | {"edge_verify", "edge_rollback"}
         caps.exec_allowlist = [
             str(x) for x in (data.get("exec_allowlist", cfg_exec.get("allowlist", [])) or [])
         ]
         caps.exec_deny_args = [
             str(x) for x in (data.get("exec_deny_args", cfg_exec.get("deny_args", [])) or [])
         ]
+        raw_vallow = data.get("verify_allowlist")
+        if isinstance(raw_vallow, (list, tuple)):
+            caps.verify_allowlist = [str(x).strip() for x in raw_vallow if str(x or "").strip()]
         try:
             caps.exec_timeout_s = max(
                 1, int(data.get("exec_timeout_s", cfg_exec.get("timeout_s", caps.exec_timeout_s)))
             )
         except (TypeError, ValueError):
             pass
+        raw_vceil = data.get("verify_timeout_ceiling_s")
+        if raw_vceil is not None and not isinstance(raw_vceil, bool):
+            try:
+                caps.verify_timeout_ceiling_s = max(
+                    1, min(_EDGE_VERIFY_TIMEOUT_MAX_S, int(raw_vceil))
+                )
+            except (TypeError, ValueError):
+                pass
         return caps
 
     @classmethod
@@ -1698,6 +1832,8 @@ class EdgeRunner:
             max_output_bytes=self.caps.max_output_bytes,
         )
         self._idem = _IdemCache()
+        self._verify_state = _VerifyStateStore()
+        self._verify_progress_interval_s = 20.0
         self._stop = asyncio.Event()
         self._pending: set[asyncio.Task] = set()
         self._ws: Any = None
@@ -2538,8 +2674,19 @@ class EdgeRunner:
             return _err(f"tool '{tool_name}' exceeds edge capabilities")
         if tool_name == "run_command" and not self.caps.allow_exec:
             return _err("run_command exceeds edge capabilities (allow_exec=false)")
+        if tool_name in ("edge_verify", "edge_rollback") and not self.caps.allow_edge_verify:
+            return _err(f"{tool_name} exceeds edge capabilities (allow_edge_verify=false)")
         if tool_name in _DESTRUCTIVE_TOOLS and not self.caps.allow_destructive:
             return _err(f"{tool_name} exceeds edge capabilities (allow_destructive=false)")
+
+        if tool_name == "edge_verify":
+            return await self._handle_edge_verify(args, task_id)
+        if tool_name == "edge_rollback":
+            return await self._handle_edge_rollback(args, task_id)
+        if tool_name in ("apply_patch", "create_file", "delete_file", "move_file") and (
+            self._verify_state.has_active_verify()
+        ):
+            return _err("workspace mutation rejected while edge_verify is in progress")
 
         for arg_key in _PATH_ARG_KEYS:
             if args.get(arg_key) is not None:
@@ -2624,6 +2771,469 @@ class EdgeRunner:
             timeout_s=max(1, min(timeout_s, self.caps.exec_timeout_s)),
             max_output_bytes=max(1, min(max_out, self.caps.max_output_bytes)),
         )
+
+    def _edge_verify_blocked(
+        self,
+        verify_id: str,
+        error_code: str,
+        *,
+        taint: Optional[Dict[str, Any]] = None,
+        stderr_tail: str = "",
+    ) -> Dict[str, Any]:
+        return {
+            "schema_version": _EDGE_VERIFY_SCHEMA_VERSION,
+            "ok": False,
+            "verify_id": verify_id,
+            "status": "blocked",
+            "exit_code": None,
+            "process_reaped": True,
+            "duration_ms": 0,
+            "stdout_tail": "",
+            "stderr_tail": stderr_tail,
+            "truncated": False,
+            "taint": taint if taint is not None else {"blocked": [], "warnings": []},
+            "error_code": error_code,
+        }
+
+    async def _handle_edge_verify(self, args: Dict[str, Any], task_id: str) -> Dict[str, Any]:
+        """First-class async ``edge_verify`` handler (Plan 035 / EDGE_VERIFY_SPEC.md)."""
+        raw_vid = str(args.get("verify_id") or "").strip()
+        raw_sv = args.get("schema_version")
+        if isinstance(raw_sv, bool) or raw_sv != _EDGE_VERIFY_SCHEMA_VERSION:
+            return self._edge_verify_blocked(
+                raw_vid, "invalid_args", stderr_tail="unsupported or missing schema_version"
+            )
+        if not raw_vid or not _UUID4_RE.match(raw_vid):
+            return self._edge_verify_blocked(
+                raw_vid, "invalid_args", stderr_tail="invalid verify_id"
+            )
+        effective_tid = str(args.get("task_id") or task_id or "").strip()
+        lease_token = str(args.get("lease_token") or "").strip()
+        if not effective_tid or not lease_token:
+            return self._edge_verify_blocked(
+                raw_vid, "invalid_args", stderr_tail="task_id and lease_token are required"
+            )
+        raw_cmd = args.get("command")
+        if not isinstance(raw_cmd, str) or not (
+            1 <= len(raw_cmd.strip()) <= _EDGE_VERIFY_CMD_MAX_CHARS
+        ):
+            return self._edge_verify_blocked(raw_vid, "invalid_args", stderr_tail="invalid command")
+
+        raw_timeout = args.get("timeout_s", 120)
+        if isinstance(raw_timeout, bool):
+            return self._edge_verify_blocked(
+                raw_vid, "invalid_args", stderr_tail="invalid timeout_s"
+            )
+        try:
+            req_timeout = int(raw_timeout)
+        except (TypeError, ValueError):
+            return self._edge_verify_blocked(
+                raw_vid, "invalid_args", stderr_tail="invalid timeout_s"
+            )
+        if req_timeout < 1 or req_timeout > _EDGE_VERIFY_TIMEOUT_MAX_S:
+            return self._edge_verify_blocked(
+                raw_vid, "invalid_args", stderr_tail="timeout_s out of bounds (1..900)"
+            )
+        host_ceiling = max(
+            1, min(_EDGE_VERIFY_TIMEOUT_MAX_S, int(self.caps.verify_timeout_ceiling_s))
+        )
+        eff_timeout = min(req_timeout, host_ceiling)
+
+        raw_max_out = args.get("max_output_bytes", self.caps.max_output_bytes)
+        if isinstance(raw_max_out, bool):
+            return self._edge_verify_blocked(
+                raw_vid, "invalid_args", stderr_tail="invalid max_output_bytes"
+            )
+        try:
+            req_max_out = int(raw_max_out)
+        except (TypeError, ValueError):
+            return self._edge_verify_blocked(
+                raw_vid, "invalid_args", stderr_tail="invalid max_output_bytes"
+            )
+        if (
+            req_max_out < _EDGE_VERIFY_OUTPUT_MIN_BYTES
+            or req_max_out > _EDGE_VERIFY_OUTPUT_MAX_BYTES
+        ):
+            return self._edge_verify_blocked(
+                raw_vid, "invalid_args", stderr_tail="max_output_bytes out of bounds"
+            )
+        eff_max_out = min(
+            req_max_out, max(_EDGE_VERIFY_OUTPUT_MIN_BYTES, int(self.caps.max_output_bytes))
+        )
+
+        # Terminal cache hit (idempotent reconnect replay, lease-bound)
+        term_status, cached = self._verify_state.get_terminal(effective_tid, raw_vid, lease_token)
+        if term_status == "lease_mismatch":
+            return self._edge_verify_blocked(
+                raw_vid, "lease_mismatch", stderr_tail="lease_token mismatch on replay"
+            )
+        if term_status == "hit" and cached is not None:
+            return cached
+
+        # Single-flight check (lease-bound)
+        state_mode, inflight_fut = self._verify_state.begin(effective_tid, raw_vid, lease_token)
+        if state_mode == "lease_mismatch":
+            return self._edge_verify_blocked(
+                raw_vid, "lease_mismatch", stderr_tail="lease_token mismatch"
+            )
+        if state_mode == "attach" and inflight_fut is not None:
+            return dict(await asyncio.shield(inflight_fut))
+        if state_mode == "busy":
+            return self._edge_verify_blocked(
+                raw_vid,
+                "verify_busy",
+                stderr_tail="another verification is running on this workspace",
+            )
+
+        cache_ttl_s = max(
+            _EDGE_VERIFY_MIN_CACHE_TTL_S, float(host_ceiling) + _EDGE_VERIFY_RECONNECT_GRACE_S
+        )
+        t0 = time.monotonic()
+        isolated_home: Optional[Path] = None
+        proc: Optional[asyncio.subprocess.Process] = None
+        job_guard: Optional[WindowsJobGuard] = None
+        progress_task: Optional[asyncio.Task] = None
+        result: Optional[Dict[str, Any]] = None
+        actual_reaped = True
+
+        try:
+            try:
+                argv = parse_verify_command(raw_cmd)
+            except ValueError as exc:
+                result = self._edge_verify_blocked(raw_vid, "invalid_command", stderr_tail=str(exc))
+                return result
+
+            if match_verify_allowlist(argv, self.caps.verify_allowlist) is None:
+                result = self._edge_verify_blocked(
+                    raw_vid,
+                    "verify_allowlist_miss",
+                    stderr_tail="command not in host verify_allowlist",
+                )
+                return result
+
+            try:
+                pinned_exe = resolve_pinned_executable(argv[0], self.workspace_root)
+            except ValueError as exc:
+                result = self._edge_verify_blocked(
+                    raw_vid, "verify_binary_untrusted", stderr_tail=str(exc)
+                )
+                return result
+
+            diff_ok, diff_text, changed_files = await asyncio.to_thread(
+                collect_host_diff_for_taint, self.workspace_root, task_id=effective_tid
+            )
+            if not diff_ok:
+                result = self._edge_verify_blocked(
+                    raw_vid,
+                    "verify_taint_unavailable",
+                    stderr_tail="host diff evidence unavailable (fail-closed)",
+                )
+                return result
+
+            taint_report = scan_test_taint(diff_text, changed_files, allow_test_mutation=True)
+            taint_payload = {
+                "blocked": list(taint_report.get("reasons") or []),
+                "warnings": [],
+            }
+            if taint_report.get("tainted"):
+                result = self._edge_verify_blocked(
+                    raw_vid,
+                    "verify_taint",
+                    taint=taint_payload,
+                    stderr_tail="test-taint guard blocked verification",
+                )
+                return result
+
+            isolated_home = Path(tempfile.mkdtemp(prefix="botex_edge_verify_"))
+            verify_env = build_isolated_verify_env(self.workspace_root, isolated_home)
+            cwd_path = resolve_safe_path(self.workspace_root, ".")
+            pinned_argv = [str(pinned_exe), *argv[1:]]
+
+            spawn_kwargs: Dict[str, Any] = {
+                "cwd": str(cwd_path),
+                "env": verify_env,
+                "stdout": asyncio.subprocess.PIPE,
+                "stderr": asyncio.subprocess.PIPE,
+            }
+            if sys.platform == "win32":
+                spawn_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            else:
+                spawn_kwargs["start_new_session"] = True
+                preexec = pdeathsig_preexec()
+                if preexec is not None:
+                    spawn_kwargs["preexec_fn"] = preexec
+
+            if sys.platform == "win32":
+                try:
+                    job_guard = WindowsJobGuard(use_win_job=True)
+                except Exception as exc:
+                    result = {
+                        "schema_version": _EDGE_VERIFY_SCHEMA_VERSION,
+                        "ok": False,
+                        "verify_id": raw_vid,
+                        "status": "error",
+                        "exit_code": None,
+                        "process_reaped": True,
+                        "duration_ms": int((time.monotonic() - t0) * 1000),
+                        "stdout_tail": "",
+                        "stderr_tail": f"containment init failed: {type(exc).__name__}",
+                        "truncated": False,
+                        "taint": taint_payload,
+                        "error_code": "containment_failed",
+                    }
+                    return result
+
+            proc = await asyncio.create_subprocess_exec(*pinned_argv, **spawn_kwargs)
+            if sys.platform == "win32":
+                assigned = False
+                if job_guard is not None and proc.pid:
+                    try:
+                        job_guard.assign_process(int(proc.pid))
+                        assigned = True
+                    except Exception:
+                        assigned = False
+                if not assigned:
+                    actual_reaped = await self._reap_verify_process(proc, job_guard)
+                    result = {
+                        "schema_version": _EDGE_VERIFY_SCHEMA_VERSION,
+                        "ok": False,
+                        "verify_id": raw_vid,
+                        "status": "error",
+                        "exit_code": None,
+                        "process_reaped": actual_reaped,
+                        "duration_ms": int((time.monotonic() - t0) * 1000),
+                        "stdout_tail": "",
+                        "stderr_tail": "failed to assign Windows Job Object (fail-closed)",
+                        "truncated": False,
+                        "taint": taint_payload,
+                        "error_code": "containment_failed",
+                    }
+                    return result
+
+            out_ring = _OutputRing(max_bytes=eff_max_out)
+            err_ring = _OutputRing(max_bytes=eff_max_out)
+            out_total = {"n": 0}
+            err_total = {"n": 0}
+
+            async def _pump(
+                stream: Optional[asyncio.StreamReader], ring: _OutputRing, counter: Dict[str, int]
+            ) -> None:
+                if stream is None:
+                    return
+                while True:
+                    chunk = await stream.read(16_384)
+                    if not chunk:
+                        break
+                    counter["n"] += len(chunk)
+                    ring.append(chunk)
+
+            async def _progress_loop() -> None:
+                interval = max(0.05, float(self._verify_progress_interval_s))
+                seq = 0
+                while True:
+                    await asyncio.sleep(interval)
+                    seq += 1
+                    frame = {
+                        "type": "verify_progress",
+                        "schema_version": _EDGE_VERIFY_SCHEMA_VERSION,
+                        "task_id": effective_tid,
+                        "verify_id": raw_vid,
+                        "state": "running",
+                        "elapsed_ms": int((time.monotonic() - t0) * 1000),
+                        "seq": seq,
+                    }
+                    ws = self._ws
+                    if ws is not None:
+                        try:
+                            await self._send_json(ws, frame, priority=QOS_PRIORITY_CONTROL)
+                        except Exception:
+                            pass
+
+            progress_task = asyncio.create_task(_progress_loop())
+            pumps = asyncio.gather(
+                _pump(proc.stdout, out_ring, out_total),
+                _pump(proc.stderr, err_ring, err_total),
+                proc.wait(),
+            )
+            status_str = "error"
+            exit_code: Optional[int] = None
+            error_code: Optional[str] = None
+            try:
+                await asyncio.wait_for(pumps, timeout=float(eff_timeout))
+                exit_code = int(proc.returncode or 0)
+                status_str = "passed" if exit_code == 0 else "failed"
+            except asyncio.TimeoutError:
+                status_str = "timeout"
+                exit_code = None
+                error_code = "verify_timeout"
+            except asyncio.CancelledError:
+                status_str = "cancelled"
+                exit_code = None
+                error_code = "verify_cancelled"
+                raise
+            finally:
+                if progress_task is not None and not progress_task.done():
+                    progress_task.cancel()
+                    try:
+                        await progress_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+
+                # Unconditional process-tree reaping on EVERY exit path.
+                actual_reaped = await self._reap_verify_process(proc, job_guard)
+                if not pumps.done():
+                    pumps.cancel()
+                    try:
+                        await pumps
+                    except (asyncio.CancelledError, Exception):
+                        pass
+
+            raw_out = out_ring.tail_bytes(eff_max_out).decode("utf-8", errors="replace")
+            raw_err = err_ring.tail_bytes(eff_max_out).decode("utf-8", errors="replace")
+            extra_roots = [isolated_home] if isolated_home is not None else []
+            clean_out = redact_host_paths(
+                coerce_text(mask_secrets(raw_out)), self.workspace_root, extra_roots=extra_roots
+            )
+            clean_err = redact_host_paths(
+                coerce_text(mask_secrets(raw_err)), self.workspace_root, extra_roots=extra_roots
+            )
+            truncated = bool(out_total["n"] > eff_max_out or err_total["n"] > eff_max_out)
+            result = {
+                "schema_version": _EDGE_VERIFY_SCHEMA_VERSION,
+                "ok": status_str == "passed",
+                "verify_id": raw_vid,
+                "status": status_str,
+                "exit_code": exit_code,
+                "process_reaped": actual_reaped,
+                "duration_ms": int((time.monotonic() - t0) * 1000),
+                "stdout_tail": clean_out,
+                "stderr_tail": clean_err,
+                "truncated": truncated,
+                "taint": taint_payload,
+                "error_code": error_code,
+            }
+            return result
+        finally:
+            if isolated_home is not None:
+                shutil.rmtree(isolated_home, ignore_errors=True)
+            if result is None:
+                result = {
+                    "schema_version": _EDGE_VERIFY_SCHEMA_VERSION,
+                    "ok": False,
+                    "verify_id": raw_vid,
+                    "status": "cancelled",
+                    "exit_code": None,
+                    "process_reaped": actual_reaped,
+                    "duration_ms": int((time.monotonic() - t0) * 1000),
+                    "stdout_tail": "",
+                    "stderr_tail": "",
+                    "truncated": False,
+                    "taint": {"blocked": [], "warnings": []},
+                    "error_code": "verify_cancelled",
+                }
+            self._verify_state.finish(
+                effective_tid, raw_vid, lease_token, result, ttl_s=cache_ttl_s
+            )
+
+    async def _reap_verify_process(
+        self,
+        proc: Optional[asyncio.subprocess.Process],
+        job_guard: Optional[WindowsJobGuard],
+    ) -> bool:
+        """Unconditionally terminate and verify reaping of the verify process tree."""
+        reaped = True
+        if job_guard is not None:
+            try:
+                kill_res = job_guard.kill_all()
+                if isinstance(kill_res, bool) and not kill_res:
+                    reaped = False
+            except Exception:
+                reaped = False
+        if proc is None:
+            return reaped
+        pid = getattr(proc, "pid", None)
+        if pid:
+            if sys.platform != "win32":
+                kill_posix_process_group(int(pid))
+            elif proc.returncode is None:
+                try:
+                    await asyncio.to_thread(cancel_process_tree, int(pid))
+                except Exception:
+                    reaped = False
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            except Exception:
+                reaped = False
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=5.0)
+            except Exception:
+                reaped = False
+        if proc.returncode is None:
+            return False
+        if sys.platform != "win32" and pid:
+            killpg_fn = getattr(os, "killpg", None)
+            if callable(killpg_fn):
+                try:
+                    killpg_fn(int(pid), 0)
+                    reaped = False
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    reaped = False
+        return reaped
+
+    async def _handle_edge_rollback(self, args: Dict[str, Any], task_id: str) -> Dict[str, Any]:
+        """Host-side task-scoped snapshot rollback (lease-bound, verified)."""
+        effective_tid = str(args.get("task_id") or task_id or "").strip()
+        lease_token = str(args.get("lease_token") or "").strip()
+        if not effective_tid or not lease_token:
+            return {
+                "ok": False,
+                "restored_paths": [],
+                "error_code": "invalid_args",
+            }
+        if self._verify_state.has_active_verify():
+            return {
+                "ok": False,
+                "restored_paths": [],
+                "error_code": "verify_in_progress",
+            }
+        if not self._verify_state.validate_task_lease(effective_tid, lease_token):
+            return {
+                "ok": False,
+                "restored_paths": [],
+                "error_code": "lease_mismatch",
+            }
+        mutated = await asyncio.to_thread(snapshot_manager.mutated_paths, effective_tid)
+        if not mutated:
+            return {
+                "ok": False,
+                "restored_paths": [],
+                "error_code": "rollback_no_snapshots",
+            }
+        restored_abs = await asyncio.to_thread(snapshot_manager.rollback_task, effective_tid)
+        unconfirmed = await asyncio.to_thread(snapshot_manager.verify_rollback, effective_tid, True)
+        ws_root = Path(self.workspace_root).expanduser().resolve()
+        rel_paths: List[str] = []
+        for raw in restored_abs:
+            try:
+                rel_paths.append(Path(raw).resolve().relative_to(ws_root).as_posix())
+            except ValueError:
+                continue
+        if unconfirmed:
+            return {
+                "ok": False,
+                "restored_paths": sorted(set(rel_paths)),
+                "error_code": "rollback_unverified",
+            }
+        return {
+            "ok": True,
+            "restored_paths": sorted(set(rel_paths)),
+            "error_code": None,
+        }
 
     def _digest_shortcut(self, path: str, cached_sha256: str) -> Optional[Dict[str, Any]]:
         """Return the ``unchanged`` reply when the on-disk digest still matches."""
@@ -3109,8 +3719,17 @@ class EdgeRunner:
                             pass
                         self._sender_task = None
                     self._drain_outbox(ConnectionError("edge websocket closed"))
-                    for task in list(self._pending):
+                    pending = list(self._pending)
+                    for task in pending:
                         task.cancel()
+                    if pending:
+                        try:
+                            await asyncio.wait_for(
+                                asyncio.gather(*pending, return_exceptions=True),
+                                timeout=5.0,
+                            )
+                        except asyncio.TimeoutError:
+                            pass
                     self._ws = None
             return "closed"
         except ConnectionClosed as exc:
@@ -3559,6 +4178,9 @@ class EdgeHostDaemon:
         loopback_token: str = "",
         allow_exec: bool = False,
         allow_destructive: bool = False,
+        allow_edge_verify: bool = False,
+        verify_allowlist: Optional[List[str]] = None,
+        verify_timeout_ceiling_s: Optional[int] = None,
         harness_spawn: bool = False,
         heartbeat_interval_s: float = 30.0,
         ping_interval_s: float = 30.0,
@@ -3584,6 +4206,15 @@ class EdgeHostDaemon:
         self._loopback_token = str(loopback_token or "")
         self._allow_exec = bool(allow_exec)
         self._allow_destructive = bool(allow_destructive)
+        self._allow_edge_verify = bool(allow_edge_verify)
+        self._verify_allowlist = [
+            str(x).strip() for x in (verify_allowlist or []) if str(x or "").strip()
+        ]
+        self._verify_timeout_ceiling_s = (
+            max(1, min(_EDGE_VERIFY_TIMEOUT_MAX_S, int(verify_timeout_ceiling_s)))
+            if verify_timeout_ceiling_s is not None
+            else None
+        )
         self._harness_spawn = bool(harness_spawn)
         self.heartbeat_interval_s = max(0.0, float(heartbeat_interval_s))
         self.ping_interval_s = float(ping_interval_s)
@@ -3746,12 +4377,33 @@ class EdgeHostDaemon:
         caps = EdgeCapabilities.load(root)
         caps.allow_exec = caps.allow_exec or self._allow_exec
         caps.allow_destructive = caps.allow_destructive or self._allow_destructive
+        caps.allow_edge_verify = caps.allow_edge_verify or self._allow_edge_verify
         caps.harness_spawn = caps.harness_spawn or self._harness_spawn
+        if self._verify_allowlist and not caps.verify_allowlist:
+            caps.verify_allowlist = list(self._verify_allowlist)
+        if self._verify_timeout_ceiling_s is not None:
+            caps.verify_timeout_ceiling_s = self._verify_timeout_ceiling_s
         overrides = ws.get("caps_overrides")
         if isinstance(overrides, dict):
-            for key in ("allow_exec", "allow_destructive", "harness_spawn"):
+            for key in ("allow_exec", "allow_destructive", "allow_edge_verify", "harness_spawn"):
                 if key in overrides:
                     setattr(caps, key, bool(overrides[key]))
+            if isinstance(overrides.get("verify_allowlist"), list):
+                caps.verify_allowlist = [
+                    str(x).strip() for x in overrides["verify_allowlist"] if str(x or "").strip()
+                ]
+            if "verify_timeout_ceiling_s" in overrides and not isinstance(
+                overrides["verify_timeout_ceiling_s"], bool
+            ):
+                try:
+                    caps.verify_timeout_ceiling_s = max(
+                        1,
+                        min(_EDGE_VERIFY_TIMEOUT_MAX_S, int(overrides["verify_timeout_ceiling_s"])),
+                    )
+                except (TypeError, ValueError):
+                    pass
+        if caps.allow_edge_verify:
+            caps.allowed_tools = caps.allowed_tools | {"edge_verify", "edge_rollback"}
 
         factory = self._agent_factory or EdgeWorkspaceAgent
         try:

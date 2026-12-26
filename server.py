@@ -3698,6 +3698,9 @@ def _run_edge_host_daemon(
     *,
     allow_exec: bool = False,
     allow_destructive: bool = False,
+    allow_edge_verify: bool = False,
+    verify_allowlist: Optional[list[str]] = None,
+    verify_timeout_ceiling_s: Optional[int] = None,
 ) -> None:
     """Run the multi-workspace EdgeHostDaemon until interrupted.
 
@@ -3712,6 +3715,9 @@ def _run_edge_host_daemon(
         loopback_port=int(loopback_port),
         allow_exec=bool(allow_exec),
         allow_destructive=bool(allow_destructive),
+        allow_edge_verify=bool(allow_edge_verify),
+        verify_allowlist=list(verify_allowlist or []),
+        verify_timeout_ceiling_s=verify_timeout_ceiling_s,
     )
 
     start_failed = {"error": ""}
@@ -4157,6 +4163,23 @@ def _cli_edge(argv: list[str]) -> None:
         help="Raise the local ceiling to permit delete_file/move_file",
     )
     parser.add_argument(
+        "--allow-edge-verify",
+        action="store_true",
+        help="Opt in to remote edge_verify/edge_rollback (RCE-equivalent on mutating tasks; requires --verify-allowlist or edge_caps.json)",
+    )
+    parser.add_argument(
+        "--verify-allowlist",
+        action="append",
+        default=[],
+        help="Repeatable token-prefix command allowed for edge_verify (empty by default)",
+    )
+    parser.add_argument(
+        "--verify-timeout-ceiling",
+        type=int,
+        default=None,
+        help="Host-local hard timeout ceiling in seconds for edge_verify (1..900, default 120)",
+    )
+    parser.add_argument(
         "--edge-daemon",
         action="store_true",
         help="Attach to an existing local edge daemon or spawn one with 127.0.0.1 loopback IPC",
@@ -4200,6 +4223,9 @@ def _cli_edge(argv: list[str]) -> None:
                 int(args.loopback_port) if args.loopback_port is not None else 0,
                 allow_exec=bool(args.allow_exec),
                 allow_destructive=bool(args.allow_destructive),
+                allow_edge_verify=bool(args.allow_edge_verify),
+                verify_allowlist=list(args.verify_allowlist or []),
+                verify_timeout_ceiling_s=args.verify_timeout_ceiling,
             )
             return
         # No enrolled entries in the host registry: fall through to the legacy
@@ -4250,6 +4276,15 @@ def _cli_edge(argv: list[str]) -> None:
     if args.allow_destructive:
         caps.allow_destructive = True
         caps.allowed_tools = caps.allowed_tools | {"delete_file", "move_file"}
+    if args.allow_edge_verify:
+        caps.allow_edge_verify = True
+        caps.allowed_tools = caps.allowed_tools | {"edge_verify", "edge_rollback"}
+    if args.verify_allowlist:
+        caps.verify_allowlist = [
+            str(x).strip() for x in args.verify_allowlist if str(x or "").strip()
+        ]
+    if args.verify_timeout_ceiling is not None:
+        caps.verify_timeout_ceiling_s = max(1, min(900, int(args.verify_timeout_ceiling)))
 
     runner = EdgeRunner(
         args.server,

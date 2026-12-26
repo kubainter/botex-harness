@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import difflib
 import fnmatch
 import json
 import os
@@ -24,6 +25,12 @@ except (ImportError, ValueError):
 __all__ = [
     "ALLOWED_VERIFY_ENV",
     "build_clean_verify_env",
+    "build_isolated_verify_env",
+    "collect_host_diff_for_taint",
+    "match_verify_allowlist",
+    "parse_verify_command",
+    "redact_host_paths",
+    "resolve_pinned_executable",
     "scan_test_taint",
     "append_supervisor_ledger",
     "run_external_verify",
@@ -138,6 +145,440 @@ def build_clean_verify_env(
     clean["BOTEX_DISABLE_DOTENV"] = "1"
     clean["PYTHONDONTWRITEBYTECODE"] = "1"
     return clean
+
+
+_SHELL_META_RE = re.compile(r"(?:[;|&`<>^%]|\$\(|\r|\n)")
+_SYSTEM_PATH_DIRS_POSIX = ("/usr/local/bin", "/usr/bin", "/bin")
+_WIN_DIRECT_EXE_EXTS = (".exe", ".com")
+_WIN_FORBIDDEN_SCRIPT_EXTS = frozenset(
+    {".cmd", ".bat", ".vbs", ".vbe", ".js", ".jse", ".ps1", ".wsf", ".wsh", ".msc"}
+)
+
+
+def parse_verify_command(command: str | Sequence[str]) -> list[str]:
+    """Parse a verify command into canonical argv tokens, rejecting shell syntax."""
+    if isinstance(command, str):
+        raw = command.strip()
+        if not raw or raw.lower() == "none":
+            raise ValueError("verify command is empty")
+        if _SHELL_META_RE.search(raw):
+            raise ValueError("shell metacharacters are forbidden in verify_command")
+        argv = _split_verify_command(raw)
+    else:
+        argv = [str(tok) for tok in command if str(tok)]
+        for tok in argv:
+            if _SHELL_META_RE.search(tok):
+                raise ValueError("shell metacharacters are forbidden in verify_command")
+    if not argv:
+        raise ValueError("verify command is empty")
+    return argv
+
+
+def match_verify_allowlist(
+    argv: Sequence[str],
+    allowlist: Sequence[str],
+) -> Optional[list[str]]:
+    """Return the matched allowlist token prefix or None (exact token-sequence match)."""
+    if not argv or not allowlist:
+        return None
+    for entry in allowlist:
+        try:
+            prefix = parse_verify_command(str(entry))
+        except ValueError:
+            continue
+        if len(argv) < len(prefix):
+            continue
+        matched = True
+        for idx, expected in enumerate(prefix):
+            actual = argv[idx]
+            if idx == 0 and sys.platform == "win32":
+                if actual.lower() != expected.lower():
+                    matched = False
+                    break
+            elif actual != expected:
+                matched = False
+                break
+        if matched:
+            return prefix
+    return None
+
+
+def _is_within_root(candidate: Path, root: Path) -> bool:
+    try:
+        candidate.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _minimal_host_path(
+    workspace_root: Path,
+    base_env: Optional[Mapping[str, str]] = None,
+) -> str:
+    """Build a host-controlled PATH excluding '.' and workspace-local shims."""
+    source_env = os.environ if base_env is None else base_env
+    candidates: list[str] = []
+    py_dir = Path(sys.executable).resolve().parent
+    if not _is_within_root(py_dir, workspace_root):
+        candidates.append(str(py_dir))
+    if sys.platform == "win32":
+        sys_root = Path(str(source_env.get("SYSTEMROOT") or r"C:\Windows"))
+        candidates.extend([str(sys_root / "System32"), str(sys_root)])
+    else:
+        candidates.extend(_SYSTEM_PATH_DIRS_POSIX)
+    raw_path = str(source_env.get("PATH") or "")
+    for seg in raw_path.split(os.pathsep):
+        seg_clean = seg.strip()
+        if not seg_clean or seg_clean in (".", "./"):
+            continue
+        seg_path = Path(seg_clean).expanduser()
+        if not seg_path.is_absolute():
+            continue
+        try:
+            if _is_within_root(seg_path, workspace_root):
+                continue
+        except OSError:
+            continue
+        candidates.append(str(seg_path))
+    seen: set[str] = set()
+    deduped: list[str] = []
+    for item in candidates:
+        key = item.lower() if sys.platform == "win32" else item
+        if key not in seen:
+            seen.add(key)
+            deduped.append(item)
+    return os.pathsep.join(deduped)
+
+
+def _is_direct_executable(candidate: Path) -> bool:
+    """Return True only for direct host binaries (never Windows batch/script shims)."""
+    if not candidate.is_file():
+        return False
+    if sys.platform == "win32":
+        suf = candidate.suffix.lower()
+        if suf in _WIN_FORBIDDEN_SCRIPT_EXTS:
+            return False
+        return suf in _WIN_DIRECT_EXE_EXTS
+    return os.access(str(candidate), os.X_OK)
+
+
+def _which_no_curdir(exe_token: str, search_path: str) -> Optional[Path]:
+    """Resolve ``exe_token`` strictly from explicit absolute PATH directories (never cwd)."""
+    raw_name = str(exe_token or "").strip()
+    if not raw_name:
+        return None
+    for seg in str(search_path or "").split(os.pathsep):
+        seg_clean = seg.strip()
+        if not seg_clean or seg_clean in (".", "./"):
+            continue
+        seg_dir = Path(seg_clean)
+        if not seg_dir.is_absolute() or not seg_dir.is_dir():
+            continue
+        if sys.platform == "win32":
+            lower_name = raw_name.lower()
+            if any(lower_name.endswith(ext) for ext in _WIN_FORBIDDEN_SCRIPT_EXTS):
+                return None
+            if any(lower_name.endswith(ext) for ext in _WIN_DIRECT_EXE_EXTS):
+                cands = [seg_dir / raw_name]
+            else:
+                cands = [seg_dir / f"{raw_name}{ext}" for ext in _WIN_DIRECT_EXE_EXTS]
+            for cand in cands:
+                if _is_direct_executable(cand):
+                    return cand.resolve()
+        else:
+            cand = seg_dir / raw_name
+            if _is_direct_executable(cand):
+                return cand.resolve()
+    return None
+
+
+def resolve_pinned_executable(
+    exe_token: str,
+    workspace_root: Path | str,
+    *,
+    path_env: Optional[str] = None,
+) -> Path:
+    """Resolve ``exe_token`` to an absolute host binary strictly outside ``workspace_root``."""
+    raw = str(exe_token or "").strip()
+    if not raw:
+        raise ValueError("empty executable token")
+    ws_root = Path(workspace_root).expanduser().resolve()
+    if "/" in raw or "\\" in raw:
+        cand = Path(raw)
+        if not cand.is_absolute():
+            raise ValueError(f"relative executable path rejected: {raw}")
+        resolved = cand.resolve()
+        if not _is_direct_executable(resolved):
+            raise ValueError(f"executable not found or disallowed type: {raw}")
+        if _is_within_root(resolved, ws_root):
+            raise ValueError(f"workspace-local executable rejected: {raw}")
+        return resolved
+
+    search_path = path_env if path_env is not None else _minimal_host_path(ws_root)
+    resolved = _which_no_curdir(raw, search_path)
+    if resolved is None:
+        raise ValueError(f"executable not found on host PATH (or disallowed type): {raw}")
+    if _is_within_root(resolved, ws_root):
+        raise ValueError(f"workspace-local shim rejected: {raw}")
+    return resolved
+
+
+def build_isolated_verify_env(
+    workspace_root: Path | str,
+    isolated_home: Path | str,
+    *,
+    base_env: Optional[Mapping[str, str]] = None,
+) -> dict[str, str]:
+    """Defense-in-depth verify env with isolated HOME/config dirs and minimal host PATH."""
+    ws_resolved = Path(workspace_root).expanduser().resolve()
+    home_resolved = Path(isolated_home).expanduser().resolve()
+    source_env = os.environ if base_env is None else base_env
+    clean: dict[str, str] = {}
+    for key in (
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "SSL_CERT_FILE",
+        "REQUESTS_CA_BUNDLE",
+        "LANG",
+        "LC_ALL",
+        "TERM",
+    ):
+        val = source_env.get(key)
+        if val is not None and str(val) != "":
+            clean[key] = str(val)
+    if sys.platform == "win32":
+        clean.setdefault("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+
+    home_str = str(home_resolved)
+    tmp_dir = home_resolved / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    clean["HOME"] = home_str
+    clean["USERPROFILE"] = home_str
+    clean["XDG_CONFIG_HOME"] = str(home_resolved / "config")
+    clean["XDG_CACHE_HOME"] = str(home_resolved / "cache")
+    clean["APPDATA"] = str(home_resolved / "appdata")
+    clean["LOCALAPPDATA"] = str(home_resolved / "localappdata")
+    clean["TEMP"] = str(tmp_dir)
+    clean["TMP"] = str(tmp_dir)
+    clean["PATH"] = _minimal_host_path(ws_resolved, base_env=source_env)
+
+    pp_parts = [str(ws_resolved)]
+    ws_src = ws_resolved / "src"
+    if ws_src.is_dir():
+        pp_parts.append(str(ws_src))
+    clean["PYTHONPATH"] = os.pathsep.join(pp_parts)
+    clean["BOTEX_DISABLE_DOTENV"] = "1"
+    clean["PYTHONDONTWRITEBYTECODE"] = "1"
+    return clean
+
+
+def redact_host_paths(
+    text: str,
+    workspace_root: Path | str,
+    *,
+    extra_roots: Sequence[Path | str] = (),
+) -> str:
+    """Redact host-absolute workspace/home/temp prefixes before returning text to Cloud."""
+    out = str(text or "")
+    if not out:
+        return out
+    replacements: list[tuple[str, str]] = [
+        (str(Path(workspace_root).expanduser().resolve()), "<workspace>"),
+        (str(Path.home().expanduser().resolve()), "<home>"),
+    ]
+    for extra in extra_roots:
+        if extra:
+            replacements.append((str(Path(extra).expanduser().resolve()), "<tmp>"))
+    # Replace longest prefixes first so nested paths (e.g. workspace inside home) match first.
+    replacements.sort(key=lambda item: len(item[0]), reverse=True)
+    flags = re.IGNORECASE if sys.platform == "win32" else 0
+    for raw_prefix, token in replacements:
+        variants = {raw_prefix, raw_prefix.replace("\\", "/"), raw_prefix.replace("/", "\\")}
+        for variant in sorted(variants, key=len, reverse=True):
+            if len(variant) < 3:
+                continue
+            out = re.sub(re.escape(variant), token, out, flags=flags)
+    return out
+
+
+def collect_host_diff_for_taint(
+    workspace_root: Path | str,
+    *,
+    task_id: str = "",
+) -> tuple[bool, str, list[str]]:
+    """Collect host-authoritative diff evidence for ``scan_test_taint``.
+
+    Returns ``(available, diff_text, changed_files)``. Fails closed
+    (``available=False``) when git fails/is corrupt, or when any mutated
+    file/snapshot is unreadable or exceeds the diff size cap.
+    """
+    ws_root = Path(workspace_root).expanduser().resolve()
+    if (ws_root / ".git").exists():
+        try:
+            wt_check = subprocess.run(
+                ["git", "-C", str(ws_root), "rev-parse", "--is-inside-work-tree"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+            if wt_check.returncode != 0 or wt_check.stdout.strip().lower() != "true":
+                return False, "", []
+            head_check = subprocess.run(
+                ["git", "-C", str(ws_root), "rev-parse", "--verify", "HEAD"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+            if head_check.returncode != 0:
+                return False, "", []
+            diff_res = subprocess.run(
+                ["git", "-C", str(ws_root), "diff", "HEAD"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            status_res = subprocess.run(
+                ["git", "-C", str(ws_root), "status", "--porcelain", "-z"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False, "", []
+        if diff_res.returncode != 0 or status_res.returncode != 0:
+            return False, "", []
+
+        files: list[str] = []
+        untracked: list[str] = []
+        tokens = status_res.stdout.split("\0")
+        idx = 0
+        while idx < len(tokens):
+            entry = tokens[idx]
+            idx += 1
+            if len(entry) < 4:
+                continue
+            code = entry[:2]
+            rel_path = entry[3:]
+            if code[0] in ("R", "C") or code[1] in ("R", "C"):
+                # -z format emits the source path as the following NUL token
+                idx += 1
+            if code == "??":
+                files.append(rel_path)
+                untracked.append(rel_path)
+            else:
+                files.append(rel_path)
+
+        diff_text = diff_res.stdout
+        for rel in untracked:
+            norm_rel = _normalize_rel_path(rel)
+            if not norm_rel:
+                continue
+            raw_cand = ws_root / rel
+            try:
+                if raw_cand.is_symlink() or not raw_cand.is_file():
+                    continue
+                cand = raw_cand.resolve()
+                cand.relative_to(ws_root)
+                if cand.stat().st_size > 256 * 1024:
+                    return False, "", []
+                content = cand.read_text(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                return False, "", []
+            lines = content.splitlines()
+            diff_text += (
+                f"diff --git a/{norm_rel} b/{norm_rel}\n"
+                "new file mode 100644\n"
+                "--- /dev/null\n"
+                f"+++ b/{norm_rel}\n"
+                f"@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{ln}\n" for ln in lines)
+            )
+        return True, diff_text, files
+
+    clean_tid = str(task_id or "").strip()
+    if not clean_tid:
+        return False, "", []
+
+    try:
+        from botex.tools.patch_engine import snapshot_manager
+    except (ImportError, ValueError):
+        return False, "", []
+
+    task_dir = snapshot_manager._task_dir(clean_tid)
+    if not task_dir.is_dir():
+        return False, "", []
+
+    chunks: list[str] = []
+    files = []
+    seen: set[str] = set()
+    for marker in sorted(task_dir.glob("*.created")):
+        try:
+            target = Path(marker.read_text(encoding="utf-8").strip()).resolve()
+            rel = target.relative_to(ws_root).as_posix()
+        except (OSError, ValueError):
+            return False, "", []
+        if rel in seen:
+            continue
+        seen.add(rel)
+        files.append(rel)
+        if target.is_file():
+            try:
+                if target.stat().st_size > 256 * 1024:
+                    return False, "", []
+                new_lines = target.read_text(encoding="utf-8", errors="replace").splitlines(
+                    keepends=True
+                )
+            except OSError:
+                return False, "", []
+            chunks.append(
+                f"diff --git a/{rel} b/{rel}\nnew file mode 100644\n"
+                + "".join(
+                    difflib.unified_diff([], new_lines, fromfile="/dev/null", tofile=f"b/{rel}")
+                )
+            )
+    for meta in sorted(task_dir.glob("*.meta")):
+        try:
+            target = Path(meta.read_text(encoding="utf-8").strip()).resolve()
+            rel = target.relative_to(ws_root).as_posix()
+        except (OSError, ValueError):
+            return False, "", []
+        if rel in seen:
+            continue
+        seen.add(rel)
+        files.append(rel)
+        backup = task_dir / meta.stem
+        try:
+            if not backup.is_file() or backup.stat().st_size > 256 * 1024:
+                return False, "", []
+            old_lines = backup.read_text(encoding="utf-8", errors="replace").splitlines(
+                keepends=True
+            )
+            if target.is_file():
+                if target.stat().st_size > 256 * 1024:
+                    return False, "", []
+                new_lines = target.read_text(encoding="utf-8", errors="replace").splitlines(
+                    keepends=True
+                )
+            else:
+                new_lines = []
+        except OSError:
+            return False, "", []
+        chunks.append(
+            f"diff --git a/{rel} b/{rel}\n"
+            + "".join(
+                difflib.unified_diff(old_lines, new_lines, fromfile=f"a/{rel}", tofile=f"b/{rel}")
+            )
+        )
+    return True, "".join(chunks), files
 
 
 def _normalize_rel_path(raw: str) -> str:
