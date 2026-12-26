@@ -647,6 +647,52 @@ function route(method, pathname, query, body, res) {
       return json(res, 200, { ok: true, order: { ...o } })
     }
   }
+  if (method === 'GET' && pathname === '/api/swarm/channels/related') {
+    const topic = (query.get('topic') || '').trim().toLowerCase()
+    const matchedChannels = topic
+      ? MOCK_CHANNELS.filter(
+          (c) =>
+            c.name.toLowerCase().includes(topic) ||
+            c.topic.toLowerCase().includes(topic) ||
+            c.channel_id.toLowerCase().includes(topic)
+        )
+      : []
+    const matchedVault = topic
+      ? MEMORY.filter(
+          (m) =>
+            m.title.toLowerCase().includes(topic) ||
+            m.content.toLowerCase().includes(topic)
+        )
+          .slice(0, 5)
+          .map((m) => ({
+            memory_id: m.memory_id,
+            title: m.title,
+            kind: m.kind,
+            snippet: m.content.slice(0, 120)
+          }))
+      : []
+    return json(res, 200, {
+      ok: true,
+      topic: query.get('topic') || '',
+      channels: matchedChannels,
+      vault: matchedVault,
+      count: matchedChannels.length + matchedVault.length
+    })
+  }
+  const finalizeChannelMatch = pathname.match(/^\/api\/swarm\/channels\/([^/]+)\/finalize$/)
+  if (method === 'POST' && finalizeChannelMatch) {
+    const channelId = decodeURIComponent(finalizeChannelMatch[1])
+    const ch = MOCK_CHANNELS.find((c) => c.channel_id === channelId)
+    if (!ch) return json(res, 404, { detail: `Channel '${channelId}' not found.` })
+    if (ch.status === 'closed' && ch.memory_id) {
+      return json(res, 200, { ok: true, channel_id: channelId, memory_id: ch.memory_id, status: 'closed', already: true })
+    }
+    ch.status = 'closed'
+    ch.memory_id = ch.memory_id || `mem_fin_${channelId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)}`
+    ch.closed_at = iso(0)
+    ch.updated_at = ch.closed_at
+    return json(res, 200, { ok: true, channel_id: channelId, memory_id: ch.memory_id, status: 'closed', already: false })
+  }
   if (method === 'GET' && pathname === '/api/swarm/watch/policy') return json(res, 200, { ok: true, policy: WATCH_POLICY })
   if (method === 'PUT' && pathname === '/api/swarm/watch/policy') {
     for (const [k, v] of Object.entries(body || {})) {
@@ -697,6 +743,33 @@ function route(method, pathname, query, body, res) {
   if (method === 'POST' && pathname === '/api/chat') return streamChat(res, body)
   return json(res, 404, { detail: `mock-unimplemented: ${method} ${pathname}${query.size ? '?' + query : ''}` })
 }
+
+const MOCK_CHANNELS = [
+  {
+    channel_id: 'coord-deploy',
+    name: 'Deployment coordination',
+    topic: 'Oracle VPS deploy & health verification',
+    participants: ['sentinel', 'curator-nightly'],
+    acl_mode: 'participants',
+    created_by: 'operator',
+    created_at: iso(3600e3 * 6),
+    updated_at: iso(1800e3),
+    status: 'open'
+  },
+  {
+    channel_id: 'arena-memory-freshness',
+    name: 'Memory freshness review',
+    topic: 'Recency decay and note expiry policy',
+    participants: ['curator-nightly'],
+    acl_mode: 'open',
+    created_by: 'operator',
+    created_at: iso(86400e3 * 2),
+    updated_at: iso(3600e3 * 4),
+    status: 'closed',
+    memory_id: 'mem_a7b9e1',
+    closed_at: iso(3600e3 * 4)
+  }
+]
 
 const WORKSPACE_FREEZES = [
   {

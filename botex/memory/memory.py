@@ -104,6 +104,21 @@ VALID_STATUSES = frozenset(_VALID_STATUSES_MAP.keys())
 # noise, so admission needs >=2 distinct matched tokens — a lone match only
 # passes when the token is not a common stop-word.
 _RECALL_MIN_COVERAGE = 2
+_CONTEXT_DECAY_STALE_DAYS = 90.0
+_CONTEXT_DECAY_RAMP_DAYS = 180.0
+_CONTEXT_DECAY_FLOOR = 0.70
+_RECENCY_DECAY_PROTECTED_TAGS = frozenset(
+    {
+        "human",
+        "human-curated",
+        "frozen",
+        "pinned",
+        "swarm-constitution",
+        "curator-beacon",
+        "operator",
+        "curator",
+    }
+)
 _RECALL_STOP_TOKENS = frozenset(
     {
         "the",
@@ -225,6 +240,30 @@ def _parse_timestamp_safe(raw: Any) -> Optional[datetime]:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def _context_recency_multiplier(
+    entry: Dict[str, Any], *, now_dt: Optional[datetime] = None
+) -> float:
+    """Gentle bounded recency multiplier (1.0 -> 0.70 after 90d) for unprotected context notes."""
+    if str(entry.get("kind") or "").lower() != "context":
+        return 1.0
+    if bool(entry.get("compiled_truth")):
+        return 1.0
+    raw_tags = entry.get("tags") or []
+    for tag in raw_tags:
+        norm_tag = str(tag or "").strip().lstrip("#").lower()
+        if norm_tag in _RECENCY_DECAY_PROTECTED_TAGS:
+            return 1.0
+    entry_dt = _parse_timestamp_safe(entry.get("timestamp") or "")
+    if entry_dt is None:
+        return 1.0
+    ref_dt = now_dt if now_dt is not None else datetime.now(timezone.utc)
+    age_days = (ref_dt - entry_dt).total_seconds() / 86400.0
+    if age_days <= _CONTEXT_DECAY_STALE_DAYS:
+        return 1.0
+    progress = min(1.0, (age_days - _CONTEXT_DECAY_STALE_DAYS) / _CONTEXT_DECAY_RAMP_DAYS)
+    return max(_CONTEXT_DECAY_FLOOR, 1.0 - (1.0 - _CONTEXT_DECAY_FLOOR) * progress)
 
 
 # Regex for extracting Obsidian-style wikilinks [[target]] or [[target|display]]
@@ -1716,19 +1755,24 @@ def search_memory(
                         continue
 
         # Sort: if query produced FTS/graph candidates, order by fused
-        # Reciprocal Rank Fusion score; otherwise newest first
+        # Reciprocal Rank Fusion score with gentle >90d decay on unprotected
+        # context notes; otherwise newest first.
         if fts_candidates or activation_candidates:
-            fused_order = {
-                mid: pos
-                for pos, (mid, _score) in enumerate(
-                    reciprocal_rank_fusion(fts_candidates, activation_candidates)
-                )
-            }
+            fused_scores = dict(reciprocal_rank_fusion(fts_candidates, activation_candidates))
+            now_utc = datetime.now(timezone.utc)
+
+            def _effective_score(entry: Dict[str, Any]) -> float:
+                base = fused_scores.get(entry["id"], 0.0)
+                if base <= 0.0:
+                    return 0.0
+                return base * _context_recency_multiplier(entry, now_dt=now_utc)
+
             results.sort(
                 key=lambda r: (
-                    fused_order.get(r["id"], 9999),
+                    _effective_score(r),
                     r.get("timestamp", ""),
-                )
+                ),
+                reverse=True,
             )
         else:
             results.sort(key=lambda r: r.get("timestamp", ""), reverse=True)

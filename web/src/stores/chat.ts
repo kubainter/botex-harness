@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 import { wsManager } from '../api/ws'
 import type {
   ChatMessage,
@@ -67,9 +67,8 @@ export const useChatStore = defineStore('chat', () => {
   const isLoadingModels = ref<boolean>(false)
   // True when /api/models was served from an expired provider-metadata cache
   // (both the idle warmup and the lazy refresh failed — egress degradation).
-  // TODO(PWA): render a stale badge in the model selector and auto-refresh the
-  // catalog on a 400 model-not-found error — state is wired, UI pending.
   const catalogStale = ref<boolean>(false)
+  let catalogRefreshedForSend = false
   const workspaceDir = ref<string>('.')
   const pendingTaskDraft = ref<string>('')
   const errorMessage = ref<string | null>(null)
@@ -365,7 +364,8 @@ export const useChatStore = defineStore('chat', () => {
       finishStreaming()
     } else if (chunk.type === 'error' && chunk.error) {
       errorMessage.value = chunk.error
-      if (chunk.code === 'model_not_found') {
+      if (chunk.code === 'model_not_found' && !catalogRefreshedForSend) {
+        catalogRefreshedForSend = true
         void fetchCatalogModels(true)
       }
       finishStreaming()
@@ -380,6 +380,12 @@ export const useChatStore = defineStore('chat', () => {
     } else if (chunk.message) {
       appendChunkToLastAssistant(chunk.message)
     }
+  }
+
+  function isModelNotFoundApiError(err: unknown): boolean {
+    if (!(err instanceof ApiError) || err.status !== 400) return false
+    const detail = `${err.detail || ''} ${err.message || ''}`
+    return /model[_ -]?not[_ -]?found|unknown model|invalid model/i.test(detail)
   }
 
   async function runSseFallback(promptText: string) {
@@ -399,6 +405,10 @@ export const useChatStore = defineStore('chat', () => {
       )
     } catch (err: any) {
       errorMessage.value = err?.message || 'Failed to stream response'
+      if (isModelNotFoundApiError(err) && !catalogRefreshedForSend) {
+        catalogRefreshedForSend = true
+        void fetchCatalogModels(true)
+      }
     } finally {
       finishStreaming()
     }
@@ -408,6 +418,7 @@ export const useChatStore = defineStore('chat', () => {
     const promptText = text.trim()
     if (!promptText || isStreaming.value) return
 
+    catalogRefreshedForSend = false
     errorMessage.value = null
     lastSentMessage.value = promptText
     const userMsg: ChatMessage = {

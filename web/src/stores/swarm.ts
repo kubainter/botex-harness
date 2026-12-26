@@ -135,6 +135,7 @@ export const useSwarmStore = defineStore('swarm', () => {
   const loadingChannels = ref<boolean>(false)
   const loadingMessages = ref<boolean>(false)
   const postingMessage = ref<boolean>(false)
+  const finalizingChannelId = ref<string | null>(null)
   const channelError = ref<string | null>(null)
   const realtimeStatus = ref<ConnectionStatus>('DISCONNECTED')
   let realtimeCleanup: (() => void) | null = null
@@ -820,6 +821,37 @@ export const useSwarmStore = defineStore('swarm', () => {
     }
   }
 
+  async function finalizeChannel(
+    channelId: string
+  ): Promise<ActionResult & { memoryId?: string; already?: boolean }> {
+    finalizingChannelId.value = channelId
+    channelError.value = null
+    try {
+      const res = await api.finalizeChannel(channelId)
+      if (!res.ok) {
+        const message = res.error || ''
+        if (message) channelError.value = message
+        return { ok: false, message }
+      }
+      const idx = channels.value.findIndex((c) => c.channel_id === channelId)
+      if (idx >= 0) {
+        const existing = channels.value[idx]
+        channels.value[idx] = {
+          ...existing,
+          status: res.status ?? 'closed',
+          memory_id: res.memory_id ?? existing.memory_id
+        }
+      }
+      return { ok: true, memoryId: res.memory_id, already: res.already }
+    } catch (e) {
+      const message = errorMessage(e)
+      channelError.value = message
+      return { ok: false, message }
+    } finally {
+      finalizingChannelId.value = null
+    }
+  }
+
   // --- Realtime push reconciliation -----------------------------------------
 
   // Mirror of the supervisor WorkOrder FSM's terminal statuses: once terminal,
@@ -926,6 +958,32 @@ export const useSwarmStore = defineStore('swarm', () => {
         }
         break
       }
+      case 'channel_update': {
+        const cid = event.channel_id ?? event.channel?.channel_id
+        if (!cid) break
+        const idx = channels.value.findIndex((c) => c.channel_id === cid)
+        if (idx >= 0) {
+          const existing = channels.value[idx]
+          const ch = event.channel
+          channels.value[idx] = {
+            ...existing,
+            ...(ch?.name !== undefined ? { name: ch.name } : {}),
+            ...(ch?.topic !== undefined ? { topic: ch.topic } : {}),
+            ...(ch?.updated_at !== undefined ? { updated_at: ch.updated_at } : {}),
+            ...(ch?.status !== undefined ? { status: ch.status } : {}),
+            ...(ch?.memory_id !== undefined ? { memory_id: ch.memory_id } : {}),
+            ...(ch?.summary !== undefined ? { summary: ch.summary } : {}),
+            ...(ch?.conclusion !== undefined ? { conclusion: ch.conclusion } : {}),
+            ...(ch?.closed_at !== undefined ? { closed_at: ch.closed_at } : {}),
+            ...(event.status !== undefined ? { status: event.status } : {}),
+            ...(event.memory_id !== undefined ? { memory_id: event.memory_id } : {}),
+            ...(event.summary !== undefined ? { summary: event.summary } : {}),
+            ...(event.conclusion !== undefined ? { conclusion: event.conclusion } : {}),
+            ...(event.closed_at !== undefined ? { closed_at: event.closed_at } : {})
+          }
+        }
+        break
+      }
       case 'host_workspaces_update':
       case 'host_workspace_update': {
         if (!event.host_id) break
@@ -970,7 +1028,11 @@ export const useSwarmStore = defineStore('swarm', () => {
     const offEvents = wsManager.onSwarmEvent(applyRealtimeEvent)
     const offFallback = wsManager.onChunk((chunk) => {
       const rawType = (chunk as { type?: string } | null)?.type
-      if (rawType === 'host_workspaces_update' || rawType === 'work_order_event') {
+      if (
+        rawType === 'host_workspaces_update' ||
+        rawType === 'work_order_event' ||
+        rawType === 'channel_update'
+      ) {
         applyRealtimeEvent(chunk as unknown as SwarmRealtimeEvent)
       }
     })
@@ -1047,6 +1109,7 @@ export const useSwarmStore = defineStore('swarm', () => {
     loadingChannels,
     loadingMessages,
     postingMessage,
+    finalizingChannelId,
     channelError,
     realtimeStatus,
     fetchChannels,
@@ -1054,6 +1117,7 @@ export const useSwarmStore = defineStore('swarm', () => {
     selectChannel,
     fetchChannelMessages,
     postChannelMessage,
+    finalizeChannel,
     applyRealtimeEvent,
     handleSwarmEvent,
     initRealtime,

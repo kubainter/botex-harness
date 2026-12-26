@@ -18,10 +18,13 @@ import contextvars
 import copy
 import fnmatch
 import json
+import logging
 import os
 import re
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
+
+logger = logging.getLogger(__name__)
 
 # Context variable holding the authenticated MCP client's provenance ("<agent>@<host>")
 # populated by server_cloud.py from X-Agent-Id / X-Host headers on SSE/message requests.
@@ -1235,6 +1238,65 @@ def resolve_model(model: str = "", profile: str = "", provider: str = "") -> str
     return legacy.get(profile) or legacy.get("default") or "openrouter/auto"
 
 
+def _filter_policy_safe_fallbacks(
+    candidates: list[str],
+    *,
+    provider_name: str,
+    provider_cfg: Optional[Dict[str, Any]],
+    allow_non_zdr: bool = False,
+) -> list[str]:
+    """Enforce provider `:free` and ZDR gates on configured fallback candidates."""
+    if not candidates:
+        return []
+    pname = str(provider_name or "").strip().lower()
+    pcfg = provider_cfg if isinstance(provider_cfg, dict) else {}
+    require_free = pname == "openrouter-free" or pcfg.get("require_free") is True
+
+    check_zdr_fn = None
+    if not allow_non_zdr:
+        try:
+            from botex.tools.security import (
+                check_model_zdr as _check_model_zdr,
+            )
+            from botex.tools.security import (
+                zdr_enforced as _zdr_enforced,
+            )
+        except (ImportError, ValueError):
+            from security import (  # type: ignore[no-redef]
+                check_model_zdr as _check_model_zdr,
+            )
+            from security import (
+                zdr_enforced as _zdr_enforced,
+            )
+
+        if _zdr_enforced(pcfg, allow_non_zdr=False):
+            check_zdr_fn = _check_model_zdr
+
+    safe: list[str] = []
+    for cand in candidates:
+        cand_str = str(cand or "").strip()
+        if not cand_str:
+            continue
+        if require_free and not cand_str.lower().endswith(":free"):
+            logger.warning(
+                "Dropping non-free fallback candidate %r for provider %s",
+                cand_str,
+                pname,
+            )
+            continue
+        if check_zdr_fn is not None:
+            zdr_ok, _reason = check_zdr_fn(cand_str, pcfg, allow_non_zdr=False)
+            if not zdr_ok:
+                logger.warning(
+                    "Dropping non-ZDR fallback candidate %r for provider %s",
+                    cand_str,
+                    pname,
+                )
+                continue
+        safe.append(cand_str)
+    return safe
+
+
 def resolve_model_candidates(
     model: str = "",
     profile: str = "",
@@ -1243,13 +1305,15 @@ def resolve_model_candidates(
     require_tools: bool = False,
     catalog: Optional[Any] = None,
     denylist_filter: Optional[Any] = None,
+    allow_non_zdr: bool = False,
 ) -> list[str]:
     """Resolve the primary model plus configured failover models, pruned by denylist.
 
     Preserves 100% backward compatibility with all callers using positional args.
     If an explicit `model` is provided, candidate list starts as [model];
     otherwise starts with [primary] + failovers for `profile`.
-    Applies `DenylistFilter` (exact, glob, regex across global, provider, profile)
+    Applies policy gates (`:free` / ZDR) to configured fallbacks and
+    `DenylistFilter` (exact, glob, regex across global, provider, profile)
     to prune blocked models.
     """
     cfg = load_config()
@@ -1267,7 +1331,13 @@ def resolve_model_candidates(
         configured = (pcfg.get("model_fallbacks", {}) if pcfg else {}).get(profile, [])
         if isinstance(configured, str):
             configured = [configured]
-        raw_candidates = list(dict.fromkeys([primary] + [m for m in configured if m]))
+        safe_fallbacks = _filter_policy_safe_fallbacks(
+            [m for m in configured if m],
+            provider_name=_pname,
+            provider_cfg=pcfg,
+            allow_non_zdr=allow_non_zdr,
+        )
+        raw_candidates = list(dict.fromkeys([primary] + safe_fallbacks))
 
     if denylist_filter is None:
         try:
@@ -1392,6 +1462,8 @@ def resolve_pinned_fallback_candidates(
     provider: str,
     profile: str,
     pinned_model: str,
+    *,
+    allow_non_zdr: bool = False,
 ) -> list[str]:
     """Same-provider sibling candidates for a pinned-model chain (WS1).
 
@@ -1419,6 +1491,12 @@ def resolve_pinned_fallback_candidates(
     configured = fallbacks.get(eff_profile) or fallbacks.get("default") or []
     if isinstance(configured, str):
         configured = [configured]
+    configured = _filter_policy_safe_fallbacks(
+        [str(m) for m in configured if m],
+        provider_name=prov_name,
+        provider_cfg=pcfg,
+        allow_non_zdr=allow_non_zdr,
+    )
     pinned_norm = _normalize_model_for_provider(pinned, prov_name, bool(pname.strip()))
     pinned_key = pinned_norm.strip().lower()
 
@@ -1482,6 +1560,7 @@ def resolve_task_model_candidates(
     catalog: Optional[Any] = None,
     denylist_filter: Optional[Any] = None,
     static_resolver: Optional[Callable] = None,
+    allow_non_zdr: bool = False,
 ) -> Dict[str, Any]:
     """Resolve the full execution chain: static head + optional dynamic tail.
 
@@ -1506,6 +1585,8 @@ def resolve_task_model_candidates(
         static_kwargs["catalog"] = catalog
     if denylist_filter is not None:
         static_kwargs["denylist_filter"] = denylist_filter
+    if allow_non_zdr:
+        static_kwargs["allow_non_zdr"] = True
     static_list = resolver(model, profile, provider, **static_kwargs)
 
     def _static_payload(mode: str, state: str) -> Dict[str, Any]:

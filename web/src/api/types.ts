@@ -1192,6 +1192,34 @@ export interface ChannelMessagePayload {
   operator_override?: boolean
 }
 
+export interface RelatedChannelVaultHit {
+  memory_id: string
+  id?: string
+  title?: string
+  kind?: string
+  snippet?: string
+  project?: string
+  summary?: string
+}
+
+export interface ChannelRelatedResponse {
+  ok: boolean
+  topic: string
+  channels: SwarmChannelInfo[]
+  vault: RelatedChannelVaultHit[]
+  count: number
+}
+
+export interface ChannelFinalizeResponse {
+  ok: boolean
+  channel_id: string
+  memory_id?: string
+  status?: string
+  already?: boolean
+  fallback?: boolean
+  error?: string
+}
+
 export type SwarmRealtimeEvent =
   | { type: 'bot_status'; slug?: string; status?: string; bot?: BotInfo }
   | { type: 'host_harness_update'; host_id?: string; harnesses?: HostHarnessInfo[]; last_seen?: string }
@@ -1207,6 +1235,16 @@ export type SwarmRealtimeEvent =
       order?: WorkOrderInfo
     }
   | { type: 'channel_message'; channel_id?: string; message?: ChannelMessageInfo }
+  | {
+      type: 'channel_update'
+      channel_id?: string
+      status?: string
+      memory_id?: string
+      summary?: string
+      conclusion?: string
+      closed_at?: string
+      channel?: SwarmChannelInfo
+    }
   | {
       type: 'host_workspace_update'
       host_id?: string
