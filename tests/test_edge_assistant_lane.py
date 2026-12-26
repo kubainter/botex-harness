@@ -780,3 +780,161 @@ def test_lane_eval_cpu_offload_above_half_forces_keep_shadow() -> None:
     assert conv["cpu_offload_rate"] == 0.6
     assert conv["recommendation"] == REC_KEEP_SHADOW
     assert "cpu_offload 60%" in format_report(res)
+
+
+def test_health_probe_residency_http_ollama_and_llamacpp(monkeypatch) -> None:
+    import botex.edge.assistant_lane as lane_mod
+
+    responses: Dict[str, Any] = {}
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: Any = None) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self) -> Any:
+            return self._payload
+
+    class _FakeAsyncClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "_FakeAsyncClient":
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def get(self, url: str) -> _FakeResp:
+            res = responses[url]
+            if isinstance(res, Exception):
+                raise res
+            return res
+
+    class _FakeHttpx:
+        AsyncClient = _FakeAsyncClient
+        Timeout = staticmethod(lambda *a, **kw: None)
+
+    monkeypatch.setattr(lane_mod, "httpx", _FakeHttpx)
+
+    async def _run() -> None:
+        # Ollama: :latest normalization + partial CPU offload (size_vram < size)
+        responses["http://127.0.0.1:11434/api/ps"] = _FakeResp(
+            200,
+            {
+                "models": [
+                    {
+                        "name": "qwen3:8b:latest",
+                        "model": "qwen3:8b:latest",
+                        "size": 8_000_000_000,
+                        "size_vram": 5_000_000_000,
+                    }
+                ]
+            },
+        )
+        probe = HealthProbeCache(ttl_s=30.0)
+        assert await probe.residency("http://127.0.0.1:11434/v1", "ollama", "qwen3:8b") == (
+            True,
+            True,
+        )
+
+        # Ollama: model absent -> cold
+        probe.invalidate()
+        assert await probe.residency("http://127.0.0.1:11434/v1", "ollama", "other:7b") == (
+            False,
+            False,
+        )
+
+        # Ollama: HTTP 500 -> unknown (None)
+        responses["http://127.0.0.1:11434/api/ps"] = _FakeResp(500, {})
+        probe.invalidate()
+        assert await probe.residency("http://127.0.0.1:11434/v1", "ollama", "qwen3:8b") == (
+            None,
+            False,
+        )
+
+        # llama.cpp: 200 -> warm, 503 -> cold, network error -> unknown
+        responses["http://127.0.0.1:8080/health"] = _FakeResp(200, {"status": "ok"})
+        probe.invalidate()
+        assert await probe.residency("http://127.0.0.1:8080/v1", "llamacpp", "local") == (
+            True,
+            False,
+        )
+
+        responses["http://127.0.0.1:8080/health"] = _FakeResp(503, {"status": "loading"})
+        probe.invalidate()
+        assert await probe.residency("http://127.0.0.1:8080/v1", "llamacpp", "local") == (
+            False,
+            False,
+        )
+
+        responses["http://127.0.0.1:8080/health"] = RuntimeError("conn refused")
+        probe.invalidate()
+        assert await probe.residency("http://127.0.0.1:8080/v1", "llamacpp", "local") == (
+            None,
+            False,
+        )
+
+    asyncio.run(_run())
+
+
+def test_cooldown_short_circuits_without_probing_and_unknown_omits_offload() -> None:
+    now = [100.0]
+    probe_calls = 0
+
+    def _probe() -> bool:
+        nonlocal probe_calls
+        probe_calls += 1
+        return True
+
+    async def _timeout_local(*args: Any, **kwargs: Any):
+        raise asyncio.TimeoutError()
+        yield ""
+
+    spans: List[Dict[str, Any]] = []
+    cfg = LocalLaneConfig(
+        mode="active",
+        provider="ollama",
+        model="qwen3:8b",
+        cooldown_s=60.0,
+        cooldown_after_failures=2,
+    )
+    router = AssistantLaneRouter(
+        cfg,
+        probe_cache=HealthProbeCache(
+            ttl_s=30.0,
+            clock=lambda: now[0],
+            probe_fn=_probe,
+            residency_fn=lambda _m: (None, False),
+        ),
+        local_stream_fn=_timeout_local,
+        span_recorder=lambda **kw: spans.append(kw) or kw,
+        clock=lambda: now[0],
+    )
+
+    async def _run() -> None:
+        # 2 consecutive pre-delta timeouts -> enters cooldown (each invalidates probe cache)
+        await _collect(
+            router.stream_turn(
+                {"text": "t1", "intent_kind": "CONVERSATION"}, cloud_stream_fn=_cloud_ok
+            )
+        )
+        await _collect(
+            router.stream_turn(
+                {"text": "t2", "intent_kind": "CONVERSATION"}, cloud_stream_fn=_cloud_ok
+            )
+        )
+        calls_before_cooldown = probe_calls
+        # Turn 3 during cooldown must NOT call probe_fn again even though cache was invalidated
+        evs = await _collect(
+            router.stream_turn(
+                {"text": "t3", "intent_kind": "CONVERSATION"}, cloud_stream_fn=_cloud_ok
+            )
+        )
+        assert probe_calls == calls_before_cooldown
+        done = [e for e in evs if e["event"] == "done"][-1]
+        assert done["data"]["escalated_reason"] == "local_cooldown"
+
+    asyncio.run(_run())
+    # Unknown residency (warm=None) should never record local_cpu_offload=False
+    assert all(s.get("local_cpu_offload") is None for s in spans)

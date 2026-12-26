@@ -482,3 +482,79 @@ def test_on_rate_reply_emits_telemetry_once_per_turn_and_rejects_empty(
     # Second rating for same turn_id -> False, no extra emission
     assert app._on_rate_reply("up") is False
     assert len(emitted) == 1
+
+
+def test_handle_utterance_and_text_followup_propagate_turn_id_for_rating(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import threading
+
+    swarm_home = _seed_daemon(tmp_path)
+    chat_payloads: list[dict[str, Any]] = []
+
+    def _chat_transport(
+        method: str, path: str, body: dict[str, Any], headers: dict[str, str]
+    ) -> tuple[int, dict[str, Any]]:
+        if path == "/assistant/chat":
+            chat_payloads.append(dict(body))
+            return 200, {"ok": True, "reply": "Wszystko działa poprawnie.", "model": "cloud"}
+        return 200, {"ok": True}
+
+    app = BotexEarsApp(
+        recorder=_FakeRecorder([0.1]),
+        stt=_FakeSTT(
+            STTResult(
+                text="jak się masz dzisiaj",
+                language="pl",
+                duration_s=0.6,
+                confidence=0.95,
+            )
+        ),
+        router=VoiceIntentRouter(
+            swarm_home=swarm_home,
+            transport=_chat_transport,
+            resource_probe=lambda: ResourceCheck(saturated=False, detail="ok"),
+        ),
+        osd=_FakeOSD(),
+        tts=_FakeTTS(),
+        tray=_FakeTray(),
+        swarm_home=swarm_home,
+    )
+
+    emitted: list[dict[str, Any]] = []
+
+    class _SyncThread:
+        def __init__(self, target=None, kwargs=None, daemon=True):
+            self._target = target
+            self._kwargs = kwargs or {}
+
+        def start(self) -> None:
+            if self._target is not None:
+                self._target(**self._kwargs)
+
+    monkeypatch.setattr(threading, "Thread", _SyncThread)
+    monkeypatch.setattr(app, "_emit_voice_telemetry", lambda **kw: emitted.append(kw))
+
+    # 1) Voice utterance path via PTT_RELEASE
+    app.handle_trigger_event(TriggerEvent(kind=TriggerKind.PTT_PRESS, timestamp_s=1.0))
+    outcome = app.handle_trigger_event(
+        TriggerEvent(kind=TriggerKind.PTT_RELEASE, timestamp_s=1.6, hold_duration_s=0.6)
+    )
+    assert outcome is not None and outcome.status == "answered"
+    assert len(chat_payloads) == 1
+    tid1 = chat_payloads[0].get("turn_id", "")
+    assert len(tid1) == 16
+    assert app._last_turn_id == tid1
+    assert app._on_rate_reply("up") is True
+    assert any(e.get("feedback") == "up" and e.get("turn_id") == tid1 for e in emitted)
+
+    # 2) Typed HUD follow-up path gets a fresh turn_id
+    outcome2 = app.submit_text_followup("a jak wczoraj?")
+    assert outcome2 is not None and outcome2.status == "answered"
+    assert len(chat_payloads) == 2
+    tid2 = chat_payloads[1].get("turn_id", "")
+    assert len(tid2) == 16
+    assert tid2 != tid1
+    assert app._last_turn_id == tid2
+    assert app._on_rate_reply("down") is True
+    assert any(e.get("feedback") == "down" and e.get("turn_id") == tid2 for e in emitted)

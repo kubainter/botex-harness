@@ -802,12 +802,16 @@ class BotexEarsApp:
                     body=preview,
                 )
             )
+        turn_id = secrets.token_hex(8)
         intent, outcome = self.router.process(
             stt_res,
             foreground_window_title=fg_title,
             workspace_id=self._workspace_id,
             workspace_is_git=self._workspace_is_git,
+            turn_id=turn_id,
         )
+        if intent.kind != IntentKind.REJECTED:
+            self._last_turn_id = turn_id
         self.last_intent = intent
         self.last_outcome = outcome
         self._present_outcome(intent, outcome)
@@ -832,11 +836,14 @@ class BotexEarsApp:
             language_probability=1.0,
         )
         fg_title = self._foreground_title_fn()
+        turn_id = secrets.token_hex(8)
+        self._last_turn_id = turn_id
         intent, outcome = self.router.process(
             synth_stt,
             foreground_window_title=fg_title,
             workspace_id=self._workspace_id,
             workspace_is_git=self._workspace_is_git,
+            turn_id=turn_id,
         )
         self.last_intent = intent
         self.last_outcome = outcome
@@ -1753,13 +1760,19 @@ def cli_ears(argv: list[str]) -> int:
         from botex.voice.lane_eval import evaluate_voice_traces, format_report, load_voice_rows
 
         eval_days = 7
-        if "--eval-days" in argv:
-            idx = argv.index("--eval-days")
-            if idx + 1 < len(argv):
+        for i, arg in enumerate(argv):
+            if arg == "--eval-days" and i + 1 < len(argv):
                 try:
-                    eval_days = max(0, int(argv[idx + 1]))
+                    eval_days = max(0, int(argv[i + 1]))
                 except ValueError:
                     eval_days = 7
+                break
+            if arg.startswith("--eval-days="):
+                try:
+                    eval_days = max(0, int(arg.split("=", 1)[1]))
+                except ValueError:
+                    eval_days = 7
+                break
         ledger_path = analytics_file().with_suffix(".jsonl")
         rows = load_voice_rows(ledger_path, since_days=eval_days)
         result = evaluate_voice_traces(rows)

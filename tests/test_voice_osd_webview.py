@@ -649,3 +649,42 @@ def test_serialize_card_ratable_and_active_rating_reset():
     osd.post_card(OSDContractCard(state=VoiceEventName.LISTENING, title="Mic"))
     osd.drain_once()
     assert osd._active_rating == ""
+
+    # Non-assistant DISPATCHED cards must not expose reply rating buttons
+    digest_card = OSDContractCard(
+        state=VoiceEventName.DISPATCHED,
+        title="Poranny skrót",
+        body="Podsumowanie poranne.",
+        mode_label="local",
+        sticky=True,
+        dismissible=True,
+    )
+    research_card = OSDContractCard(
+        state=VoiceEventName.DISPATCHED,
+        title="Deep Research",
+        body="Wynik badań.",
+        mode_label="research",
+        sticky=True,
+        dismissible=True,
+    )
+    mcp_card = OSDContractCard(
+        state=VoiceEventName.DISPATCHED,
+        title="MCP Tool Executed",
+        body="Wykonano narzędzie.",
+        mode_label="mcp",
+        order_id="mcp_1",
+        sticky=True,
+        dismissible=True,
+    )
+    voice_reply_card = OSDContractCard(
+        state=VoiceEventName.DISPATCHED,
+        title="BoteX Assistant",
+        body="Odpowiedź głosowa.",
+        mode_label="voice",
+        streaming=False,
+        dismissible=True,
+    )
+    assert json.loads(WebViewOSD._serialize_card(digest_card))["ratable"] is False
+    assert json.loads(WebViewOSD._serialize_card(research_card))["ratable"] is False
+    assert json.loads(WebViewOSD._serialize_card(mcp_card))["ratable"] is False
+    assert json.loads(WebViewOSD._serialize_card(voice_reply_card))["ratable"] is True

@@ -1476,6 +1476,7 @@ class VoiceIntentRouter:
         foreground_window_title: str = "",
         workspace_id: str = "",
         workspace_is_git: bool | None = None,
+        turn_id: str = "",
     ) -> Tuple[Intent, DispatchOutcome]:
         ws_id = str(workspace_id or "").strip() or self._default_workspace_id()
         intent = parse_voice_intent(
@@ -1535,6 +1536,7 @@ class VoiceIntentRouter:
                 intent.raw_transcript_masked,
                 workspace_id=ws_id,
                 locale=locale,
+                turn_id=turn_id,
             )
             if outcome.proposed_draft is not None:
                 return replace(intent, reply_text=reply, draft=outcome.proposed_draft), outcome

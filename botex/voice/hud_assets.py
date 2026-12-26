@@ -498,9 +498,10 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
     var extra = Array.prototype.slice.call(arguments, 1);
     try {{
       if (window.pywebview && window.pywebview.api && typeof window.pywebview.api[method] === "function") {{
-        window.pywebview.api[method].apply(null, extra);
+        return window.pywebview.api[method].apply(null, extra);
       }}
     }} catch (_err) {{}}
+    return undefined;
   }}
 
   let lastReportedMode = "";
@@ -624,6 +625,14 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
     copyBtn.textContent = "Skopiowano";
     window.setTimeout(() => {{ copyBtn.textContent = "Copy"; }}, 1400);
   }});
+  function revertRating() {{
+    upBtn.disabled = false;
+    downBtn.disabled = false;
+    upBtn.classList.remove("active");
+    downBtn.classList.remove("active");
+    upBtn.setAttribute("aria-pressed", "false");
+    downBtn.setAttribute("aria-pressed", "false");
+  }}
   function submitRating(val) {{
     if (upBtn.disabled || downBtn.disabled) return;
     upBtn.disabled = true;
@@ -632,7 +641,14 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
     downBtn.classList.toggle("active", val === "down");
     upBtn.setAttribute("aria-pressed", val === "up" ? "true" : "false");
     downBtn.setAttribute("aria-pressed", val === "down" ? "true" : "false");
-    callApi("rate_reply", val);
+    const res = callApi("rate_reply", val);
+    if (res === false) {{
+      revertRating();
+    }} else if (res && typeof res.then === "function") {{
+      res.then((ok) => {{
+        if (ok === false) revertRating();
+      }}).catch(() => {{ revertRating(); }});
+    }}
   }}
   upBtn.addEventListener("click", () => submitRating("up"));
   downBtn.addEventListener("click", () => submitRating("down"));

@@ -884,12 +884,17 @@ class WebViewOSD:
         rated: str = "",
     ) -> str:
         is_sticky = bool(card.sticky or should_card_stay_sticky(card, pinned=pinned))
+        mode_norm = str(card.mode_label or "").strip().lower()
+        meta = card.metadata if isinstance(card.metadata, dict) else {}
         ratable = (
             not bool(card.streaming)
             and not bool(card.show_actions)
             and card.state is VoiceEventName.DISPATCHED
             and bool(str(card.body or "").strip())
             and (bool(card.dismissible) or is_sticky)
+            and not str(card.order_id or "").strip()
+            and mode_norm in ("", "voice")
+            and not bool(meta.get("swarm_watch"))
         )
         norm_rated = _RATE_VALUES.get(str(rated or "").strip().lower(), "")
         return json.dumps(

@@ -716,9 +716,10 @@ class AssistantLaneRouter:
                     if self._lane_state == LANE_STATE_WARMING
                     else None
                 )
-                warm, cpu_offload = await self.probe.residency(
+                warm, offload_flag = await self.probe.residency(
                     base_url, self.config.provider, model_id, ttl_s=res_ttl
                 )
+                cpu_offload = offload_flag if warm is True else None
                 if self.config.require_warm and warm is False:
                     self._enter_warming()
                     shadow_escalated = "model_cold"
@@ -795,11 +796,10 @@ class AssistantLaneRouter:
 
         if mode == "active" and eligible:
             base_url = self.config.resolved_base_url()
-            healthy = await self.probe.is_healthy(base_url, self.config.provider)
-            if not healthy:
-                escalated_reason = "probe_unhealthy"
-            elif self._in_cooldown():
+            if self._in_cooldown():
                 escalated_reason = "local_cooldown"
+            elif not await self.probe.is_healthy(base_url, self.config.provider):
+                escalated_reason = "probe_unhealthy"
             else:
                 model_id = self._effective_model()
                 res_ttl = (
@@ -807,9 +807,10 @@ class AssistantLaneRouter:
                     if self._lane_state == LANE_STATE_WARMING
                     else None
                 )
-                warm, cpu_offload = await self.probe.residency(
+                warm, offload_flag = await self.probe.residency(
                     base_url, self.config.provider, model_id, ttl_s=res_ttl
                 )
+                reported_offload: Optional[bool] = offload_flag if warm is True else None
                 if self.config.require_warm and warm is False:
                     self._enter_warming()
                     escalated_reason = "model_cold"
@@ -854,7 +855,7 @@ class AssistantLaneRouter:
                             tier="local",
                             local_model=model_id,
                             ttfb_ms=ttfb_ms,
-                            local_cpu_offload=cpu_offload,
+                            local_cpu_offload=reported_offload,
                             turn_id=turn_id,
                         )
                         yield {
@@ -883,7 +884,7 @@ class AssistantLaneRouter:
                                 local_model=model_id,
                                 ttfb_ms=ttfb_ms,
                                 escalated_reason="pre_delta_timeout" if not emitted_any else "",
-                                local_cpu_offload=cpu_offload,
+                                local_cpu_offload=reported_offload,
                                 turn_id=turn_id,
                             )
                             yield {
@@ -906,7 +907,7 @@ class AssistantLaneRouter:
                                 tier="local",
                                 local_model=model_id,
                                 ttfb_ms=ttfb_ms,
-                                local_cpu_offload=cpu_offload,
+                                local_cpu_offload=reported_offload,
                                 turn_id=turn_id,
                             )
                             yield {
@@ -972,7 +973,7 @@ class AssistantLaneRouter:
                 cloud_chunks.append(str(data["delta"]))
             if kind == "done":
                 cloud_reply = str(data.get("reply") or "".join(cloud_chunks))
-                if cloud_reply:
+                if cloud_reply and data.get("ok", True):
                     self._append_session_turn(session_id, text, cloud_reply, "cloud")
                 data.setdefault("tier", "cloud")
                 data.setdefault("local_model", "")
