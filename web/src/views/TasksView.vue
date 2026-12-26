@@ -1042,7 +1042,19 @@
       :busy="reconcilingOrders"
       @close="reconcileCandidates = []"
       @confirm="confirmReconcileOrders"
-    />
+    >
+      <ul
+        v-if="reconcileCandidates.length > 0"
+        class="mt-3 max-h-40 space-y-1 overflow-y-auto rounded-lg border border-botex-800 bg-botex-950 p-2.5 font-mono text-xs text-slate-200 tabular-nums"
+      >
+        <li v-for="cid in reconcileCandidates.slice(0, 10)" :key="cid" class="truncate">
+          {{ cid }}
+        </li>
+        <li v-if="reconcileCandidates.length > 10" class="text-slate-400">
+          {{ t('orders.reconcile.more').replace('{count}', String(reconcileCandidates.length - 10)) }}
+        </li>
+      </ul>
+    </ConfirmDialog>
 
     <!-- Delete Backlog Item Confirmation -->
     <ConfirmDialog
@@ -1333,7 +1345,10 @@ async function confirmPromoteBacklog(): Promise<void> {
 }
 
 function openPromotedOrder(orderId: string): void {
-  activeTab.value = 'orders'
+  if (activeTab.value !== 'orders') {
+    preserveMobileDetailOnTabChange = true
+    activeTab.value = 'orders'
+  }
   void selectOrder(orderId)
   mobileDetailOpen.value = true
 }
@@ -1529,15 +1544,24 @@ function applyDeepLink(): void {
   if (route.view !== 'tasks') return
   const params = parseHashQuery(route.query, ['order', 'task', 'backlog'])
   if (params.order) {
-    activeTab.value = 'orders'
+    if (activeTab.value !== 'orders') {
+      preserveMobileDetailOnTabChange = true
+      activeTab.value = 'orders'
+    }
     void selectOrder(params.order)
     mobileDetailOpen.value = true
   } else if (params.backlog) {
-    activeTab.value = 'backlog'
+    if (activeTab.value !== 'backlog') {
+      preserveMobileDetailOnTabChange = true
+      activeTab.value = 'backlog'
+    }
     selectedBacklogId.value = params.backlog
     mobileDetailOpen.value = true
   } else if (params.task) {
-    activeTab.value = 'tasks'
+    if (activeTab.value !== 'tasks') {
+      preserveMobileDetailOnTabChange = true
+      activeTab.value = 'tasks'
+    }
     selectTask(params.task)
     mobileDetailOpen.value = true
   }
@@ -1579,17 +1603,9 @@ const availableRecipes = ref<RecipeInfo[]>([])
 const loadingRecipes = ref<boolean>(false)
 const recipesLoaded = ref<boolean>(false)
 
-const reconcileConfirmBody = computed(() => {
-  const shown = reconcileCandidates.value.slice(0, 10)
-  const extra = reconcileCandidates.value.length - shown.length
-  const idsText =
-    extra > 0
-      ? `${shown.join(', ')} (${t('orders.reconcile.more').replace('{count}', String(extra))})`
-      : shown.join(', ')
-  return t('orders.reconcile.confirm_body')
-    .replace('{count}', String(reconcileCandidates.value.length))
-    .replace('{ids}', idsText)
-})
+const reconcileConfirmBody = computed(() =>
+  t('orders.reconcile.confirm_body').replace('{count}', String(reconcileCandidates.value.length))
+)
 
 async function runOrderTriage(orderId: string): Promise<void> {
   const { [orderId]: _prevErr, ...restErr } = triageErrorByOrder.value
@@ -1622,7 +1638,9 @@ async function previewReconcileOrders(): Promise<void> {
 async function confirmReconcileOrders(): Promise<void> {
   const res = await swarmStore.reconcileWorkOrders({ dry_run: false })
   reconcileCandidates.value = []
-  if (!res.ok || !res.result) return
+  // Backend sets ok: false on partial failure (HTTP 200 with non-empty errors[]),
+  // whereas transport/HTTP errors leave res.result undefined and set swarmStore.error.
+  if (!res.result) return
   const cancelledCount = res.result.cancelled.length
   const errorCount = res.result.errors.length
   reconcileNotice.value =
@@ -1857,8 +1875,14 @@ watch(
   { immediate: true }
 )
 
+let preserveMobileDetailOnTabChange = false
+
 watch(activeTab, (tab) => {
-  mobileDetailOpen.value = false
+  if (preserveMobileDetailOnTabChange) {
+    preserveMobileDetailOnTabChange = false
+  } else {
+    mobileDetailOpen.value = false
+  }
   historyLimit.value = HISTORY_PAGE
   if (tab === 'orders') {
     void swarmStore.fetchHosts()

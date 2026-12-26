@@ -731,20 +731,25 @@ const rapLoading = ref<boolean>(false)
 const rapError = ref<unknown>(null)
 const rapWindowDays = ref<7 | 30 | 90>(30)
 const rapLoadedOnce = ref<boolean>(false)
+let rapFetchSeq = 0
 
 async function fetchRapSheet(): Promise<void> {
+  const seq = ++rapFetchSeq
   rapLoading.value = true
   rapError.value = null
   try {
-    rapSheet.value = await api.getBlackboxRapSheet({
+    const res = await api.getBlackboxRapSheet({
       limit: 25,
       window_days: rapWindowDays.value
     })
+    if (seq !== rapFetchSeq) return
+    rapSheet.value = res
     rapLoadedOnce.value = true
   } catch (e) {
+    if (seq !== rapFetchSeq) return
     rapError.value = e
   } finally {
-    rapLoading.value = false
+    if (seq === rapFetchSeq) rapLoading.value = false
   }
 }
 
