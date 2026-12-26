@@ -34,7 +34,9 @@ __all__ = [
     "list_workspaces",
     "load_workspaces_registry",
     "remove_workspace",
+    "sanitize_caps_overrides",
     "save_workspaces_registry",
+    "set_workspace_caps_overrides",
     "set_workspace_state",
     "to_wire_manifest",
     "validate_workspace_root_realpath",
@@ -298,7 +300,7 @@ def add_workspace(
         "added_at": _now_utc_iso(),
         "source": norm_source,
         "local_admin": bool(local_admin),
-        "caps_overrides": caps_overrides if isinstance(caps_overrides, dict) else {},
+        "caps_overrides": sanitize_caps_overrides(caps_overrides),
     }
     workspaces.append(entry)
     save_workspaces_registry(reg, path=path)
@@ -449,3 +451,50 @@ def to_wire_manifest(
             }
         )
     return manifest
+
+
+_BOOL_CAPS_OVERRIDE_KEYS = frozenset(
+    {"allow_exec", "allow_destructive", "harness_spawn", "allow_edge_verify"}
+)
+_VERIFY_TIMEOUT_MAX_S = 900
+
+
+def sanitize_caps_overrides(raw: Any) -> Dict[str, Any]:
+    """Normalize host-local ``caps_overrides`` (never leaked in wire manifests)."""
+    if not isinstance(raw, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    for key in _BOOL_CAPS_OVERRIDE_KEYS:
+        if key in raw:
+            out[key] = bool(raw[key])
+    if "verify_allowlist" in raw and isinstance(raw["verify_allowlist"], (list, tuple)):
+        out["verify_allowlist"] = [
+            str(item).strip() for item in raw["verify_allowlist"] if str(item or "").strip()
+        ]
+    if "verify_timeout_ceiling_s" in raw and not isinstance(raw["verify_timeout_ceiling_s"], bool):
+        try:
+            out["verify_timeout_ceiling_s"] = max(
+                1, min(_VERIFY_TIMEOUT_MAX_S, int(raw["verify_timeout_ceiling_s"]))
+            )
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def set_workspace_caps_overrides(
+    workspace_id: str,
+    overrides: Dict[str, Any],
+    *,
+    path: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """Merge sanitized ``caps_overrides`` onto an enrolled workspace entry."""
+    reg = load_workspaces_registry(path)
+    idx = _workspace_by_id(reg["workspaces"], workspace_id)
+    if idx is None:
+        raise KeyError(f"Workspace not found: {workspace_id}")
+    entry = reg["workspaces"][idx]
+    merged = dict(entry.get("caps_overrides") or {})
+    merged.update(sanitize_caps_overrides(overrides))
+    entry["caps_overrides"] = merged
+    save_workspaces_registry(reg, path=path)
+    return entry

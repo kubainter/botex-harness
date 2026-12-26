@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 117 Python modules (`server.py` + `botex/`), 174 test files (`tests/`).
+- **Codebase footprint:** 117 Python modules (`server.py` + `botex/`), 175 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -93,10 +93,10 @@ targeted + integration tests.
 | `botex/edge/delegation.py` | `DelegationError`, `EdgeSkillSpec`, `EdgeDelegationPolicy`, `EdgeDelegationHandler`, `validate_params`, `verify_skill_digest` | `test_edge_delegation.py` |
 | `botex/edge/host_os_driver.py` | `SingleInstanceLockError`, `SingleInstanceLock`, `WindowsJobGuard`, `HostOSDriver`, `default_swarm_home`, `kill_posix_process_group`, `+7 more` | `test_edge_runner.py`, `test_host_os_driver.py` |
 | `botex/edge/mcp_assistant.py` | `MCPToolPolicy`, `MCPToolOutcome`, `MCPAssistantService` | `test_edge_mcp_assistant.py` |
-| `botex/edge/runner.py` | `EdgeActiveOrdersStore`, `EdgeOutboxBuffer`, `EdgeCapabilities`, `EdgeRunner`, `EdgeWorkspaceAgent`, `EdgeHostDaemon`, `+10 more` | `test_duplex_voice.py`, `test_edge_brief_sync.py`, `test_edge_cli_daemon.py`, `test_edge_integration.py`, +7 more |
-| `botex/edge/verify_gate.py` | `default_supervisor_ledger_path`, `build_clean_verify_env`, `scan_test_taint`, `append_supervisor_ledger`, `run_external_verify` | `test_verify_gate.py` |
+| `botex/edge/runner.py` | `EdgeActiveOrdersStore`, `EdgeOutboxBuffer`, `EdgeCapabilities`, `EdgeRunner`, `EdgeWorkspaceAgent`, `EdgeHostDaemon`, `+10 more` | `test_duplex_voice.py`, `test_edge_brief_sync.py`, `test_edge_cli_daemon.py`, `test_edge_integration.py`, +8 more |
+| `botex/edge/verify_gate.py` | `default_supervisor_ledger_path`, `build_clean_verify_env`, `parse_verify_command`, `match_verify_allowlist`, `resolve_pinned_executable`, `build_isolated_verify_env`, `+5 more` | `test_edge_verify_handler.py`, `test_verify_gate.py` |
 | `botex/edge/voice_context.py` | `VoiceContextEnvelope`, `normalize_egress_policy`, `load_workspace_briefing`, `build_lane_preamble`, `submit_voice_memory_proposal` | `test_voice_memory_grounding.py` |
-| `botex/edge/workspaces.py` | `get_host_workspaces_path`, `generate_workspace_id`, `generate_daemon_device_id`, `is_opaque_workspace_id`, `is_opaque_host_id`, `load_workspaces_registry`, `+9 more` | `test_edge_cli_daemon.py`, `test_edge_integration.py`, `test_edge_qos_daemon.py`, `test_edge_runner.py`, +2 more |
+| `botex/edge/workspaces.py` | `get_host_workspaces_path`, `generate_workspace_id`, `generate_daemon_device_id`, `is_opaque_workspace_id`, `is_opaque_host_id`, `load_workspaces_registry`, `+11 more` | `test_edge_cli_daemon.py`, `test_edge_integration.py`, `test_edge_qos_daemon.py`, `test_edge_runner.py`, +3 more |
 
 ### `botex.mcp_bridge`
 
@@ -190,9 +190,9 @@ targeted + integration tests.
 |---|---|---|
 | `botex/tools/__init__.py` | — | `test_net_tools_ssrf.py` |
 | `botex/tools/exec_tools.py` | `git_only_allowlist`, `command_policy_error`, `run_command` | `test_botex.py`, `test_context_guard.py`, `test_patch_concurrency.py`, `test_security_hardening.py` |
-| `botex/tools/file_tools.py` | `get_file_outline`, `read_file_lines`, `read_file`, `create_file`, `delete_file`, `move_file`, `+1 more` | `test_botex.py`, `test_patch_concurrency.py` |
+| `botex/tools/file_tools.py` | `get_file_outline`, `read_file_lines`, `read_file`, `create_file`, `delete_file`, `move_file`, `+1 more` | `test_botex.py`, `test_edge_verify_handler.py`, `test_patch_concurrency.py` |
 | `botex/tools/net_tools.py` | `resolve_net_scope`, `read_url`, `fetch_url` | `test_botex.py`, `test_net_tools_ssrf.py` |
-| `botex/tools/patch_engine.py` | `SnapshotManager`, `validate_syntax`, `apply_fuzzy_patch`, `apply_patch` | `test_botex.py`, `test_edge_runner.py`, `test_patch_concurrency.py`, `test_state_checkpoint.py` |
+| `botex/tools/patch_engine.py` | `SnapshotManager`, `validate_syntax`, `apply_fuzzy_patch`, `apply_patch` | `test_botex.py`, `test_edge_runner.py`, `test_edge_verify_handler.py`, `test_patch_concurrency.py`, +1 more |
 | `botex/tools/security.py` | `SecurityError`, `mask_secrets`, `sanitize_error_text`, `exception_evidence`, `coerce_text`, `sanitize_identifier`, `+10 more` | `test_botex.py`, `test_credits_stress.py`, `test_edge_delegation.py`, `test_providers.py`, +8 more |
 | `botex/tools/vision.py` | `validate_image_safety`, `compute_dhash`, `hamming_distance`, `triage_visual_defect` | `test_vision_pipeline.py` |
 
