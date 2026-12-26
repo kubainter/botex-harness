@@ -145,11 +145,21 @@
 
           <!-- Stale catalog warning -->
           <div
-            v-if="catalogStale"
+            v-if="effectiveStale"
+            role="status"
             class="mx-3.5 sm:mx-4 mt-3 px-3 py-2 rounded-lg bg-amber-950/60 border border-amber-500/40 flex items-center gap-2 text-xs text-amber-200"
           >
             <AlertTriangleIcon class="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
             <span class="flex-1">{{ t('models.stale') }}</span>
+            <button
+              type="button"
+              :disabled="isLoading"
+              class="min-h-[44px] lg:min-h-[36px] px-2.5 py-1 rounded-md bg-amber-900/60 hover:bg-amber-800/70 border border-amber-400/40 text-xs font-medium text-amber-100 transition flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+              @click="onRefresh"
+            >
+              <RefreshCwIcon class="w-3.5 h-3.5 shrink-0" :class="{ 'animate-spin': isLoading }" aria-hidden="true" />
+              <span>{{ t('models.refresh') }}</span>
+            </button>
           </div>
 
           <!-- Skeleton Loader when refreshing empty list -->
@@ -391,6 +401,7 @@ const props = withDefaults(
     selectedProvider?: string
     isLoading?: boolean
     catalogStale?: boolean
+    isStale?: boolean
     allowedProviders?: string[]
     excludeProviders?: string[]
   }>(),
@@ -398,10 +409,13 @@ const props = withDefaults(
     selectedProvider: '',
     isLoading: false,
     catalogStale: false,
+    isStale: false,
     allowedProviders: () => [],
     excludeProviders: () => []
   }
 )
+
+const effectiveStale = computed(() => Boolean(props.catalogStale || props.isStale))
 
 const availableModels = computed<CatalogModel[]>(() => {
   return props.models.filter((m) => {
