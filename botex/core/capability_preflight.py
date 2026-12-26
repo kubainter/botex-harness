@@ -123,23 +123,37 @@ def preflight_task_capabilities(
 
     edge_caps = _edge_data(edge_capabilities)
     edge_tools = _edge_allowed_tools(edge_caps) if edge_caps is not None else frozenset()
+    edge_verify_ready = bool(
+        edge_caps is not None
+        and edge_caps.get("allow_edge_verify") is True
+        and "edge_verify" in edge_tools
+        and "edge_rollback" in edge_tools
+    )
     tdd_recipe = str(recipe or "").strip().lower() == "tdd"
     hard_exec = bool(verify_command) or bool(requires_exec) or tdd_recipe
     hard_write = bool(output_path) or tdd_recipe
     required = _required_capabilities(hard_exec=hard_exec, hard_write=hard_write)
 
-    if verify_command and edge_caps is not None:
+    if verify_command and edge_caps is not None and not edge_verify_ready:
         return _failure(
             error_code="edge_verify_unsupported",
             message=(
-                "verify_command is unsupported for edge execution because completion "
-                "verification cannot run against the edge workspace."
+                "verify_command is unsupported for edge execution because the connected edge "
+                "does not advertise allow_edge_verify with edge_verify and edge_rollback."
             ),
             required_capabilities=required,
         )
 
     if verify_command:
-        if not exec_enabled or CAP_EXEC not in caps:
+        if edge_caps is not None and edge_verify_ready:
+            if not exec_enabled:
+                return _failure(
+                    error_code="capability_missing",
+                    message="verify_command requires exec.enabled=true.",
+                    missing_capabilities=("exec",),
+                    required_capabilities=required,
+                )
+        elif not exec_enabled or CAP_EXEC not in caps:
             return _failure(
                 error_code="capability_missing",
                 message="verify_command requires exec.enabled=true and exec capability.",
@@ -159,7 +173,7 @@ def preflight_task_capabilities(
                 failure_kind="security_or_policy_block",
             )
 
-    if requires_exec or tdd_recipe:
+    if requires_exec:
         control_exec_missing = not exec_enabled or CAP_EXEC not in caps
         edge_exec_missing = False
         if edge_caps is not None:
@@ -167,14 +181,41 @@ def preflight_task_capabilities(
                 edge_caps.get("allow_exec") is not True or "run_command" not in edge_tools
             )
         if control_exec_missing or edge_exec_missing:
-            subject = "requires_exec=true" if requires_exec else "recipe 'tdd'"
             if edge_exec_missing and not control_exec_missing:
-                message = f"{subject} requires edge allow_exec=true and the run_command tool."
+                message = (
+                    "requires_exec=true requires edge allow_exec=true and the run_command tool."
+                )
             else:
-                message = f"{subject} requires exec.enabled=true and exec capability."
+                message = "requires_exec=true requires exec.enabled=true and exec capability."
             return _failure(
                 error_code="capability_missing",
                 message=message,
+                missing_capabilities=("exec",),
+                required_capabilities=required,
+            )
+    elif tdd_recipe:
+        if edge_caps is not None:
+            edge_has_general_exec = (
+                edge_caps.get("allow_exec") is True and "run_command" in edge_tools
+            )
+            if edge_verify_ready and exec_enabled:
+                pass  # Decision 2: tdd satisfied via opt-in edge_verify without allow_exec
+            elif edge_has_general_exec and exec_enabled and CAP_EXEC in caps:
+                pass
+            else:
+                return _failure(
+                    error_code="capability_missing",
+                    message=(
+                        "recipe 'tdd' requires edge allow_edge_verify=true (with edge_verify "
+                        "and edge_rollback) or edge allow_exec=true with run_command."
+                    ),
+                    missing_capabilities=("exec",),
+                    required_capabilities=required,
+                )
+        elif not exec_enabled or CAP_EXEC not in caps:
+            return _failure(
+                error_code="capability_missing",
+                message="recipe 'tdd' requires exec.enabled=true and exec capability.",
                 missing_capabilities=("exec",),
                 required_capabilities=required,
             )

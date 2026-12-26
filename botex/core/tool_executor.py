@@ -63,6 +63,15 @@ READ_ONLY_TOOLS = frozenset(
 )
 
 
+def is_remote_edge_executor(tool_executor: Optional[Any]) -> bool:
+    """Return True when ``tool_executor`` routes workspace calls over Edge WSS."""
+    if tool_executor is None:
+        return False
+    return bool(getattr(tool_executor, "is_remote_edge", False)) or (
+        getattr(tool_executor, "_session", None) is not None
+    )
+
+
 def _load_worker_bridge() -> Any:
     """Return ``botex.memory.worker_bridge``, imported on first use rather than
     at module import: the bridge must never make this module (and with it every

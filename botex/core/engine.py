@@ -155,6 +155,7 @@ try:
         LocalToolExecutor,
         ToolExecutor,
         edge_executor_capability_ceiling,
+        is_remote_edge_executor,
     )
 except (ImportError, ValueError):
     from analytics import (
@@ -274,6 +275,7 @@ except (ImportError, ValueError):
         LocalToolExecutor,
         ToolExecutor,
         edge_executor_capability_ceiling,
+        is_remote_edge_executor,
     )
 
     from skills import format_skills_prompt_block, triage_skills_for_task
@@ -1276,6 +1278,70 @@ async def _verify_rollback_cleanliness(
     return _manifest_mismatches(manifest, results)
 
 
+async def _run_edge_verify_with_reconnect(
+    tool_executor: Any,
+    *,
+    task_id: str,
+    verify_command: str,
+    workspace_root: Path,
+    lease_token: str,
+    timeout_s: int,
+    max_output_bytes: int,
+    security_state: Dict[str, Any],
+    reconnect_retry_delay_s: float = 1.5,
+) -> Dict[str, Any]:
+    """Dispatch ``edge_verify`` with one idempotent reconnect attach retry."""
+    verify_id = str(uuid.uuid4())
+    payload = {
+        "schema_version": 1,
+        "task_id": task_id,
+        "lease_token": lease_token,
+        "verify_id": verify_id,
+        "command": verify_command,
+        "timeout_s": max(1, min(900, int(timeout_s))),
+        "max_output_bytes": max(1024, min(262_144, int(max_output_bytes))),
+    }
+
+    def _is_transport_disconnect(resp: Any) -> bool:
+        if not isinstance(resp, dict):
+            return True
+        if resp.get("schema_version") == 1 and "status" in resp:
+            return False
+        err = str(resp.get("error") or "").lower()
+        return any(
+            needle in err
+            for needle in ("edge connection closed", "edge dispatch error", "superseded")
+        )
+
+    res = await tool_executor.execute("edge_verify", payload, workspace_root, task_id=task_id)
+    if _is_transport_disconnect(res):
+        if reconnect_retry_delay_s > 0:
+            await asyncio.sleep(reconnect_retry_delay_s)
+        res = await tool_executor.execute("edge_verify", payload, workspace_root, task_id=task_id)
+
+    if not isinstance(res, dict) or res.get("schema_version") != 1:
+        # Unreachable or malformed after retry — process reap is NOT confirmed.
+        security_state["last_edge_verify_reaped"] = False
+        err_msg = str(res.get("error") if isinstance(res, dict) else "Edge verify transport error")
+        return {
+            "ok": False,
+            "status": "error",
+            "exit_code": None,
+            "stdout": "",
+            "stderr": err_msg,
+            "error_code": "edge_verify_disconnected",
+            "process_reaped": False,
+            "verify_id": verify_id,
+        }
+
+    security_state["last_edge_verify_reaped"] = bool(res.get("process_reaped", False))
+    return {
+        **res,
+        "stdout": str(res.get("stdout_tail") or ""),
+        "stderr": str(res.get("stderr_tail") or ""),
+    }
+
+
 async def _rollback_attempt_async(
     task_id: str,
     files_touched,
@@ -1292,20 +1358,53 @@ async def _rollback_attempt_async(
     mutations at all. Coverage is the snapshot registry — the authoritative
     mutation source — not just the caller-visible files_touched set. An
     unverified result durably freezes the workspace (WS4)."""
+    is_edge = is_remote_edge_executor(tool_executor)
     expect = bool(files_touched) or bool(snapshot_manager.mutated_paths(task_id))
     if not expect:
         return None
-    try:
-        snapshot_manager.rollback_task(task_id)
-    except Exception:
-        pass
     security_state = rollback_security_state if isinstance(rollback_security_state, dict) else {}
-    raw_unconfirmed = await _verify_rollback_cleanliness(
-        task_id,
-        workspace_dir,
-        tool_executor=tool_executor,
-        pre_mutation_manifest=security_state.get("pre_mutation_manifest"),
-    )
+    edge_rb_unconfirmed: List[str] = []
+
+    if is_edge:
+        if security_state.get("last_edge_verify_reaped") is False:
+            # Never run blind rollback while an unconfirmed verify process may still be alive.
+            edge_rb_unconfirmed.append("<edge verify process not confirmed reaped>")
+        else:
+            lease_tok = str(security_state.get("edge_lease_token") or "") or uuid.uuid4().hex
+            try:
+                rb_res = await tool_executor.execute(
+                    "edge_rollback",
+                    {"task_id": task_id, "lease_token": lease_tok},
+                    Path(workspace_dir or "."),
+                    task_id=task_id,
+                )
+            except Exception as exc:
+                rb_res = {
+                    "ok": False,
+                    "error_code": f"edge_rollback_exception:{type(exc).__name__}",
+                }
+            if not isinstance(rb_res, dict) or not rb_res.get("ok"):
+                err_code = (
+                    str(rb_res.get("error_code") or rb_res.get("error") or "edge_rollback_failed")
+                    if isinstance(rb_res, dict)
+                    else "edge_rollback_failed"
+                )
+                edge_rb_unconfirmed.append(f"<edge_rollback:{err_code}>")
+    else:
+        try:
+            snapshot_manager.rollback_task(task_id)
+        except Exception:
+            pass
+
+    if edge_rb_unconfirmed:
+        raw_unconfirmed: Any = edge_rb_unconfirmed
+    else:
+        raw_unconfirmed = await _verify_rollback_cleanliness(
+            task_id,
+            workspace_dir,
+            tool_executor=tool_executor,
+            pre_mutation_manifest=security_state.get("pre_mutation_manifest"),
+        )
     if isinstance(raw_unconfirmed, (list, tuple, set)):
         unconfirmed = [str(p) for p in raw_unconfirmed if str(p or "").strip()]
     elif raw_unconfirmed:
@@ -4452,18 +4551,63 @@ async def _run_botex_task_once_impl(
                     verify_attempts += 1
                     verify_cfg = cfg.get("exec", {})
                     exec_ran = True
-                    verification = await run_command(
-                        verify_command,
-                        root_path,
-                        allowlist=verify_cfg.get("allowlist", []),
-                        deny_args=verify_cfg.get("deny_args", []),
-                        timeout_s=int(verify_cfg.get("timeout_s", 120)),
-                        max_output_bytes=int(verify_cfg.get("max_output_bytes", 20000)),
-                    )
+                    if is_remote_edge_executor(active_executor):
+                        edge_lease_tok = str(
+                            security_state.setdefault("edge_lease_token", uuid.uuid4().hex)
+                        )
+                        host_ceil = int(
+                            (
+                                getattr(
+                                    getattr(active_executor, "_session", None), "capabilities", {}
+                                )
+                                or {}
+                            ).get("verify_timeout_ceiling_s", 120)
+                        )
+                        req_timeout = int(verify_cfg.get("timeout_s", 120))
+                        if max_duration_s > 0:
+                            remaining_s = int(max_duration_s - (time.time() - start_time) - 15)
+                        else:
+                            remaining_s = host_ceil
+                        if remaining_s < 1:
+                            verification = {
+                                "ok": False,
+                                "status": "blocked",
+                                "exit_code": None,
+                                "stdout": "",
+                                "stderr": "Remaining task wall-clock budget too low for edge_verify.",
+                                "error_code": "verify_budget_exhausted",
+                                "process_reaped": True,
+                            }
+                            security_state["last_edge_verify_reaped"] = True
+                        else:
+                            eff_timeout = max(1, min(req_timeout, host_ceil, remaining_s))
+                            verification = await _run_edge_verify_with_reconnect(
+                                active_executor,
+                                task_id=task_id,
+                                verify_command=verify_command,
+                                workspace_root=root_path,
+                                lease_token=edge_lease_tok,
+                                timeout_s=eff_timeout,
+                                max_output_bytes=int(verify_cfg.get("max_output_bytes", 20000)),
+                                security_state=security_state,
+                            )
+                    else:
+                        verification = await run_command(
+                            verify_command,
+                            root_path,
+                            allowlist=verify_cfg.get("allowlist", []),
+                            deny_args=verify_cfg.get("deny_args", []),
+                            timeout_s=int(verify_cfg.get("timeout_s", 120)),
+                            max_output_bytes=int(verify_cfg.get("max_output_bytes", 20000)),
+                        )
                     _track_command_outcome(str(verify_command or ""), verification)
+                    verify_blocked_hard = (
+                        is_remote_edge_executor(active_executor)
+                        and verification.get("status") == "blocked"
+                    )
                     if verification.get("ok"):
                         verify_passed = True
-                    elif verify_attempts < 3:
+                    elif verify_attempts < 3 and not verify_blocked_hard:
                         verify_failures += 1
                         ct_out["verify_failures"] = verify_failures
                         messages.append(

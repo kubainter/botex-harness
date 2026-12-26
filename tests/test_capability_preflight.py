@@ -159,3 +159,59 @@ def test_edge_executor_capability_ceiling_identity_and_copy():
 
 def test_readonly_without_hard_requirements_passes():
     assert preflight_task_capabilities(mode="readonly", config=_cfg()).ok
+
+
+def test_edge_verify_truth_table_opt_in_tdd_and_requires_exec():
+    ready_caps = {
+        "allow_exec": False,
+        "allow_edge_verify": True,
+        "allowed_tools": ["apply_patch", "create_file", "edge_verify", "edge_rollback"],
+    }
+    # 1. verify_command allowed when edge_verify_ready (no allow_exec needed)
+    res_ok = preflight_task_capabilities(
+        mode="edit",
+        verify_command="pytest -q",
+        edge_capabilities=ready_caps,
+        config=_cfg(exec_enabled=True),
+    )
+    assert res_ok.ok
+
+    # 2. Missing edge_rollback tool => fails closed edge_verify_unsupported
+    partial_caps = {
+        "allow_edge_verify": True,
+        "allowed_tools": ["apply_patch", "create_file", "edge_verify"],
+    }
+    res_partial = preflight_task_capabilities(
+        mode="edit",
+        verify_command="pytest -q",
+        edge_capabilities=partial_caps,
+        config=_cfg(exec_enabled=True),
+    )
+    assert not res_partial.ok and res_partial.error_code == "edge_verify_unsupported"
+
+    # 3. recipe="tdd" satisfied via opt-in edge_verify without allow_exec (Decision 2)
+    res_tdd = preflight_task_capabilities(
+        mode="edit",
+        recipe="tdd",
+        edge_capabilities=ready_caps,
+        config=_cfg(exec_enabled=True),
+    )
+    assert res_tdd.ok
+
+    # 4. recipe="tdd" without allow_edge_verify or allow_exec => capability_missing: exec
+    res_tdd_fail = preflight_task_capabilities(
+        mode="edit",
+        recipe="tdd",
+        edge_capabilities={"allow_exec": False, "allowed_tools": ["apply_patch", "create_file"]},
+        config=_cfg(exec_enabled=True),
+    )
+    assert not res_tdd_fail.ok and res_tdd_fail.missing_capabilities == ("exec",)
+
+    # 5. requires_exec=True STILL requires allow_exec + run_command (not satisfied by edge_verify)
+    res_req = preflight_task_capabilities(
+        mode="edit",
+        requires_exec=True,
+        edge_capabilities=ready_caps,
+        config=_cfg(exec_enabled=True),
+    )
+    assert not res_req.ok and res_req.missing_capabilities == ("exec",)
