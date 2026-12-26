@@ -1004,7 +1004,7 @@ export const en: Record<string, string> = {
   'orders.reconcile.button': 'Reconcile stale',
   'orders.reconcile.none': 'No stale queued orders found.',
   'orders.reconcile.confirm_title': 'Cancel stale queued orders',
-  'orders.reconcile.confirm_body': 'Cancel {count} stale queued order(s)? Affected IDs: {ids}',
+  'orders.reconcile.confirm_body': 'Cancel {count} stale queued order(s)?',
   'orders.reconcile.more': '+{count} more',
   'orders.reconcile.confirm_btn': 'Cancel stale orders',
   'orders.reconcile.done': 'Cancelled {cancelled} stale order(s).',

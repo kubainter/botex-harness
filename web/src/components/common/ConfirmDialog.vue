@@ -6,7 +6,8 @@
     @close="$emit('close')"
   >
     <div role="alertdialog" aria-modal="true" :aria-label="titleText">
-      <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">{{ body }}</p>
+      <p v-if="body" class="text-xs sm:text-sm text-slate-300 leading-relaxed">{{ body }}</p>
+      <slot />
       <div class="-mx-4 sm:-mx-5 mt-4 px-4 sm:px-5 py-3.5 bg-botex-950/70 border-t border-botex-800 flex items-center justify-end space-x-3">
         <Button
           ref="cancelBtnRef"

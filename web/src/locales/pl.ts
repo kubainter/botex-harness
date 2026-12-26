@@ -1004,7 +1004,7 @@ export const pl: Record<string, string> = {
   'orders.reconcile.button': 'Wyczyść zaległe',
   'orders.reconcile.none': 'Nie znaleziono przeterminowanych zleceń w kolejce.',
   'orders.reconcile.confirm_title': 'Anuluj przeterminowane zlecenia',
-  'orders.reconcile.confirm_body': 'Anulować {count} przeterminowanych zleceń w kolejce? ID: {ids}',
+  'orders.reconcile.confirm_body': 'Anulować {count} przeterminowanych zleceń w kolejce?',
   'orders.reconcile.more': '+{count} więcej',
   'orders.reconcile.confirm_btn': 'Anuluj zaległe',
   'orders.reconcile.done': 'Anulowano {cancelled} przeterminowanych zleceń.',

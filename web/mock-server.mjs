@@ -594,9 +594,6 @@ function route(method, pathname, query, body, res) {
     const actor = body.offender || 'nvidia/nemotron-3-ultra-550b-a55b:free'
     return json(res, 201, { ok: true, incident_id: 'inc_' + randomUUID().slice(0, 6), actor_agent: actor, source: 'operator', reported_by: 'operator_pwa', violation_code: body.violation_code || 'SEC_01', severity: body.severity || 'REJECT' })
   }
-  if (method === 'GET' && pathname === '/api/blackbox/rap-sheet') {
-    return json(res, 200, { ok: true, actor_agent: query.get('actor_agent') || '', workspace_id: '', window_days: 30, total_incidents: 1, counts_by_code: { SEC_01: 1 }, counts_by_severity: { REJECT: 1 }, incidents: [{ incident_id: 'inc_mock000001', actor_agent: 'nvidia/nemotron-3-ultra-550b-a55b:free', reported_by: 'operator_pwa', source: 'operator', violation_code: 'SEC_01', severity: 'REJECT', skill_recipe: 'botex-chat-mode', evidence_snippet: 'mock evidence', enforcement_action: 'PENALTY_LOGGED', workspace_id: '', timestamp: new Date().toISOString() }] })
-  }
   if (method === 'GET' && pathname === '/api/tasks') return json(res, 200, TASKS)
   const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)(\/events|\/cancel)?$/)
   if (taskMatch) {
@@ -624,6 +621,68 @@ function route(method, pathname, query, body, res) {
     if (botSlug) list = list.filter((o) => o.bot_slug === botSlug)
     list = list.slice(0, Math.max(1, Number(query.get('limit') || 100)))
     return json(res, 200, { ok: true, orders: list, count: list.length })
+  }
+  if (method === 'POST' && pathname === '/api/swarm/orders') {
+    const orderId = String(body.order_id || '').trim() || 'wo-' + randomUUID().slice(0, 8)
+    if (WORK_ORDERS.some((x) => x.order_id === orderId)) {
+      return json(res, 409, { detail: `WorkOrder '${orderId}' already exists.` })
+    }
+    const ts = new Date().toISOString()
+    const payload = body.payload && typeof body.payload === 'object' ? body.payload : {}
+    const created = {
+      order_id: orderId,
+      bot_slug: String(body.bot_slug || ''),
+      host_id: body.host_id ? String(body.host_id) : undefined,
+      workspace_id: payload.workspace_id ? String(payload.workspace_id) : undefined,
+      status: String(body.status || 'QUEUED').toUpperCase(),
+      epoch: 0,
+      created_at: ts,
+      updated_at: ts,
+      ...payload,
+    }
+    WORK_ORDERS.unshift(created)
+    return json(res, 201, { ok: true, order_id: created.order_id, status: created.status, epoch: created.epoch })
+  }
+  if (method === 'POST' && pathname === '/api/swarm/orders/reconcile') {
+    const dryRun = body.dry_run !== false
+    const includeAll = Boolean(body.include_all)
+    const candidates = WORK_ORDERS.filter((o) => o.status === 'QUEUED').map((o) => o.order_id)
+    const cancelled = []
+    if (!dryRun) {
+      for (const o of WORK_ORDERS) {
+        if (candidates.includes(o.order_id)) {
+          o.status = 'CANCELLED'
+          o.updated_at = new Date().toISOString()
+          cancelled.push(o.order_id)
+        }
+      }
+    }
+    return json(res, 200, {
+      ok: true,
+      scanned: WORK_ORDERS.length,
+      candidates,
+      cancelled,
+      errors: [],
+      dry_run: dryRun,
+      include_all: includeAll,
+    })
+  }
+  if (method === 'POST' && pathname.startsWith('/api/swarm/orders/') && pathname.endsWith('/triage')) {
+    const orderId = decodeURIComponent(pathname.split('/')[4])
+    const order = WORK_ORDERS.find((o) => o.order_id === orderId)
+    if (!order) return json(res, 404, { detail: 'mock: unknown order' })
+    order.bot_slug = order.bot_slug || 'ops-sentinel'
+    order.updated_at = new Date().toISOString()
+    return json(res, 200, {
+      ok: true,
+      order_id: order.order_id,
+      bot_slug: order.bot_slug,
+      matches: [{ bot_slug: order.bot_slug, score: 0.92 }],
+      decision: 'assign_hold',
+      reason: 'Matched ops-sentinel; awaiting operator dispatch.',
+      resolved_harness: 'botex',
+      order: { ...order },
+    })
   }
   const orderMatch = pathname.match(/^\/api\/swarm\/orders\/([^/]+)(\/(pause|resume|cancel|fence|dispatch))?$/)
   if (orderMatch) {
@@ -768,47 +827,6 @@ function route(method, pathname, query, body, res) {
       counts_by_code: countsByCode,
       counts_by_severity: countsBySeverity,
       incidents: filtered,
-    })
-  }
-  if (method === 'POST' && pathname === '/api/swarm/orders/reconcile') {
-    const dryRun = body.dry_run !== false
-    const includeAll = Boolean(body.include_all)
-    const candidates = WORK_ORDERS.filter((o) => o.status === 'QUEUED').map((o) => o.order_id)
-    const cancelled = []
-    if (!dryRun) {
-      for (const o of WORK_ORDERS) {
-        if (candidates.includes(o.order_id)) {
-          o.status = 'CANCELLED'
-          o.updated_at = new Date().toISOString()
-          cancelled.push(o.order_id)
-        }
-      }
-    }
-    return json(res, 200, {
-      ok: true,
-      scanned: WORK_ORDERS.length,
-      candidates,
-      cancelled,
-      errors: [],
-      dry_run: dryRun,
-      include_all: includeAll,
-    })
-  }
-  if (method === 'POST' && pathname.startsWith('/api/swarm/orders/') && pathname.endsWith('/triage')) {
-    const orderId = decodeURIComponent(pathname.split('/')[4])
-    const order = WORK_ORDERS.find((o) => o.order_id === orderId)
-    if (!order) return json(res, 404, { detail: 'mock: unknown order' })
-    order.bot_slug = order.bot_slug || 'ops-sentinel'
-    order.updated_at = new Date().toISOString()
-    return json(res, 200, {
-      ok: true,
-      order_id: order.order_id,
-      bot_slug: order.bot_slug,
-      matches: [{ bot_slug: order.bot_slug, score: 0.92 }],
-      decision: 'assign_hold',
-      reason: 'Matched ops-sentinel; awaiting operator dispatch.',
-      resolved_harness: 'botex',
-      order: { ...order },
     })
   }
   if (method === 'GET' && pathname === '/api/backlog') {
