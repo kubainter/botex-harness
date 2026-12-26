@@ -141,6 +141,10 @@ def evaluate_voice_traces(
         cancel_turns = 0
         thumbs_up = 0
         thumbs_down = 0
+        model_cold_turns = 0
+        cooldown_turns = 0
+        cpu_offload_true = 0
+        cpu_offload_total = 0
 
         for group in turn_groups:
             has_barge_in = False
@@ -148,6 +152,8 @@ def evaluate_voice_traces(
             has_cancel = False
             has_up = False
             has_down = False
+            has_model_cold = False
+            has_cooldown = False
 
             for r in group:
                 is_shadow = ("shadow_local_ok" in r and r.get("shadow_local_ok") is not None) or (
@@ -172,6 +178,17 @@ def evaluate_voice_traces(
                     if l_ttfb is not None:
                         local_ttfbs.append(l_ttfb)
 
+                if r.get("local_cpu_offload") is not None:
+                    cpu_offload_total += 1
+                    if bool(r.get("local_cpu_offload")):
+                        cpu_offload_true += 1
+
+                esc = str(r.get("escalated_reason") or "").strip().lower()
+                if esc == "model_cold":
+                    has_model_cold = True
+                elif esc == "local_cooldown":
+                    has_cooldown = True
+
                 if bool(r.get("barge_in")):
                     has_barge_in = True
                 fb = str(r.get("feedback") or "").strip().lower()
@@ -194,6 +211,10 @@ def evaluate_voice_traces(
                 thumbs_up += 1
             if has_down:
                 thumbs_down += 1
+            if has_model_cold:
+                model_cold_turns += 1
+            if has_cooldown:
+                cooldown_turns += 1
 
         cloud_p50 = _nearest_rank_percentile(cloud_ttfbs, 50)
         cloud_p95 = _nearest_rank_percentile(cloud_ttfbs, 95)
@@ -203,12 +224,19 @@ def evaluate_voice_traces(
         barge_in_rate = (barge_in_turns / turn_count) if turn_count > 0 else 0.0
         retry_rate = (retry_turns / turn_count) if turn_count > 0 else 0.0
         cancel_rate = (cancel_turns / turn_count) if turn_count > 0 else 0.0
+        model_cold_rate = (model_cold_turns / turn_count) if turn_count > 0 else 0.0
+        cooldown_rate = (cooldown_turns / turn_count) if turn_count > 0 else 0.0
+        cpu_offload_rate: Optional[float] = (
+            (cpu_offload_true / cpu_offload_total) if cpu_offload_total > 0 else None
+        )
 
         thumbs_total = thumbs_up + thumbs_down
         if shadow_total < min_samples:
             recommendation = REC_INSUFFICIENT_DATA
         elif shadow_ok_rate is not None and shadow_ok_rate < 0.95:
             recommendation = REC_LOCAL_UNHEALTHY
+        elif cpu_offload_rate is not None and cpu_offload_rate > 0.5:
+            recommendation = REC_KEEP_SHADOW
         elif (
             local_p95 is not None
             and cloud_p95 is not None
@@ -231,6 +259,11 @@ def evaluate_voice_traces(
             "barge_in_rate": round(barge_in_rate, 4),
             "retry_rate": round(retry_rate, 4),
             "cancel_rate": round(cancel_rate, 4),
+            "model_cold_rate": round(model_cold_rate, 4),
+            "cooldown_rate": round(cooldown_rate, 4),
+            "cpu_offload_rate": (
+                round(cpu_offload_rate, 4) if cpu_offload_rate is not None else None
+            ),
             "thumbs_up": thumbs_up,
             "thumbs_down": thumbs_down,
             "recommendation": recommendation,
@@ -300,6 +333,11 @@ def format_report(result: Mapping[str, Any], *, locale: str = "pl") -> str:
             summary_lines.append(
                 f"{intent}: {rec} (local p95 {_fmt_ms(stats.get('local_ttfb_p95'))} "
                 f"vs cloud p95 {_fmt_ms(stats.get('cloud_ttfb_p95'))}, ok {ok_str})"
+            )
+            summary_lines.append(
+                f"  {intent} signals: cold {_fmt_pct(stats.get('model_cold_rate'))}, "
+                f"cooldown {_fmt_pct(stats.get('cooldown_rate'))}, "
+                f"cpu_offload {_fmt_pct(stats.get('cpu_offload_rate'))}"
             )
         lines.append("")
         lines.extend(summary_lines)

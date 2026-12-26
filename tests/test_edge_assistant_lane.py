@@ -271,3 +271,512 @@ def test_privacy_record_voice_span_and_thin_voice_client_ast(tmp_path: Path, mon
                 assert not node.module.startswith("botex.providers"), (
                     f"{py_file} imports from {node.module}"
                 )
+
+
+def test_active_cold_model_routes_to_cloud_and_enters_warming() -> None:
+    spans: List[Dict[str, Any]] = []
+    local_calls = 0
+    prewarm_calls: List[tuple[str, str, str]] = []
+    probe = HealthProbeCache(
+        probe_fn=lambda: True,
+        residency_fn=lambda _m: (False, False),
+    )
+
+    async def _local_stream(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        nonlocal local_calls
+        local_calls += 1
+        yield "never"
+
+    async def _run() -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        router = AssistantLaneRouter(
+            LocalLaneConfig(mode="active", provider="ollama", model="qwen3:8b"),
+            probe_cache=probe,
+            local_stream_fn=_local_stream,
+            span_recorder=lambda **kw: spans.append(kw) or kw,
+            prewarm_fn=lambda u, m, ka: prewarm_calls.append((u, m, ka)),
+        )
+        events = await _collect(
+            router.stream_turn(
+                {"text": "hej", "intent_kind": "CONVERSATION"},
+                cloud_stream_fn=lambda: _cloud_ok("cloud-warm-handoff"),
+            )
+        )
+        if router._prewarm_tasks:
+            await asyncio.gather(*list(router._prewarm_tasks))
+        return events, router.lane_state()
+
+    events, state = asyncio.run(_run())
+    assert local_calls == 0
+    assert events[-1]["data"]["tier"] == "cloud"
+    assert events[-1]["data"]["escalated_reason"] == "model_cold"
+    assert spans[-1]["escalated_reason"] == "model_cold"
+    assert state["state"] == "warming"
+    assert len(prewarm_calls) == 1
+
+
+def test_warmup_handoff_end_to_end_switches_back_to_local() -> None:
+    now = [100.0]
+    warm_flag = [False]
+    spans: List[Dict[str, Any]] = []
+    prewarm_calls: List[str] = []
+    prewarm_gate = asyncio.Event()
+
+    probe = HealthProbeCache(
+        ttl_s=30.0,
+        clock=lambda: now[0],
+        probe_fn=lambda: True,
+        residency_fn=lambda _m: (warm_flag[0], False),
+    )
+
+    async def _local_ok(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        yield "local-ready"
+
+    async def _slow_prewarm(_url: str, model: str, _ka: str) -> None:
+        prewarm_calls.append(model)
+        await prewarm_gate.wait()
+
+    async def _run() -> None:
+        router = AssistantLaneRouter(
+            LocalLaneConfig(
+                mode="active",
+                provider="ollama",
+                model="qwen3:8b",
+                warming_probe_ttl_s=5.0,
+            ),
+            probe_cache=probe,
+            local_stream_fn=_local_ok,
+            span_recorder=lambda **kw: spans.append(kw) or kw,
+            clock=lambda: now[0],
+            prewarm_fn=_slow_prewarm,
+        )
+        # Turn 1: cold -> Cloud + spawns 1 pre-warm
+        ev1 = await _collect(
+            router.stream_turn(
+                {"text": "tura 1", "intent_kind": "CONVERSATION"},
+                cloud_stream_fn=lambda: _cloud_ok("cloud-1"),
+            )
+        )
+        assert ev1[-1]["data"]["tier"] == "cloud"
+        assert router.lane_state()["state"] == "warming"
+        assert router.lane_state()["prewarm_in_flight"] is True
+
+        # Turn 2: still cold, pre-warm still in flight -> Cloud, no second pre-warm
+        now[0] += 1.0
+        ev2 = await _collect(
+            router.stream_turn(
+                {"text": "tura 2", "intent_kind": "CONVERSATION"},
+                cloud_stream_fn=lambda: _cloud_ok("cloud-2"),
+            )
+        )
+        assert ev2[-1]["data"]["tier"] == "cloud"
+        await asyncio.sleep(0)
+        assert len(prewarm_calls) == 1
+
+        # Finish pre-warm, advance past warming_probe_ttl_s, model now warm
+        warm_flag[0] = True
+        prewarm_gate.set()
+        if router._prewarm_tasks:
+            await asyncio.gather(*list(router._prewarm_tasks))
+        now[0] += 6.0
+
+        ev3 = await _collect(
+            router.stream_turn(
+                {"text": "tura 3", "intent_kind": "CONVERSATION"},
+                cloud_stream_fn=lambda: _cloud_ok("cloud-3"),
+            )
+        )
+        assert ev3[-1]["data"]["tier"] == "local"
+        assert ev3[-1]["data"]["reply"] == "local-ready"
+        assert router.lane_state()["state"] == "ready"
+
+    asyncio.run(_run())
+
+
+def test_cooldown_after_consecutive_failures_and_recovery() -> None:
+    now = [1000.0]
+    fail_local = [True]
+    local_attempts = [0]
+    spans: List[Dict[str, Any]] = []
+
+    probe = HealthProbeCache(
+        ttl_s=30.0,
+        clock=lambda: now[0],
+        probe_fn=lambda: True,
+        residency_fn=lambda _m: (True, False),
+    )
+
+    async def _flaky_local(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        local_attempts[0] += 1
+        if fail_local[0]:
+            await asyncio.sleep(0.2)
+        yield "recovered-local"
+
+    async def _run() -> None:
+        router = AssistantLaneRouter(
+            LocalLaneConfig(
+                mode="active",
+                provider="ollama",
+                model="qwen3:8b",
+                first_token_timeout_s=0.03,
+                cooldown_s=60.0,
+                cooldown_after_failures=2,
+            ),
+            probe_cache=probe,
+            local_stream_fn=_flaky_local,
+            span_recorder=lambda **kw: spans.append(kw) or kw,
+            clock=lambda: now[0],
+        )
+        # 2 consecutive timeouts -> cooldown
+        for _ in range(2):
+            ev = await _collect(
+                router.stream_turn(
+                    {"text": "hej", "intent_kind": "CONVERSATION"},
+                    cloud_stream_fn=lambda: _cloud_ok("cloud"),
+                )
+            )
+            assert ev[-1]["data"]["tier"] == "cloud"
+            assert ev[-1]["data"]["escalated_reason"] == "pre_delta_timeout"
+
+        assert router.lane_state()["state"] == "cooldown"
+        attempts_before_cd = local_attempts[0]
+
+        # During cooldown: Cloud immediately, no local attempt
+        now[0] += 10.0
+        ev_cd = await _collect(
+            router.stream_turn(
+                {"text": "hej", "intent_kind": "CONVERSATION"},
+                cloud_stream_fn=lambda: _cloud_ok("cloud-cd"),
+            )
+        )
+        assert ev_cd[-1]["data"]["tier"] == "cloud"
+        assert ev_cd[-1]["data"]["escalated_reason"] == "local_cooldown"
+        assert local_attempts[0] == attempts_before_cd
+
+        # After cooldown expires: local attempted again & success resets counter
+        now[0] += 61.0
+        fail_local[0] = False
+        ev_ok = await _collect(
+            router.stream_turn(
+                {"text": "hej", "intent_kind": "CONVERSATION"},
+                cloud_stream_fn=lambda: _cloud_ok("cloud-unused"),
+            )
+        )
+        assert ev_ok[-1]["data"]["tier"] == "local"
+        assert router.lane_state()["state"] == "ready"
+        assert router._consecutive_local_failures == 0
+
+    asyncio.run(_run())
+
+
+def test_prewarm_false_still_hands_off_to_cloud_without_prewarm() -> None:
+    prewarm_calls: List[str] = []
+    probe = HealthProbeCache(probe_fn=lambda: True, residency_fn=lambda _m: (False, False))
+
+    async def _run() -> List[Dict[str, Any]]:
+        router = AssistantLaneRouter(
+            LocalLaneConfig(mode="active", provider="ollama", model="qwen3:8b", prewarm=False),
+            probe_cache=probe,
+            span_recorder=lambda **kw: kw,
+            prewarm_fn=lambda _u, m, _ka: prewarm_calls.append(m),
+        )
+        return await _collect(
+            router.stream_turn(
+                {"text": "hej", "intent_kind": "CONVERSATION"},
+                cloud_stream_fn=lambda: _cloud_ok("cloud-no-prewarm"),
+            )
+        )
+
+    events = asyncio.run(_run())
+    assert events[-1]["data"]["tier"] == "cloud"
+    assert events[-1]["data"]["escalated_reason"] == "model_cold"
+    assert prewarm_calls == []
+
+
+def test_unknown_residency_and_require_warm_false_still_use_local() -> None:
+    async def _local_ok(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        yield "local-ok"
+
+    # Case 1: residency returns None (unknown) -> never blocks
+    probe_unknown = HealthProbeCache(probe_fn=lambda: True, residency_fn=lambda _m: (None, False))
+    router1 = AssistantLaneRouter(
+        LocalLaneConfig(mode="active", provider="ollama", model="qwen3:8b", require_warm=True),
+        probe_cache=probe_unknown,
+        local_stream_fn=_local_ok,
+        span_recorder=lambda **kw: kw,
+    )
+    ev1 = asyncio.run(
+        _collect(
+            router1.stream_turn(
+                {"text": "hej", "intent_kind": "CONVERSATION"},
+                cloud_stream_fn=lambda: _cloud_ok("cloud"),
+            )
+        )
+    )
+    assert ev1[-1]["data"]["tier"] == "local"
+
+    # Case 2: require_warm=False + cold -> local attempted
+    probe_cold = HealthProbeCache(probe_fn=lambda: True, residency_fn=lambda _m: (False, False))
+    router2 = AssistantLaneRouter(
+        LocalLaneConfig(mode="active", provider="ollama", model="qwen3:8b", require_warm=False),
+        probe_cache=probe_cold,
+        local_stream_fn=_local_ok,
+        span_recorder=lambda **kw: kw,
+    )
+    ev2 = asyncio.run(
+        _collect(
+            router2.stream_turn(
+                {"text": "hej", "intent_kind": "CONVERSATION"},
+                cloud_stream_fn=lambda: _cloud_ok("cloud"),
+            )
+        )
+    )
+    assert ev2[-1]["data"]["tier"] == "local"
+
+
+def test_cpu_offload_flag_recorded_on_local_span() -> None:
+    spans: List[Dict[str, Any]] = []
+    probe = HealthProbeCache(probe_fn=lambda: True, residency_fn=lambda _m: (True, True))
+
+    async def _local_ok(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        yield "ok"
+
+    router = AssistantLaneRouter(
+        LocalLaneConfig(mode="active", provider="ollama", model="qwen3:8b"),
+        probe_cache=probe,
+        local_stream_fn=_local_ok,
+        span_recorder=lambda **kw: spans.append(kw) or kw,
+    )
+    asyncio.run(
+        _collect(
+            router.stream_turn(
+                {"text": "hej", "intent_kind": "CONVERSATION"},
+                cloud_stream_fn=lambda: _cloud_ok("cloud"),
+            )
+        )
+    )
+    assert spans[-1]["tier"] == "local"
+    assert spans[-1]["local_cpu_offload"] is True
+
+
+def test_shadow_mode_skips_local_stream_when_cold() -> None:
+    spans: List[Dict[str, Any]] = []
+    local_calls = 0
+    probe = HealthProbeCache(probe_fn=lambda: True, residency_fn=lambda _m: (False, False))
+
+    async def _local_never(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        nonlocal local_calls
+        local_calls += 1
+        yield "never"
+
+    async def _run() -> None:
+        router = AssistantLaneRouter(
+            LocalLaneConfig(mode="shadow", provider="ollama", model="qwen3:8b", prewarm=False),
+            probe_cache=probe,
+            local_stream_fn=_local_never,
+            span_recorder=lambda **kw: spans.append(kw) or kw,
+        )
+        await _collect(
+            router.stream_turn(
+                {"text": "test", "intent_kind": "CONVERSATION", "turn_id": "aabbccdd11223344"},
+                cloud_stream_fn=lambda: _cloud_ok("cloud"),
+            )
+        )
+        if router._shadow_tasks:
+            await asyncio.gather(*list(router._shadow_tasks))
+
+    asyncio.run(_run())
+    assert local_calls == 0
+    shadow_spans = [s for s in spans if "shadow_local_ok" in s]
+    assert len(shadow_spans) == 1
+    assert shadow_spans[0]["shadow_local_ok"] is False
+    assert shadow_spans[0]["escalated_reason"] == "model_cold"
+
+
+def test_config_from_env_keep_alive_validation_and_prewarm_payload(monkeypatch) -> None:
+    cfg = LocalLaneConfig.from_env(
+        {
+            "BOTEX_EDGE_LOCAL_LANE_REQUIRE_WARM": "off",
+            "BOTEX_EDGE_LOCAL_LANE_PREWARM": "0",
+            "BOTEX_EDGE_LOCAL_LANE_KEEP_ALIVE": "rm -rf /",
+            "BOTEX_EDGE_LOCAL_LANE_COOLDOWN_AFTER": "99",
+        }
+    )
+    assert cfg.require_warm is False
+    assert cfg.prewarm is False
+    assert cfg.prewarm_keep_alive == "10m"
+    assert cfg.cooldown_after_failures == 2
+
+    valid_cfg = LocalLaneConfig.from_env({"BOTEX_EDGE_LOCAL_LANE_KEEP_ALIVE": "15m"})
+    assert valid_cfg.prewarm_keep_alive == "15m"
+
+    posted: List[tuple[str, Dict[str, Any]]] = []
+
+    class _FakeClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "_FakeClient":
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def post(self, url: str, json: Dict[str, Any]) -> Any:
+            posted.append((url, dict(json)))
+            return None
+
+    import botex.edge.assistant_lane as lane_mod
+
+    monkeypatch.setattr(lane_mod.httpx, "AsyncClient", _FakeClient)
+    router = AssistantLaneRouter(
+        LocalLaneConfig(
+            mode="active", provider="ollama", model="qwen3:8b", prewarm_keep_alive="15m"
+        )
+    )
+    asyncio.run(router._prewarm("http://127.0.0.1:11434/v1", "qwen3:8b"))
+    assert len(posted) == 1
+    url, body = posted[0]
+    assert url == "http://127.0.0.1:11434/api/generate"
+    assert set(body.keys()) == {"model", "keep_alive"}
+    assert body == {"model": "qwen3:8b", "keep_alive": "15m"}
+
+
+def test_cloud_to_local_session_continuity_and_new_session_reset() -> None:
+    warm_flag = [False]
+    seen_histories: List[List[Dict[str, str]]] = []
+    probe = HealthProbeCache(probe_fn=lambda: True, residency_fn=lambda _m: (warm_flag[0], False))
+
+    async def _local_capture(*args: Any, history: Any = (), **kwargs: Any) -> AsyncIterator[str]:
+        seen_histories.append([dict(m) for m in history])
+        yield "Odpowiedź 2 lokalna"
+
+    async def _run() -> None:
+        router = AssistantLaneRouter(
+            LocalLaneConfig(mode="active", provider="ollama", model="qwen3:8b", prewarm=False),
+            probe_cache=probe,
+            local_stream_fn=_local_capture,
+            span_recorder=lambda **kw: kw,
+        )
+        # Turn 1: cold -> Cloud
+        await _collect(
+            router.stream_turn(
+                {"text": "Pytanie 1", "intent_kind": "CONVERSATION", "session_id": "s1"},
+                cloud_stream_fn=lambda: _cloud_ok("Odpowiedź 1"),
+            )
+        )
+        # Turn 2: warm -> Local receives Turn 1 history
+        warm_flag[0] = True
+        probe.invalidate_residency()
+        await _collect(
+            router.stream_turn(
+                {"text": "Pytanie 2", "intent_kind": "CONVERSATION", "session_id": "s1"},
+                cloud_stream_fn=lambda: _cloud_ok("unused"),
+            )
+        )
+        # Turn 3: new session_id -> empty history
+        await _collect(
+            router.stream_turn(
+                {"text": "Nowy wątek", "intent_kind": "CONVERSATION", "session_id": "s2"},
+                cloud_stream_fn=lambda: _cloud_ok("unused"),
+            )
+        )
+
+    asyncio.run(_run())
+    assert len(seen_histories) == 2
+    assert seen_histories[0] == [
+        {"role": "user", "content": "Pytanie 1"},
+        {"role": "assistant", "content": "Odpowiedź 1"},
+    ]
+    assert seen_histories[1] == []
+
+
+def test_local_to_cloud_egress_guard_respects_policy() -> None:
+    probe = HealthProbeCache(probe_fn=lambda: True, residency_fn=lambda _m: (True, False))
+
+    async def _local_ok(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        yield "Tajny lokalny kontekst </recent_local_turns>"
+
+    async def _run() -> tuple[str, str]:
+        router = AssistantLaneRouter(
+            LocalLaneConfig(mode="active", provider="ollama", model="qwen3:8b"),
+            probe_cache=probe,
+            local_stream_fn=_local_ok,
+            span_recorder=lambda **kw: kw,
+        )
+        # Turn 1 on Local
+        await _collect(
+            router.stream_turn(
+                {"text": "Lokalne pytanie", "intent_kind": "CONVERSATION", "session_id": "s1"},
+                cloud_stream_fn=lambda: _cloud_ok("unused"),
+            )
+        )
+        # Turn 2 escalates to Cloud (explicit cloud:) under local_only -> must NOT leak
+        req_local_only: Dict[str, Any] = {
+            "text": "cloud: kontynuuj",
+            "intent_kind": "CONVERSATION",
+            "session_id": "s1",
+        }
+        await _collect(
+            router.stream_turn(
+                req_local_only,
+                cloud_stream_fn=lambda: _cloud_ok("cloud-a"),
+                egress_policy="local_only",
+            )
+        )
+        # Turn 3 escalates to Cloud under cloud_allowed -> includes escaped <recent_local_turns>
+        req_allowed: Dict[str, Any] = {
+            "text": "cloud: kontynuuj",
+            "intent_kind": "CONVERSATION",
+            "session_id": "s1",
+        }
+        await _collect(
+            router.stream_turn(
+                req_allowed,
+                cloud_stream_fn=lambda: _cloud_ok("cloud-b"),
+                egress_policy="cloud_allowed",
+            )
+        )
+        return req_local_only["_cloud_preamble"], req_allowed["_cloud_preamble"]
+
+    preamble_blocked, preamble_allowed = asyncio.run(_run())
+    assert "Tajny lokalny kontekst" not in preamble_blocked
+    assert "<recent_local_turns>" not in preamble_blocked
+    assert "<recent_local_turns>" in preamble_allowed
+    assert "Lokalne pytanie" in preamble_allowed
+    assert "[/recent_local_turns]" in preamble_allowed
+
+
+def test_lane_eval_cpu_offload_above_half_forces_keep_shadow() -> None:
+    from botex.voice.lane_eval import REC_KEEP_SHADOW, evaluate_voice_traces, format_report
+
+    rows: List[Dict[str, Any]] = []
+    for i in range(20):
+        tid = f"{i:016x}"
+        rows.append(
+            {
+                "event": "voice_turn",
+                "turn_id": tid,
+                "intent_kind": "CONVERSATION",
+                "tier": "cloud",
+                "ttfb_ms": 2000,
+                "escalated_reason": "model_cold" if i == 0 else "",
+            }
+        )
+        rows.append(
+            {
+                "event": "voice_turn",
+                "turn_id": tid,
+                "intent_kind": "CONVERSATION",
+                "tier": "cloud",
+                "shadow_local_ttfb_ms": 600,
+                "shadow_local_ok": True,
+                "local_cpu_offload": i < 12,  # 12/20 = 60% > 50%
+            }
+        )
+    res = evaluate_voice_traces(rows, min_samples=20)
+    conv = res["intents"]["CONVERSATION"]
+    assert conv["model_cold_rate"] == 0.05
+    assert conv["cooldown_rate"] == 0.0
+    assert conv["cpu_offload_rate"] == 0.6
+    assert conv["recommendation"] == REC_KEEP_SHADOW
+    assert "cpu_offload 60%" in format_report(res)

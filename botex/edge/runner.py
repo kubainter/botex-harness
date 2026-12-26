@@ -5386,6 +5386,7 @@ class EdgeHostDaemon:
                 "text": str(frame.get("text") or ""),
                 "intent_kind": intent_kind,
                 "turn_id": str(frame.get("turn_id") or ""),
+                "session_id": session_id,
             }
             cloud_fn = _cloud_stream if cloud_online else None
             ev_iter = lane.stream_turn(

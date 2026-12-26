@@ -25,7 +25,7 @@ targeted + integration tests.
 
 | Module | File | Imported By (modules) | Direct Tests |
 |---|---|---:|---:|
-| `botex.tools.security` | `botex/tools/security.py` | 56 | 12 |
+| `botex.tools.security` | `botex/tools/security.py` | 57 | 12 |
 | `botex.server.config` | `botex/server/config.py` | 34 | 38 |
 | `botex.memory` | `botex/memory/__init__.py` | 15 | 31 |
 | `botex.memory.memory` | `botex/memory/memory.py` | 12 | 9 |
@@ -208,7 +208,7 @@ targeted + integration tests.
 | `botex/voice/earcons.py` | `EarconPlayer`, `normalize_earcon_name`, `synthesize_earcon_pcm`, `earcons_enabled_from_env` | `test_voice_earcons.py` |
 | `botex/voice/hud_assets.py` | `build_hud_html` | `test_hud_history_drawer.py`, `test_voice_osd_webview.py` |
 | `botex/voice/intent_router.py` | `LoopbackDaemonInfo`, `DaemonProbe`, `DispatchOutcome`, `ResourceCheck`, `LocalDeferredQueue`, `VoiceIntentRouter`, `+4 more` | `test_botex_ears.py`, `test_botex_ears_router.py`, `test_duplex_voice.py`, `test_hud_history_drawer.py`, +6 more |
-| `botex/voice/lane_eval.py` | `load_voice_rows`, `evaluate_voice_traces`, `format_report` | `test_voice_lane_eval.py` |
+| `botex/voice/lane_eval.py` | `load_voice_rows`, `evaluate_voice_traces`, `format_report` | `test_edge_assistant_lane.py`, `test_voice_lane_eval.py` |
 | `botex/voice/morning_digest.py` | `MorningDigestResult`, `compile_morning_digest`, `should_fire_scheduled_digest` | `test_morning_digest.py` |
 | `botex/voice/osd_tk.py` | `OSDStateMachine`, `TransientOSD`, `sticky_char_threshold_from_env`, `should_card_stay_sticky`, `hex_to_colorref`, `resolve_toplevel_hwnd`, `+2 more` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_hud_history_drawer.py`, `test_swarm_watch.py`, +1 more |
 | `botex/voice/osd_webview.py` | `TurnHistoryRing`, `WindowRegionController`, `HoverPeekController`, `WebViewOSD`, `normalize_osd_backend`, `normalize_osd_position`, `+7 more` | `test_botex_ears_ui.py`, `test_hud_history_drawer.py`, `test_voice_osd_webview.py` |
