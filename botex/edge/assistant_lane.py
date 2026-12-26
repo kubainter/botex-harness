@@ -326,6 +326,7 @@ class AssistantLaneRouter:
         intent_kind: str,
         *,
         system_preamble: str = "",
+        turn_id: str = "",
     ) -> None:
         async def _run_shadow() -> None:
             t0 = time.monotonic()
@@ -360,6 +361,7 @@ class AssistantLaneRouter:
                         local_model=model_id,
                         shadow_local_ttfb_ms=ttfb_ms,
                         shadow_local_ok=ok,
+                        turn_id=turn_id,
                     )
                 except Exception:
                     pass
@@ -386,6 +388,7 @@ class AssistantLaneRouter:
         t0 = time.monotonic()
         intent_kind = str(req.get("intent_kind") or "CONVERSATION").strip().upper()
         text = str(req.get("text") or "").strip()
+        turn_id = str(req.get("turn_id") or "")
         mode = _VALID_LANE_MODES_MAP.get(self.config.mode, "off")
         eligible, ineligible_reason = self._is_eligible(req)
 
@@ -440,6 +443,7 @@ class AssistantLaneRouter:
                         tier="local",
                         local_model=model_id,
                         ttfb_ms=ttfb_ms,
+                        turn_id=turn_id,
                     )
                     yield {
                         "event": "done",
@@ -451,6 +455,7 @@ class AssistantLaneRouter:
                             "local_model": model_id,
                             "ttfb_ms": int(round(ttfb_ms)) if ttfb_ms is not None else None,
                             "escalated_reason": "",
+                            "turn_id": turn_id,
                             "cost_usd": 0.0,
                             "latency_ms": int((time.monotonic() - t0) * 1000),
                         },
@@ -466,6 +471,7 @@ class AssistantLaneRouter:
                             local_model=model_id,
                             ttfb_ms=ttfb_ms,
                             escalated_reason="pre_delta_timeout" if not emitted_any else "",
+                            turn_id=turn_id,
                         )
                         yield {
                             "event": "error",
@@ -486,6 +492,7 @@ class AssistantLaneRouter:
                             tier="local",
                             local_model=model_id,
                             ttfb_ms=ttfb_ms,
+                            turn_id=turn_id,
                         )
                         yield {
                             "event": "error",
@@ -500,7 +507,12 @@ class AssistantLaneRouter:
                     escalated_reason = "pre_delta_error"
         elif mode == "shadow" and eligible:
             escalated_reason = ""
-            self._spawn_shadow_probe(text, intent_kind, system_preamble=local_preamble)
+            self._spawn_shadow_probe(
+                text,
+                intent_kind,
+                system_preamble=local_preamble,
+                turn_id=turn_id,
+            )
         else:
             escalated_reason = ineligible_reason if not eligible else ""
 
@@ -509,6 +521,7 @@ class AssistantLaneRouter:
                 intent_kind=intent_kind,
                 tier="offline",
                 escalated_reason=escalated_reason,
+                turn_id=turn_id,
             )
             yield {
                 "event": "error",
@@ -536,14 +549,15 @@ class AssistantLaneRouter:
                     int(round(cloud_ttfb_ms)) if cloud_ttfb_ms is not None else None,
                 )
                 data.setdefault("escalated_reason", escalated_reason)
-                if mode != "shadow":
-                    try:
-                        self._record_span(
-                            intent_kind=intent_kind,
-                            tier="cloud",
-                            ttfb_ms=cloud_ttfb_ms,
-                            escalated_reason=escalated_reason,
-                        )
-                    except Exception:
-                        pass
+                data.setdefault("turn_id", turn_id)
+                try:
+                    self._record_span(
+                        intent_kind=intent_kind,
+                        tier="cloud",
+                        ttfb_ms=cloud_ttfb_ms,
+                        escalated_reason=escalated_reason,
+                        turn_id=turn_id,
+                    )
+                except Exception:
+                    pass
             yield {"event": kind, "data": data}

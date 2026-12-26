@@ -6,6 +6,7 @@ import ctypes
 import json
 import logging
 import os
+import secrets
 import shutil
 import sys
 import threading
@@ -233,6 +234,7 @@ class BotexEarsApp:
         ).strip()
         self._morning_digest_last_date: Optional[date] = None
         self._digest_thread: Optional[threading.Thread] = None
+        self._last_turn_id: str = ""
         self._audio_input_device = clean_device_text(audio_input_device)
         self._audio_output_device = clean_device_text(audio_output_device)
         resolved_input = self._resolve_device_or_warn(self._audio_input_device, "input")
@@ -891,6 +893,9 @@ class BotexEarsApp:
         """Stream a conversational reply into sentence-chunked TTS playback."""
         from botex.voice.duplex import SentenceStreamBuffer
 
+        turn_id = secrets.token_hex(8)
+        self._last_turn_id = turn_id
+
         buf = SentenceStreamBuffer(
             min_chars=self.duplex_policy.min_sentence_chars,
             max_chars=self.duplex_policy.max_sentence_chars,
@@ -931,6 +936,7 @@ class BotexEarsApp:
             on_delta=_on_delta,
             workspace_id=workspace_id or self._workspace_id,
             locale=locale,
+            turn_id=turn_id,
         )
         if gen is not None and self.tts_queue is not None:
             for tail in buf.flush():
@@ -1197,6 +1203,7 @@ class BotexEarsApp:
         intent_kind: Any = "CONVERSATION",
         barge_in: bool = False,
         feedback: str = "accept",
+        turn_id: str = "",
     ) -> None:
         """Best-effort loopback POST ``/assistant/telemetry`` (numeric/enum only, zero transcripts)."""
         import urllib.request
@@ -1208,12 +1215,14 @@ class BotexEarsApp:
         if info is None:
             return
         kind_str = getattr(intent_kind, "value", intent_kind)
+        resolved_turn_id = str(turn_id or getattr(self, "_last_turn_id", "") or "").strip()
         payload = {
             "intent_kind": str(kind_str or "CONVERSATION").upper(),
             "stt_ms": getattr(self, "_last_stt_ms", None),
             "tts_ms": getattr(self, "_last_tts_ms", None),
             "barge_in": bool(barge_in),
             "feedback": str(feedback or ""),
+            "turn_id": resolved_turn_id,
         }
         try:
             data = json.dumps(payload).encode("utf-8")
@@ -1708,7 +1717,28 @@ def _set_windows_app_id(app_id: str = "BoteX.Ears") -> None:
 
 
 def cli_ears(argv: list[str]) -> int:
-    """CLI entrypoint for `botex ears [--doctor] [--model tiny|base|small] [--stt-languages pl,en|auto] [--no-tts] [--osd auto|webview|tk]`."""
+    """CLI entrypoint for `botex ears [--doctor] [--eval [--eval-days N] [--json]] [--model tiny|base|small] [--stt-languages pl,en|auto] [--no-tts] [--osd auto|webview|tk]`."""
+    if "--eval" in argv:
+        from botex.server.config import analytics_file
+        from botex.voice.lane_eval import evaluate_voice_traces, format_report, load_voice_rows
+
+        eval_days = 7
+        if "--eval-days" in argv:
+            idx = argv.index("--eval-days")
+            if idx + 1 < len(argv):
+                try:
+                    eval_days = max(0, int(argv[idx + 1]))
+                except ValueError:
+                    eval_days = 7
+        ledger_path = analytics_file().with_suffix(".jsonl")
+        rows = load_voice_rows(ledger_path, since_days=eval_days)
+        result = evaluate_voice_traces(rows)
+        if "--json" in argv:
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        else:
+            print(format_report(result))
+        return 0
+
     if "--doctor" in argv:
         report = run_doctor(require_win32=(sys.platform == "win32"))
         for name, info in report["probes"].items():

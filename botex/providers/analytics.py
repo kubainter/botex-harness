@@ -680,7 +680,20 @@ _VALID_VOICE_FEEDBACK_MAP: Dict[str, str] = {
     "accept": "accept",
     "retry": "retry",
     "cancel": "cancel",
+    "up": "up",
+    "down": "down",
 }
+
+_VOICE_TURN_ID_RE = re.compile(r"^[0-9a-f]{8,32}$")
+_VOICE_HEX_CHARS: Dict[str, str] = {ch: ch for ch in "0123456789abcdef"}
+
+
+def _safe_voice_turn_id(val: Any) -> str:
+    raw = str(val or "").strip().lower()
+    m = _VOICE_TURN_ID_RE.fullmatch(raw)
+    if not m:
+        return ""
+    return "".join(_VOICE_HEX_CHARS[ch] for ch in m.group(0))
 
 
 def _safe_ms(val: Any) -> Optional[int]:
@@ -706,6 +719,7 @@ def record_voice_span(
     shadow_local_ttfb_ms: Optional[float] = None,
     shadow_local_ok: Optional[bool] = None,
     feedback: str = "",
+    turn_id: str = "",
     ts: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Append a privacy-safe Layer A voice telemetry row to ``.agent_analytics.jsonl``.
@@ -718,6 +732,7 @@ def record_voice_span(
     entry: Dict[str, Any] = {
         "event": "voice_turn",
         "ts": ts or datetime.now(timezone.utc).isoformat(),
+        "turn_id": _safe_voice_turn_id(turn_id),
         "intent_kind": _VALID_VOICE_INTENTS_MAP.get(
             str(intent_kind or "").strip().upper(), "CONVERSATION"
         ),

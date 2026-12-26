@@ -168,6 +168,73 @@ def test_shadow_mode_returns_cloud_and_records_shadow_ttfb() -> None:
     assert any(s.get("shadow_local_ttfb_ms") is not None for s in spans)
 
 
+def test_shadow_mode_records_cloud_ttfb_and_correlates_turn_id() -> None:
+    spans: List[Dict[str, Any]] = []
+    probe = HealthProbeCache(probe_fn=lambda: True)
+    turn_id = "a1b2c3d4e5f60718"
+
+    async def _local_fast(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        yield "shadow-hi"
+
+    async def _run() -> List[Dict[str, Any]]:
+        router = AssistantLaneRouter(
+            LocalLaneConfig(mode="shadow", provider="ollama", model="qwen3:8b"),
+            probe_cache=probe,
+            local_stream_fn=_local_fast,
+            span_recorder=lambda **kw: spans.append(kw) or kw,
+        )
+        events = await _collect(
+            router.stream_turn(
+                {"text": "test", "intent_kind": "CONVERSATION", "turn_id": turn_id},
+                cloud_stream_fn=lambda: _cloud_ok("cloud-answer"),
+            )
+        )
+        if router._shadow_tasks:
+            await asyncio.gather(*list(router._shadow_tasks))
+        return events
+
+    events = asyncio.run(_run())
+    assert events[-1]["event"] == "done"
+    assert events[-1]["data"]["turn_id"] == turn_id
+    cloud_spans = [s for s in spans if "shadow_local_ok" not in s and s.get("tier") == "cloud"]
+    shadow_spans = [s for s in spans if "shadow_local_ok" in s]
+    assert len(cloud_spans) == 1
+    assert cloud_spans[0].get("ttfb_ms") is not None
+    assert cloud_spans[0].get("turn_id") == turn_id
+    assert len(shadow_spans) == 1
+    assert shadow_spans[0].get("turn_id") == turn_id
+
+
+def test_local_active_done_event_contains_turn_id() -> None:
+    spans: List[Dict[str, Any]] = []
+    probe = HealthProbeCache(probe_fn=lambda: True)
+    turn_id = "1122334455667788"
+
+    async def _local_ok(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        yield "lokalna odpowiedz"
+
+    async def _run() -> List[Dict[str, Any]]:
+        router = AssistantLaneRouter(
+            LocalLaneConfig(mode="active", provider="ollama", model="qwen3:8b"),
+            probe_cache=probe,
+            local_stream_fn=_local_ok,
+            span_recorder=lambda **kw: spans.append(kw) or kw,
+        )
+        return await _collect(
+            router.stream_turn(
+                {"text": "cześć", "intent_kind": "CONVERSATION", "turn_id": turn_id},
+                cloud_stream_fn=lambda: _cloud_ok("cloud-fallback"),
+            )
+        )
+
+    events = asyncio.run(_run())
+    assert events[-1]["event"] == "done"
+    assert events[-1]["data"]["tier"] == "local"
+    assert events[-1]["data"]["turn_id"] == turn_id
+    assert len(spans) == 1
+    assert spans[0]["turn_id"] == turn_id
+
+
 def test_privacy_record_voice_span_and_thin_voice_client_ast(tmp_path: Path, monkeypatch) -> None:
     ledger = tmp_path / ".agent_analytics.jsonl"
     monkeypatch.setattr(analytics, "_ledger_jsonl", lambda: ledger)
