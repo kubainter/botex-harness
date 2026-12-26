@@ -1251,17 +1251,25 @@ def _filter_policy_safe_fallbacks(
     pname = str(provider_name or "").strip().lower()
     pcfg = provider_cfg if isinstance(provider_cfg, dict) else {}
     require_free = pname == "openrouter-free" or pcfg.get("require_free") is True
-    enforce_zdr = pname == "openrouter" and not allow_non_zdr
 
     check_zdr_fn = None
-    if enforce_zdr:
+    if not allow_non_zdr:
         try:
-            from botex.tools.security import check_model_zdr as _check_model_zdr
-
-            check_zdr_fn = _check_model_zdr
+            from botex.tools.security import (
+                check_model_zdr as _check_model_zdr,
+            )
+            from botex.tools.security import (
+                zdr_enforced as _zdr_enforced,
+            )
         except (ImportError, ValueError):
-            from security import check_model_zdr as _check_model_zdr  # type: ignore[no-redef]
+            from security import (  # type: ignore[no-redef]
+                check_model_zdr as _check_model_zdr,
+            )
+            from security import (
+                zdr_enforced as _zdr_enforced,
+            )
 
+        if _zdr_enforced(pcfg, allow_non_zdr=False):
             check_zdr_fn = _check_model_zdr
 
     safe: list[str] = []
@@ -1552,6 +1560,7 @@ def resolve_task_model_candidates(
     catalog: Optional[Any] = None,
     denylist_filter: Optional[Any] = None,
     static_resolver: Optional[Callable] = None,
+    allow_non_zdr: bool = False,
 ) -> Dict[str, Any]:
     """Resolve the full execution chain: static head + optional dynamic tail.
 
@@ -1576,6 +1585,8 @@ def resolve_task_model_candidates(
         static_kwargs["catalog"] = catalog
     if denylist_filter is not None:
         static_kwargs["denylist_filter"] = denylist_filter
+    if allow_non_zdr:
+        static_kwargs["allow_non_zdr"] = True
     static_list = resolver(model, profile, provider, **static_kwargs)
 
     def _static_payload(mode: str, state: str) -> Dict[str, Any]:

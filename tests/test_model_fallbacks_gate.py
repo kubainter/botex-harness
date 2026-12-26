@@ -166,3 +166,27 @@ def test_require_free_flag_enforces_free_suffix(monkeypatch: pytest.MonkeyPatch)
     )
     cands = botex_config.resolve_model_candidates("", "default", "custom-free")
     assert cands == ["vendor/base:free", "vendor/alt:free"]
+
+
+def test_custom_zdr_provider_and_explicit_model_preserved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_cfg(
+        monkeypatch,
+        {
+            "custom-zdr": {
+                "base_url": "https://example.invalid/v1",
+                "zdr": {"enabled": True, "deny_patterns": [":free"]},
+                "models": {"default": "vendor/zdr-primary"},
+                "model_fallbacks": {"default": ["vendor/leak:free", "vendor/zdr-alt"]},
+            }
+        },
+    )
+    assert botex_config.resolve_model_candidates("", "default", "custom-zdr") == [
+        "vendor/zdr-primary",
+        "vendor/zdr-alt",
+    ]
+    # Explicit operator model override stays untouched
+    assert botex_config.resolve_model_candidates(
+        "vendor/explicit-slug", "default", "custom-zdr"
+    ) == ["vendor/explicit-slug"]

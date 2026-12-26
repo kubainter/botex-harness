@@ -67,4 +67,18 @@ describe('useChatStore · stale catalog and 400 auto-refresh', () => {
     await store.sendMessage('hello')
     expect(getModelsSpy).not.toHaveBeenCalled()
   })
+
+  it('guards repeated model_not_found chunks to a single refresh per send', async () => {
+    const store = useChatStore()
+    const getModelsSpy = vi.spyOn(api, 'getModels').mockResolvedValue([])
+    vi.spyOn(api, 'streamChatSSE').mockImplementation(async (_payload, onChunk) => {
+      onChunk({ type: 'error', error: 'Model not found', code: 'model_not_found' })
+      onChunk({ type: 'error', error: 'Model not found', code: 'model_not_found' })
+    })
+
+    await store.sendMessage('hello stream')
+
+    expect(getModelsSpy).toHaveBeenCalledTimes(1)
+    expect(getModelsSpy).toHaveBeenCalledWith(undefined, true, expect.any(Object))
+  })
 })
