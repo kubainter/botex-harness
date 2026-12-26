@@ -4943,11 +4943,15 @@ async def list_backlog_endpoint(
 ) -> Dict[str, Any]:
     operator_scope = _is_operator_backlog_scope(request)
     if operator_scope:
-        requested_owner = (
-            sanitize_origin_claim(str(host_origin))
-            if host_origin is not None and str(host_origin).strip()
-            else ""
-        )
+        if host_origin is not None and str(host_origin).strip():
+            requested_owner = sanitize_origin_claim(str(host_origin))
+            if not requested_owner:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail={"ok": False, "error": "invalid_host_origin"},
+                )
+        else:
+            requested_owner = ""
     else:
         owner = _request_origin(request)
         requested_owner = owner

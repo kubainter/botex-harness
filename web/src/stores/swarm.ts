@@ -270,11 +270,6 @@ export const useSwarmStore = defineStore('swarm', () => {
         backlogError.value = message
         return { ok: false, message }
       }
-      const patched = await api.updateBacklogItem(item.item_id, { status: 'dispatched' })
-      const idx = backlogItems.value.findIndex((x) => x.item_id === item.item_id)
-      if (idx >= 0) {
-        backlogItems.value[idx] = { ...backlogItems.value[idx], ...patched, status: 'dispatched' }
-      }
       const nowIso = new Date().toISOString()
       const newOrder: WorkOrderInfo = {
         order_id: created.order_id || orderId,
@@ -288,6 +283,15 @@ export const useSwarmStore = defineStore('swarm', () => {
         ...mergedPayload
       }
       orders.value = [newOrder, ...orders.value.filter((o) => o.order_id !== newOrder.order_id)]
+      try {
+        const patched = await api.updateBacklogItem(item.item_id, { status: 'dispatched' })
+        const idx = backlogItems.value.findIndex((x) => x.item_id === item.item_id)
+        if (idx >= 0) {
+          backlogItems.value[idx] = { ...backlogItems.value[idx], ...patched, status: 'dispatched' }
+        }
+      } catch (patchErr) {
+        backlogError.value = errorMessage(patchErr)
+      }
       return { ok: true, order_id: newOrder.order_id }
     } catch (e) {
       const message = errorMessage(e)

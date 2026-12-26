@@ -1048,7 +1048,7 @@ const {
   backlogError,
   mutatingBacklogId
 } = storeToRefs(swarmStore)
-const { t, tc } = useI18n()
+const { t, tc, lang } = useI18n()
 
 type TasksTab = 'tasks' | 'orders' | 'backlog'
 const TAB_ORDER: readonly TasksTab[] = ['tasks', 'orders', 'backlog']
@@ -1158,7 +1158,7 @@ function formatIsoTime(raw?: string | null): string {
   if (Number.isNaN(d.getTime())) return raw
   const sameDay = d.toDateString() === new Date().toDateString()
   return d.toLocaleString(
-    [],
+    lang.value === 'pl' ? 'pl-PL' : 'en-US',
     sameDay
       ? { hour: '2-digit', minute: '2-digit' }
       : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
@@ -1235,12 +1235,10 @@ async function confirmDeleteBacklog(): Promise<void> {
   const item = deleteBacklogTarget.value
   if (!item) return
   const res = await swarmStore.deleteBacklogItem(item.item_id)
-  if (res.ok) {
-    if (selectedBacklogId.value === item.item_id) {
-      selectedBacklogId.value = ''
-      mobileDetailOpen.value = false
-    }
-    deleteBacklogTarget.value = null
+  deleteBacklogTarget.value = null
+  if (res.ok && selectedBacklogId.value === item.item_id) {
+    selectedBacklogId.value = ''
+    mobileDetailOpen.value = false
   }
 }
 

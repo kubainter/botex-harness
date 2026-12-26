@@ -108,6 +108,27 @@ describe('useSwarmStore · Personal Backlog', () => {
     expect(store.mutatingBacklogId).toBeNull()
   })
 
+  it('still records created WorkOrder and returns ok if follow-up status PATCH fails', async () => {
+    const store = useSwarmStore()
+    const item = makeItem()
+    store.backlogItems = [item]
+
+    vi.spyOn(api, 'createWorkOrder').mockResolvedValue({
+      ok: true,
+      order_id: 'wo-partial-1',
+      status: 'QUEUED',
+      epoch: 0
+    })
+    vi.spyOn(api, 'updateBacklogItem').mockRejectedValue(new ApiError(404, 'item_not_found'))
+
+    const res = await store.promoteBacklogToOrder(item)
+
+    expect(res).toEqual({ ok: true, order_id: 'wo-partial-1' })
+    expect(store.orders.some((o) => o.order_id === 'wo-partial-1')).toBe(true)
+    expect(store.backlogError).toBe('item_not_found')
+    expect(store.mutatingBacklogId).toBeNull()
+  })
+
   it('deleteBacklogItem removes item from backlogItems and clears mutatingBacklogId', async () => {
     const store = useSwarmStore()
     store.backlogItems = [makeItem({ item_id: 'bl-1' }), makeItem({ item_id: 'bl-2' })]

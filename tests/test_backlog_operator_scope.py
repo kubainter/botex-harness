@@ -63,6 +63,14 @@ def test_operator_lists_patches_and_deletes_cross_origin_backlog_items(backlog_c
     assert filtered.status_code == 200, filtered.text
     assert [item["item_id"] for item in filtered.json()["items"]] == ["bl-voice-1"]
 
+    # Operator passing an invalid/reserved host_origin gets 400 rather than widening to all origins.
+    bad_origin = backlog_client.get(
+        "/api/backlog?host_origin=!!!",
+        headers=operator_headers,
+    )
+    assert bad_origin.status_code == 400
+    assert bad_origin.json()["detail"]["error"] == "invalid_host_origin"
+
     # Operator can patch a voice-origin item to dispatched.
     patched = backlog_client.patch(
         "/api/backlog/bl-voice-1",
