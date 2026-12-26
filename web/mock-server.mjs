@@ -738,6 +738,79 @@ function route(method, pathname, query, body, res) {
     if (!bot) return json(res, 404, { detail: `mock: unknown bot ${slug}` })
     return json(res, 200, { ok: true, bot, leases: (BOT_LEASES[slug] || []).filter((l) => l.expires_at > Date.now() / 1000) })
   }
+  if (method === 'GET' && pathname === '/api/recipes') {
+    return json(res, 200, MOCK_RECIPES)
+  }
+  if (method === 'GET' && pathname === '/api/blackbox/rap-sheet') {
+    const windowDays = Math.max(1, Math.min(365, Number(query.get('window_days') || '30') || 30))
+    const limit = Math.max(1, Math.min(200, Number(query.get('limit') || '20') || 20))
+    const actor = (query.get('actor_agent') || '').trim()
+    const ws = (query.get('workspace_dir') || '').trim()
+    const cutoffMs = Date.now() - windowDays * 86400e3
+    const filtered = BLACKBOX_INCIDENTS.filter((inc) => {
+      if (new Date(inc.timestamp).getTime() < cutoffMs) return false
+      if (actor && inc.actor_agent !== actor) return false
+      if (ws && inc.workspace_id !== ws) return false
+      return true
+    }).slice(0, limit)
+    const countsByCode = {}
+    const countsBySeverity = {}
+    for (const inc of filtered) {
+      countsByCode[inc.violation_code] = (countsByCode[inc.violation_code] || 0) + 1
+      countsBySeverity[inc.severity] = (countsBySeverity[inc.severity] || 0) + 1
+    }
+    return json(res, 200, {
+      ok: true,
+      actor_agent: actor,
+      workspace_id: ws,
+      window_days: windowDays,
+      total_incidents: filtered.length,
+      counts_by_code: countsByCode,
+      counts_by_severity: countsBySeverity,
+      incidents: filtered,
+    })
+  }
+  if (method === 'POST' && pathname === '/api/swarm/orders/reconcile') {
+    const dryRun = body.dry_run !== false
+    const includeAll = Boolean(body.include_all)
+    const candidates = WORK_ORDERS.filter((o) => o.status === 'QUEUED').map((o) => o.order_id)
+    const cancelled = []
+    if (!dryRun) {
+      for (const o of WORK_ORDERS) {
+        if (candidates.includes(o.order_id)) {
+          o.status = 'CANCELLED'
+          o.updated_at = new Date().toISOString()
+          cancelled.push(o.order_id)
+        }
+      }
+    }
+    return json(res, 200, {
+      ok: true,
+      scanned: WORK_ORDERS.length,
+      candidates,
+      cancelled,
+      errors: [],
+      dry_run: dryRun,
+      include_all: includeAll,
+    })
+  }
+  if (method === 'POST' && pathname.startsWith('/api/swarm/orders/') && pathname.endsWith('/triage')) {
+    const orderId = decodeURIComponent(pathname.split('/')[4])
+    const order = WORK_ORDERS.find((o) => o.order_id === orderId)
+    if (!order) return json(res, 404, { detail: 'mock: unknown order' })
+    order.bot_slug = order.bot_slug || 'ops-sentinel'
+    order.updated_at = new Date().toISOString()
+    return json(res, 200, {
+      ok: true,
+      order_id: order.order_id,
+      bot_slug: order.bot_slug,
+      matches: [{ bot_slug: order.bot_slug, score: 0.92 }],
+      decision: 'assign_hold',
+      reason: 'Matched ops-sentinel; awaiting operator dispatch.',
+      resolved_harness: 'botex',
+      order: { ...order },
+    })
+  }
   if (method === 'GET' && pathname === '/api/backlog') {
     const statusFilter = (query.get('status') || '').trim().toLowerCase()
     const wsFilter = (query.get('workspace_id') || '').trim()
@@ -829,6 +902,55 @@ const MOCK_CHANNELS = [
     memory_id: 'mem_a7b9e1',
     closed_at: iso(3600e3 * 4)
   }
+]
+
+const MOCK_RECIPES = [
+  { name: 'planner', preferred_tier: 'reasoning', weights: { accuracy: 0.5, speed: 0.2, cost: 0.3 } },
+  { name: 'reviewer', preferred_tier: 'balanced', weights: { accuracy: 0.6, speed: 0.2, cost: 0.2 } },
+  { name: 'security-reviewer', preferred_tier: 'reasoning', weights: { accuracy: 0.7, speed: 0.1, cost: 0.2 } },
+  { name: 'tdd', preferred_tier: 'coding', weights: { accuracy: 0.5, speed: 0.3, cost: 0.2 } },
+]
+
+const BLACKBOX_INCIDENTS = [
+  {
+    incident_id: 'inc_mock_01',
+    timestamp: iso(3600e3 * 4),
+    actor_agent: 'worker-coder',
+    reported_by: 'operator',
+    source: 'operator',
+    workspace_id: 'ws_harness',
+    skill_recipe: 'reviewer',
+    violation_code: 'SEC_01',
+    severity: 'high',
+    evidence_snippet: 'Attempted to inspect restricted environment config before guard halt.',
+    enforcement_action: 'warn',
+  },
+  {
+    incident_id: 'inc_mock_02',
+    timestamp: iso(86400e3 * 3),
+    actor_agent: 'worker-planner',
+    reported_by: 'ops-sentinel',
+    source: 'sentinel',
+    workspace_id: 'ws_pwa',
+    skill_recipe: 'planner',
+    violation_code: 'LOOP_01',
+    severity: 'medium',
+    evidence_snippet: 'Repeated identical search tool invocation 4 times without narrowing query.',
+    enforcement_action: 'throttle',
+  },
+  {
+    incident_id: 'inc_mock_03',
+    timestamp: iso(86400e3 * 18),
+    actor_agent: 'worker-tdd',
+    reported_by: 'operator',
+    source: 'operator',
+    workspace_id: 'ws_harness',
+    skill_recipe: 'tdd',
+    violation_code: 'SCOPE_02',
+    severity: 'low',
+    evidence_snippet: 'Proposed edit to out-of-scope file; blocked by scope gate.',
+    enforcement_action: 'log',
+  },
 ]
 
 const BACKLOG_VALID_STATUSES = new Set(['pending', 'deferred', 'dispatched', 'dismissed'])

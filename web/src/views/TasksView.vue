@@ -68,6 +68,17 @@
           <span>{{ t('refresh') }}</span>
         </button>
         <button
+          v-if="activeTab === 'orders'"
+          type="button"
+          :disabled="reconcilingOrders"
+          class="flex min-h-[44px] items-center space-x-1.5 rounded-lg border border-botex-700 bg-botex-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-botex-800 disabled:opacity-50 lg:min-h-[36px]"
+          @click="previewReconcileOrders"
+        >
+          <Loader2Icon v-if="reconcilingOrders" class="h-3.5 w-3.5 animate-spin text-amber-300" aria-hidden="true" />
+          <SparklesIcon v-else class="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+          <span>{{ t('orders.reconcile.button') }}</span>
+        </button>
+        <button
           v-if="activeTab === 'tasks'"
           type="button"
           class="flex min-h-[44px] items-center space-x-1.5 rounded-lg bg-brand-blue px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-blue-600 lg:min-h-[36px]"
@@ -77,6 +88,22 @@
           <span>{{ t('newTask') }}</span>
         </button>
       </div>
+    </div>
+
+    <!-- Reconcile status notice (orders tab) -->
+    <div
+      v-if="activeTab === 'orders' && reconcileNotice"
+      role="status"
+      class="mx-4 mt-3 flex shrink-0 items-center justify-between gap-3 rounded-xl border border-sky-700/50 bg-sky-950/40 p-3 text-xs text-sky-100 sm:mx-6"
+    >
+      <span class="min-w-0 break-words">{{ reconcileNotice }}</span>
+      <button
+        type="button"
+        class="min-h-[44px] shrink-0 px-2 text-sky-300 hover:text-white lg:min-h-[36px]"
+        @click="reconcileNotice = null"
+      >
+        {{ t('backlog.dismiss_error') }}
+      </button>
     </div>
 
     <!-- Error notice -->
@@ -538,6 +565,44 @@
                 @fence="fenceOrder"
               >
                 <template #dispatch="{ order }">
+                  <!-- Deterministic Triage action for QUEUED / PENDING orders -->
+                  <div
+                    v-if="order.status === 'QUEUED' || order.status === 'PENDING'"
+                    class="space-y-2 rounded-xl border border-botex-800 bg-botex-950/60 p-4"
+                  >
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="font-mono text-xs font-semibold uppercase tracking-wider text-slate-300">
+                        {{ t('orders.triage.button') }}
+                      </span>
+                      <button
+                        type="button"
+                        :disabled="triagingOrderId === order.order_id || mutatingOrderId === order.order_id"
+                        class="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-botex-700 bg-botex-800 px-3 py-1.5 text-xs font-medium text-slate-100 transition hover:bg-botex-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 disabled:opacity-50 lg:min-h-[36px]"
+                        @click="runOrderTriage(order.order_id)"
+                      >
+                        <Loader2Icon v-if="triagingOrderId === order.order_id" class="h-3.5 w-3.5 animate-spin text-cyan-300" aria-hidden="true" />
+                        <SparklesIcon v-else class="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
+                        <span>{{ triagingOrderId === order.order_id ? t('orders.triage.running') : t('orders.triage.button') }}</span>
+                      </button>
+                    </div>
+                    <div
+                      v-if="triageResultByOrder[order.order_id]"
+                      role="status"
+                      class="rounded-lg border border-sky-700/40 bg-sky-950/30 px-3 py-2 text-xs text-sky-100"
+                    >
+                      <p class="font-mono font-semibold">
+                        {{
+                          t('orders.triage.result')
+                            .replace('{decision}', triageResultByOrder[order.order_id].decision || '—')
+                            .replace('{bot}', triageResultByOrder[order.order_id].bot_slug || t('orders.triage.unassigned'))
+                        }}
+                      </p>
+                      <p v-if="triageResultByOrder[order.order_id].reason" class="mt-0.5 break-words text-slate-300">
+                        {{ triageResultByOrder[order.order_id].reason }}
+                      </p>
+                    </div>
+                  </div>
+
                   <!-- Inline dispatch controls for QUEUED orders -->
                   <div v-if="order.status === 'QUEUED'" class="space-y-3 rounded-xl border border-botex-800 bg-botex-950/60 p-4">
                     <div class="flex items-center justify-between gap-2 font-mono text-xs text-slate-300">
@@ -748,6 +813,22 @@
           </div>
         </div>
 
+        <!-- Optional Server-Side Recipe Selector (botex executor) -->
+        <div v-if="selectedExecutorMode === 'botex'">
+          <label for="task-recipe" class="mb-1 block font-medium text-slate-200">{{ t('tasks.recipe.label') }}</label>
+          <select
+            id="task-recipe"
+            v-model="newTask.recipe"
+            :disabled="loadingRecipes"
+            class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 p-2 text-base text-slate-100 disabled:opacity-50 sm:text-xs lg:min-h-[36px]"
+          >
+            <option value="">{{ loadingRecipes ? t('tasks.recipe.loading') : t('tasks.recipe.none') }}</option>
+            <option v-for="rec in availableRecipes" :key="rec.name" :value="rec.name">
+              {{ rec.name }}{{ rec.preferred_tier ? ` (${rec.preferred_tier})` : '' }}
+            </option>
+          </select>
+        </div>
+
         <!-- Controlled Device Delegation Panel -->
         <div v-if="selectedExecutorMode === 'device'" class="space-y-3 rounded-lg border border-botex-800 bg-botex-950 p-3">
           <div v-if="!selectedDevice || !selectedDevice.can_delegate" class="font-mono text-xs text-amber-300">
@@ -942,6 +1023,18 @@
       </template>
     </Modal>
 
+    <!-- Reconcile Stale WorkOrders Confirmation (Step B after dry_run preview) -->
+    <ConfirmDialog
+      :open="reconcileCandidates.length > 0"
+      :title="t('orders.reconcile.confirm_title')"
+      :body="reconcileConfirmBody"
+      :confirm-label="t('orders.reconcile.confirm_btn')"
+      :danger="true"
+      :busy="reconcilingOrders"
+      @close="reconcileCandidates = []"
+      @confirm="confirmReconcileOrders"
+    />
+
     <!-- Delete Backlog Item Confirmation -->
     <ConfirmDialog
       :open="Boolean(deleteBacklogTarget)"
@@ -987,10 +1080,12 @@ import type {
   ConnectedDeviceSkill,
   HostHarnessInfo,
   HostWorkspace,
+  RecipeInfo,
   TaskCreateRequest,
   TaskDetail,
   WorkOrderDispatchPayload,
-  WorkOrderInfo
+  WorkOrderInfo,
+  WorkOrderTriageResponse
 } from '../api/types'
 import { api } from '../api/client'
 import Modal from '../components/common/Modal.vue'
@@ -1024,6 +1119,7 @@ import {
   RefreshCw as RefreshCwIcon,
   Search as SearchIcon,
   Send as SendIcon,
+  Sparkles as SparklesIcon,
   Trash2 as Trash2Icon,
   XCircle as XCircleIcon
 } from 'lucide-vue-next'
@@ -1042,6 +1138,8 @@ const {
   orders,
   loadingOrders,
   mutatingOrderId,
+  triagingOrderId,
+  reconcilingOrders,
   error: swarmError,
   backlogItems,
   loadingBacklog,
@@ -1462,6 +1560,76 @@ async function refreshCurrent(): Promise<void> {
   else await swarmStore.fetchBacklog()
 }
 
+// --- WorkOrder Triage, 2-Step Stale Reconcile & Recipes ---------------------
+
+const triageResultByOrder = ref<Record<string, WorkOrderTriageResponse>>({})
+const reconcileCandidates = ref<string[]>([])
+const reconcileNotice = ref<string | null>(null)
+const availableRecipes = ref<RecipeInfo[]>([])
+const loadingRecipes = ref<boolean>(false)
+const recipesLoaded = ref<boolean>(false)
+
+const reconcileConfirmBody = computed(() => {
+  const shown = reconcileCandidates.value.slice(0, 10)
+  const extra = reconcileCandidates.value.length - shown.length
+  const idsText =
+    extra > 0
+      ? `${shown.join(', ')} (${t('orders.reconcile.more').replace('{count}', String(extra))})`
+      : shown.join(', ')
+  return t('orders.reconcile.confirm_body')
+    .replace('{count}', String(reconcileCandidates.value.length))
+    .replace('{ids}', idsText)
+})
+
+async function runOrderTriage(orderId: string): Promise<void> {
+  const res = await swarmStore.triageWorkOrder(orderId)
+  if (res.ok && res.triage) {
+    triageResultByOrder.value = {
+      ...triageResultByOrder.value,
+      [orderId]: res.triage
+    }
+  }
+}
+
+async function previewReconcileOrders(): Promise<void> {
+  reconcileNotice.value = null
+  const res = await swarmStore.reconcileWorkOrders({ dry_run: true })
+  if (!res.ok || !res.result) return
+  if (res.result.candidates.length === 0) {
+    reconcileNotice.value = t('orders.reconcile.none')
+    return
+  }
+  reconcileCandidates.value = [...res.result.candidates]
+}
+
+async function confirmReconcileOrders(): Promise<void> {
+  const res = await swarmStore.reconcileWorkOrders({ dry_run: false })
+  reconcileCandidates.value = []
+  if (!res.ok || !res.result) return
+  const cancelledCount = res.result.cancelled.length
+  const errorCount = res.result.errors.length
+  reconcileNotice.value =
+    errorCount > 0
+      ? t('orders.reconcile.done_with_errors')
+          .replace('{cancelled}', String(cancelledCount))
+          .replace('{errors}', String(errorCount))
+      : t('orders.reconcile.done').replace('{cancelled}', String(cancelledCount))
+}
+
+async function loadRecipesOnce(): Promise<void> {
+  if (recipesLoaded.value || loadingRecipes.value) return
+  loadingRecipes.value = true
+  try {
+    const list = await api.listRecipes()
+    availableRecipes.value = Array.isArray(list) ? list : []
+    recipesLoaded.value = true
+  } catch {
+    availableRecipes.value = []
+  } finally {
+    loadingRecipes.value = false
+  }
+}
+
 // --- WorkOrder lifecycle -----------------------------------------------------
 
 async function pauseOrder(order: WorkOrderInfo) {
@@ -1708,6 +1876,7 @@ const newTask = ref<TaskCreateRequest>({
   allow_non_zdr: false,
   budget_limit_usd: -1,
   max_turns: 0,
+  recipe: '',
   executor: 'botex',
   agent_type: 'default'
 })
@@ -1787,6 +1956,7 @@ watch(showCreateModal, (open) => {
   if (open) {
     deviceDelegateError.value = ''
     refreshConnectedDevices()
+    void loadRecipesOnce()
   }
 })
 

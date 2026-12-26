@@ -16,6 +16,9 @@ import type {
   WorkOrderEvent,
   WorkOrderDispatchPayload,
   WorkOrderCreateRequest,
+  WorkOrderTriageResponse,
+  WorkOrderReconcileRequest,
+  WorkOrderReconcileResponse,
   BacklogStatus,
   BacklogItem,
   BacklogCreatePayload,
@@ -750,6 +753,54 @@ export const useSwarmStore = defineStore('swarm', () => {
     return mutateOrder(orderId, () => api.fenceWorkOrder(orderId, body))
   }
 
+  const triagingOrderId = ref<string | null>(null)
+  const reconcilingOrders = ref<boolean>(false)
+
+  async function triageWorkOrder(
+    orderId: string
+  ): Promise<{ ok: boolean; triage?: WorkOrderTriageResponse; message?: string }> {
+    triagingOrderId.value = orderId
+    error.value = null
+    try {
+      const res = await api.triageWorkOrder(orderId)
+      if (res.order) {
+        applyOrderPatch(orderId, res.order)
+      } else if (res.bot_slug) {
+        applyOrderPatch(orderId, { bot_slug: res.bot_slug })
+      }
+      return { ok: Boolean(res.ok), triage: res }
+    } catch (e) {
+      const message = errorMessage(e)
+      error.value = message
+      return { ok: false, message }
+    } finally {
+      triagingOrderId.value = null
+    }
+  }
+
+  async function reconcileWorkOrders(
+    opts?: WorkOrderReconcileRequest
+  ): Promise<{ ok: boolean; result?: WorkOrderReconcileResponse; message?: string }> {
+    reconcilingOrders.value = true
+    error.value = null
+    try {
+      const res = await api.reconcileWorkOrders(opts ?? { dry_run: true })
+      if (!res.dry_run && Array.isArray(res.cancelled) && res.cancelled.length > 0) {
+        const cancelledSet = new Set(res.cancelled)
+        orders.value = orders.value.map((o) =>
+          cancelledSet.has(o.order_id) ? { ...o, status: 'CANCELLED' } : o
+        )
+      }
+      return { ok: Boolean(res.ok), result: res }
+    } catch (e) {
+      const message = errorMessage(e)
+      error.value = message
+      return { ok: false, message }
+    } finally {
+      reconcilingOrders.value = false
+    }
+  }
+
   async function dispatchOrder(orderId: string, payload: WorkOrderDispatchPayload): Promise<ActionResult> {
     mutatingOrderId.value = orderId
     error.value = null
@@ -1276,6 +1327,8 @@ export const useSwarmStore = defineStore('swarm', () => {
     orders,
     loadingOrders,
     mutatingOrderId,
+    triagingOrderId,
+    reconcilingOrders,
     selectedOrderId,
     loadingOrderDetail,
     orderEventsById,
@@ -1346,6 +1399,8 @@ export const useSwarmStore = defineStore('swarm', () => {
     pauseOrder,
     resumeOrder,
     cancelOrder,
-    fenceOrder
+    fenceOrder,
+    triageWorkOrder,
+    reconcileWorkOrders
   }
 })

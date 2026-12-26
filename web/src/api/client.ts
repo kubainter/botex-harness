@@ -53,6 +53,11 @@ import type {
   BacklogCreatePayload,
   BacklogPatchPayload,
   BacklogListResponse,
+  BlackboxRapSheetResponse,
+  RecipeInfo,
+  WorkOrderTriageResponse,
+  WorkOrderReconcileRequest,
+  WorkOrderReconcileResponse,
   SwarmWatchPolicyPatch,
   SwarmWatchPolicyResponse,
   SwarmChannelInfo,
@@ -617,14 +622,18 @@ export const api = {
     workspace_dir?: string
     limit?: number
     window_days?: number
-  } = {}): Promise<any> {
+  } = {}): Promise<BlackboxRapSheetResponse> {
     const q = new URLSearchParams()
     if (params.actor_agent) q.set('actor_agent', params.actor_agent)
     if (params.workspace_dir) q.set('workspace_dir', params.workspace_dir)
-    if (params.limit) q.set('limit', String(params.limit))
-    if (params.window_days) q.set('window_days', String(params.window_days))
+    if (params.limit !== undefined) q.set('limit', String(params.limit))
+    if (params.window_days !== undefined) q.set('window_days', String(params.window_days))
     const qs = q.toString()
-    return request<any>(`/api/blackbox/rap-sheet${qs ? '?' + qs : ''}`)
+    return request<BlackboxRapSheetResponse>(`/api/blackbox/rap-sheet${qs ? '?' + qs : ''}`)
+  },
+
+  async listRecipes(): Promise<RecipeInfo[]> {
+    return request<RecipeInfo[]>('/api/recipes')
   },
 
   // 9. Server-Side Skills Catalog (Skill Vault)
@@ -963,6 +972,22 @@ export const api = {
       `/api/swarm/orders/${encodeURIComponent(orderId)}/fence`,
       { method: 'POST', body: JSON.stringify(body) }
     )
+  },
+
+  async triageWorkOrder(orderId: string): Promise<WorkOrderTriageResponse> {
+    return request<WorkOrderTriageResponse>(
+      `/api/swarm/orders/${encodeURIComponent(orderId)}/triage`,
+      { method: 'POST' }
+    )
+  },
+
+  async reconcileWorkOrders(
+    body?: WorkOrderReconcileRequest
+  ): Promise<WorkOrderReconcileResponse> {
+    return request<WorkOrderReconcileResponse>('/api/swarm/orders/reconcile', {
+      method: 'POST',
+      body: JSON.stringify(body ?? { dry_run: true })
+    })
   },
 
   // 13a. Swarm Watch (shared notification policy)

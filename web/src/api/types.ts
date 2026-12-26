@@ -1165,6 +1165,70 @@ export interface BacklogListResponse {
 }
 
 // ---------------------------------------------------------------------------
+// BlackBox Rap Sheet, Server Recipes, WorkOrder Triage & Reconcile
+// ---------------------------------------------------------------------------
+
+export interface BlackboxIncident {
+  incident_id: string
+  timestamp: string
+  actor_agent: string
+  reported_by: string
+  source: string
+  workspace_id: string
+  skill_recipe: string
+  violation_code: string
+  severity: string
+  evidence_snippet: string
+  enforcement_action: string
+}
+
+export interface BlackboxRapSheetResponse {
+  ok: boolean
+  actor_agent: string
+  workspace_id: string
+  window_days: number
+  total_incidents: number
+  counts_by_code: Record<string, number>
+  counts_by_severity: Record<string, number>
+  incidents: BlackboxIncident[]
+}
+
+export interface RecipeInfo {
+  name: string
+  preferred_tier: string
+  weights: Record<string, number>
+}
+
+export interface WorkOrderTriageResponse {
+  ok: boolean
+  order_id: string
+  bot_slug: string
+  matches: Array<Record<string, unknown>>
+  decision: string
+  reason: string
+  resolved_harness?: string
+  dispatched?: boolean
+  dispatch_error?: string
+  order?: WorkOrderInfo
+}
+
+export interface WorkOrderReconcileRequest {
+  older_than_minutes?: number
+  include_all?: boolean
+  dry_run?: boolean
+}
+
+export interface WorkOrderReconcileResponse {
+  ok: boolean
+  scanned: number
+  candidates: string[]
+  cancelled: string[]
+  errors: Array<{ order_id: string; error: string }>
+  dry_run: boolean
+  include_all: boolean
+}
+
+// ---------------------------------------------------------------------------
 // Swarm Watch (shared notification policy across PWA and the desktop HUD)
 // ---------------------------------------------------------------------------
 
