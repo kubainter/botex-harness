@@ -426,6 +426,162 @@
       </div>
       </div>
     </details>
+
+    <!-- BlackBox Rap Sheet (collapsed by default, lazy-loaded on first expand) -->
+    <details
+      class="group overflow-hidden rounded-xl border border-botex-800 bg-botex-950/40"
+      @toggle="onRapSheetToggle"
+    >
+      <summary class="flex min-h-[44px] cursor-pointer select-none items-center justify-between gap-3 px-4 py-3 text-xs text-slate-300 transition hover:bg-botex-800/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-500/60">
+        <span class="min-w-0">
+          <span class="flex items-center gap-2 font-mono font-semibold uppercase tracking-wider">
+            <ShieldAlertIcon class="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+            <span>{{ t('blackbox.title') }}</span>
+            <span
+              v-if="rapSheet"
+              class="rounded-full border border-botex-700 bg-botex-900 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-200 tabular-nums"
+            >
+              {{ rapSheet.total_incidents }}
+            </span>
+          </span>
+          <span class="mt-0.5 block text-slate-400">{{ t('blackbox.subtitle') }}</span>
+        </span>
+        <ChevronDownIcon class="h-4 w-4 shrink-0 text-slate-500 transition-transform group-open:rotate-180" aria-hidden="true" />
+      </summary>
+
+      <div class="space-y-4 border-t border-botex-800 p-4">
+        <!-- Controls: window_days segmented toggle + refresh -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div
+            class="flex items-center gap-1 rounded-lg border border-botex-800 bg-botex-950 p-0.5"
+            role="group"
+            :aria-label="t('blackbox.window.label')"
+          >
+            <button
+              v-for="days in ([7, 30, 90] as const)"
+              :key="days"
+              type="button"
+              :aria-pressed="rapWindowDays === days"
+              :class="[
+                'min-h-[44px] min-w-[44px] rounded px-2.5 py-1 font-mono text-xs font-medium tabular-nums transition lg:min-h-[36px]',
+                rapWindowDays === days
+                  ? 'border border-cyan-500/30 bg-botex-800 text-cyan-200'
+                  : 'text-slate-300 hover:text-white'
+              ]"
+              @click="selectRapWindow(days)"
+            >
+              {{ t(`blackbox.window.${days}`) }}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            :disabled="rapLoading"
+            class="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-botex-700 bg-botex-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-botex-800 disabled:opacity-50 lg:min-h-[36px]"
+            @click="fetchRapSheet()"
+          >
+            <RefreshCwIcon class="h-3.5 w-3.5" :class="{ 'animate-spin': rapLoading }" aria-hidden="true" />
+            <span>{{ t('blackbox.refresh') }}</span>
+          </button>
+        </div>
+
+        <!-- Dismissible error banner -->
+        <div
+          v-if="rapError"
+          role="alert"
+          class="flex items-center justify-between gap-3 rounded-xl border border-rose-700/60 bg-rose-950/50 p-3 text-xs text-rose-200"
+        >
+          <span class="min-w-0 break-words font-mono">{{ apiErrorMessage(rapError, t) }}</span>
+          <button
+            type="button"
+            class="min-h-[44px] shrink-0 px-2 text-rose-300 hover:text-white lg:min-h-[36px]"
+            @click="rapError = null"
+          >
+            {{ t('backlog.dismiss_error') }}
+          </button>
+        </div>
+
+        <!-- Loading -->
+        <div v-if="rapLoading && !rapSheet" class="p-6 text-center font-mono text-xs text-slate-400" role="status">
+          {{ t('blackbox.loading') }}
+        </div>
+
+        <template v-else-if="rapSheet">
+          <!-- Summary strip: total + severity + code chips -->
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="inline-flex items-center gap-1.5 rounded-lg border border-botex-700 bg-botex-900 px-2.5 py-1 font-mono text-xs text-slate-200 tabular-nums">
+              <span class="text-slate-400">{{ t('blackbox.total') }}:</span>
+              <span class="font-semibold text-slate-100">{{ rapSheet.total_incidents }}</span>
+            </span>
+
+            <Badge
+              v-for="(count, sev) in rapSheet.counts_by_severity"
+              :key="`sev-${sev}`"
+              :variant="rapSeverityVariant(String(sev))"
+            >
+              <span class="inline-flex items-center gap-1 tabular-nums">
+                <AlertTriangleIcon class="h-3 w-3" aria-hidden="true" />
+                <span>{{ rapSeverityLabel(String(sev)) }}: {{ count }}</span>
+              </span>
+            </Badge>
+
+            <span
+              v-for="(count, code) in rapSheet.counts_by_code"
+              :key="`code-${code}`"
+              class="inline-flex items-center gap-1 rounded-full border border-botex-700 bg-botex-900 px-2.5 py-0.5 font-mono text-xs text-slate-200 tabular-nums"
+            >
+              <span>{{ code }}</span>
+              <span class="text-slate-400">×{{ count }}</span>
+            </span>
+          </div>
+
+          <!-- Empty state -->
+          <div
+            v-if="rapSheet.incidents.length === 0"
+            class="rounded-xl border border-botex-800 bg-botex-900 p-6 text-center text-xs text-slate-300"
+          >
+            {{ t('blackbox.empty').replace('{days}', String(rapSheet.window_days || rapWindowDays)) }}
+          </div>
+
+          <!-- Responsive incident list -->
+          <ul v-else class="space-y-2">
+            <li
+              v-for="inc in rapSheet.incidents"
+              :key="inc.incident_id"
+              class="rounded-xl border border-botex-800 bg-botex-900 p-3.5 text-xs"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-mono font-semibold text-slate-100">{{ inc.violation_code }}</span>
+                  <Badge :variant="rapSeverityVariant(inc.severity)">
+                    <span class="inline-flex items-center gap-1">
+                      <AlertTriangleIcon class="h-3 w-3" aria-hidden="true" />
+                      <span>{{ rapSeverityLabel(inc.severity) }}</span>
+                    </span>
+                  </Badge>
+                  <span class="rounded border border-botex-700 bg-botex-950 px-2 py-0.5 font-mono text-[11px] text-slate-300">
+                    {{ t('blackbox.field.action') }}: {{ inc.enforcement_action || '—' }}
+                  </span>
+                </div>
+                <span class="font-mono text-[11px] text-slate-400 tabular-nums">
+                  {{ formatRapTime(inc.timestamp) }}
+                </span>
+              </div>
+
+              <p v-if="inc.evidence_snippet" class="mt-2 break-words text-xs leading-relaxed text-slate-200">
+                {{ inc.evidence_snippet }}
+              </p>
+
+              <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-slate-400">
+                <span>{{ t('blackbox.field.actor') }}: <span class="text-slate-200">{{ inc.actor_agent || '—' }}</span></span>
+                <span v-if="inc.skill_recipe">{{ t('blackbox.field.recipe') }}: <span class="text-slate-200">{{ inc.skill_recipe }}</span></span>
+                <span v-if="inc.workspace_id">{{ t('blackbox.field.workspace') }}: <span class="text-slate-200">{{ inc.workspace_id }}</span></span>
+              </div>
+            </li>
+          </ul>
+        </template>
+      </div>
+    </details>
     </template>
   </div>
 </template>
@@ -437,17 +593,20 @@ import { storeToRefs } from 'pinia'
 import { useWalletStore } from '../stores/wallet'
 import { useAnalyticsStore } from '../stores/analytics'
 import { useI18n } from '../i18n'
-import type { AnalyticsResponse } from '../api/types'
+import type { AnalyticsResponse, BlackboxRapSheetResponse } from '../api/types'
+import { api } from '../api/client'
 import Badge from '../components/common/Badge.vue'
 import StatsPanel from '../components/stats/StatsPanel.vue'
 import QuotaWindowCard from '../components/wallet/QuotaWindowCard.vue'
 import WalletHero from '../components/wallet/WalletHero.vue'
 import {
+  AlertTriangle as AlertTriangleIcon,
   Wallet as WalletIcon,
   RefreshCw as RefreshCwIcon,
   CreditCard as CreditCardIcon,
   TrendingUp as TrendingUpIcon,
   Shield as ShieldIcon,
+  ShieldAlert as ShieldAlertIcon,
   Clock as ClockIcon,
   ChevronDown as ChevronDownIcon
 } from 'lucide-vue-next'
@@ -564,6 +723,68 @@ function formatCompactTokens(tokens: number) {
   if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`
   if (n >= 1000) return `${(n / 1000).toFixed(0)}k`
   return String(n)
+}
+
+// --- BlackBox Rap Sheet (lazy-loaded on first expand) -----------------------
+const rapSheet = ref<BlackboxRapSheetResponse | null>(null)
+const rapLoading = ref<boolean>(false)
+const rapError = ref<unknown>(null)
+const rapWindowDays = ref<7 | 30 | 90>(30)
+const rapLoadedOnce = ref<boolean>(false)
+
+async function fetchRapSheet(): Promise<void> {
+  rapLoading.value = true
+  rapError.value = null
+  try {
+    rapSheet.value = await api.getBlackboxRapSheet({
+      limit: 25,
+      window_days: rapWindowDays.value
+    })
+    rapLoadedOnce.value = true
+  } catch (e) {
+    rapError.value = e
+  } finally {
+    rapLoading.value = false
+  }
+}
+
+function onRapSheetToggle(e: Event): void {
+  const el = e.target as HTMLDetailsElement | null
+  if (el?.open && !rapLoadedOnce.value && !rapLoading.value) {
+    void fetchRapSheet()
+  }
+}
+
+function selectRapWindow(days: 7 | 30 | 90): void {
+  if (rapWindowDays.value === days) return
+  rapWindowDays.value = days
+  void fetchRapSheet()
+}
+
+function rapSeverityVariant(severity: string): 'danger' | 'warning' | 'info' | 'default' {
+  const s = severity.trim().toLowerCase()
+  if (s === 'high' || s === 'critical') return 'danger'
+  if (s === 'medium') return 'warning'
+  if (s === 'low') return 'info'
+  return 'default'
+}
+
+function rapSeverityLabel(severity: string): string {
+  const key = `blackbox.severity.${severity.trim().toLowerCase()}`
+  const label = t(key)
+  return label === key ? severity : label
+}
+
+function formatRapTime(raw: string): string {
+  if (!raw) return '—'
+  const d = new Date(raw)
+  if (Number.isNaN(d.getTime())) return raw
+  return d.toLocaleString(locale.value === 'pl' ? 'pl-PL' : 'en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  })
 }
 </script>
 

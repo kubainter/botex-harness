@@ -60,9 +60,11 @@ epoch, and the UI has to show that truthfully in real time.
 
 ## Capabilities and Constraints
 
-**Confirmed functionality** — hash-routed views: Chat, Tasks & WorkOrders, Bots,
-Hosts, Channels, Approvals, Truth review, Memory (list and graph), Wallet, Settings.
-Installable PWA (Vue 3, Pinia, Tailwind CSS). Polish (default) and English.
+**Confirmed functionality** — hash-routed views: Chat, Tasks & WorkOrders (with
+Personal Backlog, WorkOrder triage/reconcile, and worker recipes), Bots, Hosts,
+Channels, Approvals, Truth review, Memory (list and graph), Wallet (with
+BlackBox Rap Sheet), Settings. Installable PWA (Vue 3, Pinia, Tailwind CSS).
+Polish (default) and English.
 
 **Constraints future work must preserve:**
 

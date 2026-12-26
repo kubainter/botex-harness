@@ -738,6 +738,139 @@ function route(method, pathname, query, body, res) {
     if (!bot) return json(res, 404, { detail: `mock: unknown bot ${slug}` })
     return json(res, 200, { ok: true, bot, leases: (BOT_LEASES[slug] || []).filter((l) => l.expires_at > Date.now() / 1000) })
   }
+  if (method === 'GET' && pathname === '/api/recipes') {
+    return json(res, 200, MOCK_RECIPES)
+  }
+  if (method === 'GET' && pathname === '/api/blackbox/rap-sheet') {
+    const windowDays = Math.max(1, Math.min(365, Number(query.get('window_days') || '30') || 30))
+    const limit = Math.max(1, Math.min(200, Number(query.get('limit') || '20') || 20))
+    const actor = (query.get('actor_agent') || '').trim()
+    const ws = (query.get('workspace_dir') || '').trim()
+    const cutoffMs = Date.now() - windowDays * 86400e3
+    const filtered = BLACKBOX_INCIDENTS.filter((inc) => {
+      if (new Date(inc.timestamp).getTime() < cutoffMs) return false
+      if (actor && inc.actor_agent !== actor) return false
+      if (ws && inc.workspace_id !== ws) return false
+      return true
+    }).slice(0, limit)
+    const countsByCode = {}
+    const countsBySeverity = {}
+    for (const inc of filtered) {
+      countsByCode[inc.violation_code] = (countsByCode[inc.violation_code] || 0) + 1
+      countsBySeverity[inc.severity] = (countsBySeverity[inc.severity] || 0) + 1
+    }
+    return json(res, 200, {
+      ok: true,
+      actor_agent: actor,
+      workspace_id: ws,
+      window_days: windowDays,
+      total_incidents: filtered.length,
+      counts_by_code: countsByCode,
+      counts_by_severity: countsBySeverity,
+      incidents: filtered,
+    })
+  }
+  if (method === 'POST' && pathname === '/api/swarm/orders/reconcile') {
+    const dryRun = body.dry_run !== false
+    const includeAll = Boolean(body.include_all)
+    const candidates = WORK_ORDERS.filter((o) => o.status === 'QUEUED').map((o) => o.order_id)
+    const cancelled = []
+    if (!dryRun) {
+      for (const o of WORK_ORDERS) {
+        if (candidates.includes(o.order_id)) {
+          o.status = 'CANCELLED'
+          o.updated_at = new Date().toISOString()
+          cancelled.push(o.order_id)
+        }
+      }
+    }
+    return json(res, 200, {
+      ok: true,
+      scanned: WORK_ORDERS.length,
+      candidates,
+      cancelled,
+      errors: [],
+      dry_run: dryRun,
+      include_all: includeAll,
+    })
+  }
+  if (method === 'POST' && pathname.startsWith('/api/swarm/orders/') && pathname.endsWith('/triage')) {
+    const orderId = decodeURIComponent(pathname.split('/')[4])
+    const order = WORK_ORDERS.find((o) => o.order_id === orderId)
+    if (!order) return json(res, 404, { detail: 'mock: unknown order' })
+    order.bot_slug = order.bot_slug || 'ops-sentinel'
+    order.updated_at = new Date().toISOString()
+    return json(res, 200, {
+      ok: true,
+      order_id: order.order_id,
+      bot_slug: order.bot_slug,
+      matches: [{ bot_slug: order.bot_slug, score: 0.92 }],
+      decision: 'assign_hold',
+      reason: 'Matched ops-sentinel; awaiting operator dispatch.',
+      resolved_harness: 'botex',
+      order: { ...order },
+    })
+  }
+  if (method === 'GET' && pathname === '/api/backlog') {
+    const statusFilter = (query.get('status') || '').trim().toLowerCase()
+    const wsFilter = (query.get('workspace_id') || '').trim()
+    if (statusFilter && !BACKLOG_VALID_STATUSES.has(statusFilter)) {
+      return json(res, 400, { detail: { ok: false, error: 'invalid_status' } })
+    }
+    const items = BACKLOG_ITEMS.filter((it) => {
+      if (statusFilter && it.status !== statusFilter) return false
+      if (wsFilter && it.workspace_id !== wsFilter) return false
+      return true
+    })
+    return json(res, 200, { ok: true, items, count: items.length })
+  }
+  if (method === 'POST' && pathname === '/api/backlog') {
+    const statusVal = String(body.status || 'pending').trim().toLowerCase()
+    if (!BACKLOG_VALID_STATUSES.has(statusVal)) {
+      return json(res, 400, { detail: { ok: false, error: 'invalid_status' } })
+    }
+    const parsedObj =
+      body.parsed_work_order && typeof body.parsed_work_order === 'object'
+        ? body.parsed_work_order
+        : {}
+    const item = {
+      item_id: String(body.item_id || '').trim() || 'bl-' + randomUUID().slice(0, 8),
+      host_origin: 'operator@pwa',
+      workspace_id: String(body.workspace_id || '').trim(),
+      repo_hint: String(body.repo_hint || '').trim(),
+      transcript_masked: String(body.transcript_masked || body.transcript || '').trim(),
+      parsed_work_order_json: JSON.stringify(parsedObj),
+      parsed_work_order: parsedObj,
+      status: statusVal,
+      created_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 7 * 86400e3).toISOString(),
+    }
+    BACKLOG_ITEMS.unshift(item)
+    return json(res, 201, { ok: true, ...item })
+  }
+  if (method === 'PATCH' && pathname.startsWith('/api/backlog/')) {
+    const itemId = decodeURIComponent(pathname.slice('/api/backlog/'.length))
+    const item = BACKLOG_ITEMS.find((x) => x.item_id === itemId)
+    if (!item) return json(res, 404, { detail: { ok: false, error: 'item_not_found' } })
+    if (body.status !== undefined) {
+      const nextStatus = String(body.status || '').trim().toLowerCase()
+      if (!BACKLOG_VALID_STATUSES.has(nextStatus)) {
+        return json(res, 400, { detail: { ok: false, error: 'invalid_status' } })
+      }
+      item.status = nextStatus
+    }
+    if (body.transcript_masked !== undefined) item.transcript_masked = String(body.transcript_masked)
+    if (body.workspace_id !== undefined) item.workspace_id = String(body.workspace_id)
+    if (body.repo_hint !== undefined) item.repo_hint = String(body.repo_hint)
+    return json(res, 200, { ok: true, ...item })
+  }
+  if (method === 'DELETE' && pathname.startsWith('/api/backlog/')) {
+    const itemId = decodeURIComponent(pathname.slice('/api/backlog/'.length))
+    const idx = BACKLOG_ITEMS.findIndex((x) => x.item_id === itemId)
+    if (idx < 0) return json(res, 404, { detail: { ok: false, error: 'item_not_found' } })
+    BACKLOG_ITEMS.splice(idx, 1)
+    return json(res, 200, { ok: true, item_id: itemId, deleted: true })
+  }
   if (method === 'POST' && pathname === '/api/chat/abort') return json(res, 200, { ok: true })
   if (method === 'POST' && pathname === '/api/analytics/digest') return json(res, 200, { ok: true, text: 'mock digest', memory_id: 'mem_mock_digest' })
   if (method === 'POST' && pathname === '/api/chat') return streamChat(res, body)
@@ -769,6 +902,120 @@ const MOCK_CHANNELS = [
     memory_id: 'mem_a7b9e1',
     closed_at: iso(3600e3 * 4)
   }
+]
+
+const MOCK_RECIPES = [
+  { name: 'planner', preferred_tier: 'reasoning', weights: { accuracy: 0.5, speed: 0.2, cost: 0.3 } },
+  { name: 'reviewer', preferred_tier: 'balanced', weights: { accuracy: 0.6, speed: 0.2, cost: 0.2 } },
+  { name: 'security-reviewer', preferred_tier: 'reasoning', weights: { accuracy: 0.7, speed: 0.1, cost: 0.2 } },
+  { name: 'tdd', preferred_tier: 'coding', weights: { accuracy: 0.5, speed: 0.3, cost: 0.2 } },
+]
+
+const BLACKBOX_INCIDENTS = [
+  {
+    incident_id: 'inc_mock_01',
+    timestamp: iso(3600e3 * 4),
+    actor_agent: 'worker-coder',
+    reported_by: 'operator',
+    source: 'operator',
+    workspace_id: 'ws_harness',
+    skill_recipe: 'reviewer',
+    violation_code: 'SEC_01',
+    severity: 'high',
+    evidence_snippet: 'Attempted to inspect restricted environment config before guard halt.',
+    enforcement_action: 'warn',
+  },
+  {
+    incident_id: 'inc_mock_02',
+    timestamp: iso(86400e3 * 3),
+    actor_agent: 'worker-planner',
+    reported_by: 'ops-sentinel',
+    source: 'sentinel',
+    workspace_id: 'ws_pwa',
+    skill_recipe: 'planner',
+    violation_code: 'LOOP_01',
+    severity: 'medium',
+    evidence_snippet: 'Repeated identical search tool invocation 4 times without narrowing query.',
+    enforcement_action: 'throttle',
+  },
+  {
+    incident_id: 'inc_mock_03',
+    timestamp: iso(86400e3 * 18),
+    actor_agent: 'worker-tdd',
+    reported_by: 'operator',
+    source: 'operator',
+    workspace_id: 'ws_harness',
+    skill_recipe: 'tdd',
+    violation_code: 'SCOPE_02',
+    severity: 'low',
+    evidence_snippet: 'Proposed edit to out-of-scope file; blocked by scope gate.',
+    enforcement_action: 'log',
+  },
+]
+
+const BACKLOG_VALID_STATUSES = new Set(['pending', 'deferred', 'dispatched', 'dismissed'])
+
+const BACKLOG_ITEMS = [
+  {
+    item_id: 'bl-voice-01',
+    host_origin: 'ears@workstation',
+    workspace_id: 'ws_harness',
+    repo_hint: 'harness',
+    transcript_masked: 'Sprawdź flaky test w verify_gate i przygotuj diagnozę przed nocnym deployem',
+    parsed_work_order_json: JSON.stringify({
+      goal: 'Diagnose flaky verify_gate test before nightly deploy',
+      workspace_id: 'ws_harness',
+      mode_request: 'readonly',
+    }),
+    parsed_work_order: {
+      goal: 'Diagnose flaky verify_gate test before nightly deploy',
+      workspace_id: 'ws_harness',
+      mode_request: 'readonly',
+    },
+    status: 'pending',
+    created_at: iso(1800e3),
+    expires_at: iso(-6 * 86400e3),
+  },
+  {
+    item_id: 'bl-pwa-02',
+    host_origin: 'operator@pwa',
+    workspace_id: 'ws_pwa',
+    repo_hint: 'web-pwa',
+    transcript_masked: 'Zaktualizuj mapę i18n dla ustawień powiadomień Swarm Watch',
+    parsed_work_order_json: JSON.stringify({
+      goal: 'Audit Swarm Watch i18n keys',
+      workspace_id: 'ws_pwa',
+      mode_request: 'edit',
+    }),
+    parsed_work_order: {
+      goal: 'Audit Swarm Watch i18n keys',
+      workspace_id: 'ws_pwa',
+      mode_request: 'edit',
+    },
+    status: 'deferred',
+    created_at: iso(3600e3 * 5),
+    expires_at: iso(-5 * 86400e3),
+  },
+  {
+    item_id: 'bl-voice-03',
+    host_origin: 'ears@workstation',
+    workspace_id: 'ws_harness',
+    repo_hint: 'harness',
+    transcript_masked: 'Przejrzyj logi rotacji kluczy Edge z ostatniej doby',
+    parsed_work_order_json: JSON.stringify({
+      goal: 'Review Edge token rotation logs',
+      workspace_id: 'ws_harness',
+      mode_request: 'readonly',
+    }),
+    parsed_work_order: {
+      goal: 'Review Edge token rotation logs',
+      workspace_id: 'ws_harness',
+      mode_request: 'readonly',
+    },
+    status: 'dispatched',
+    created_at: iso(86400e3),
+    expires_at: iso(-4 * 86400e3),
+  },
 ]
 
 const WORKSPACE_FREEZES = [
@@ -822,7 +1069,7 @@ function streamChat(res, body) {
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, `http://${req.headers.host || 'localhost'}`)
   const pathname = u.pathname
-  if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS', 'Access-Control-Allow-Headers': '*' }); return res.end() }
+  if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS', 'Access-Control-Allow-Headers': '*' }); return res.end() }
 
   const isApi = pathname.startsWith('/api/')
   const auth = req.headers.authorization || ''

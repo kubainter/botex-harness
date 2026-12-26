@@ -15,6 +15,14 @@ import type {
   WorkOrderDetail,
   WorkOrderEvent,
   WorkOrderDispatchPayload,
+  WorkOrderCreateRequest,
+  WorkOrderTriageResponse,
+  WorkOrderReconcileRequest,
+  WorkOrderReconcileResponse,
+  BacklogStatus,
+  BacklogItem,
+  BacklogCreatePayload,
+  BacklogPatchPayload,
   SwarmChannelInfo,
   ChannelCreatePayload,
   ChannelMessagePayload,
@@ -112,6 +120,188 @@ export const useSwarmStore = defineStore('swarm', () => {
       return { ok: false, message }
     } finally {
       unfreezingId.value = null
+    }
+  }
+
+  // --- Personal Backlog -----------------------------------------------------
+  const backlogItems = ref<BacklogItem[]>([])
+  const loadingBacklog = ref<boolean>(false)
+  const backlogError = ref<string | null>(null)
+  const mutatingBacklogId = ref<string | null>(null)
+
+  function parseBacklogWorkOrder(item: BacklogItem): Record<string, unknown> {
+    if (item.parsed_work_order && typeof item.parsed_work_order === 'object') {
+      return { ...item.parsed_work_order }
+    }
+    const raw = item.parsed_work_order_json
+    if (raw && typeof raw === 'object') return { ...raw }
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>
+        }
+      } catch {
+        return {}
+      }
+    }
+    return {}
+  }
+
+  async function fetchBacklog(status?: BacklogStatus | ''): Promise<void> {
+    loadingBacklog.value = true
+    backlogError.value = null
+    try {
+      const res = await api.listBacklog(status ? { status } : undefined)
+      backlogItems.value = res.items ?? []
+    } catch (e) {
+      backlogError.value = errorMessage(e)
+    } finally {
+      loadingBacklog.value = false
+    }
+  }
+
+  async function createBacklogItem(
+    payload: BacklogCreatePayload
+  ): Promise<{ ok: boolean; item?: BacklogItem; message?: string }> {
+    mutatingBacklogId.value = '__create__'
+    backlogError.value = null
+    try {
+      const created = await api.createBacklogItem(payload)
+      const item: BacklogItem = {
+        item_id: created.item_id,
+        host_origin: created.host_origin,
+        workspace_id: created.workspace_id,
+        repo_hint: created.repo_hint,
+        transcript_masked: created.transcript_masked,
+        parsed_work_order_json: created.parsed_work_order_json,
+        parsed_work_order: created.parsed_work_order,
+        status: created.status,
+        created_at: created.created_at,
+        expires_at: created.expires_at
+      }
+      backlogItems.value = [item, ...backlogItems.value.filter((x) => x.item_id !== item.item_id)]
+      return { ok: true, item }
+    } catch (e) {
+      const message = errorMessage(e)
+      backlogError.value = message
+      return { ok: false, message }
+    } finally {
+      mutatingBacklogId.value = null
+    }
+  }
+
+  async function updateBacklogItem(
+    itemId: string,
+    patch: BacklogPatchPayload
+  ): Promise<{ ok: boolean; item?: BacklogItem; message?: string }> {
+    mutatingBacklogId.value = itemId
+    backlogError.value = null
+    try {
+      const updated = await api.updateBacklogItem(itemId, patch)
+      const idx = backlogItems.value.findIndex((x) => x.item_id === itemId)
+      if (idx >= 0) {
+        backlogItems.value[idx] = { ...backlogItems.value[idx], ...updated }
+      }
+      return { ok: true, item: idx >= 0 ? backlogItems.value[idx] : updated }
+    } catch (e) {
+      const message = errorMessage(e)
+      backlogError.value = message
+      return { ok: false, message }
+    } finally {
+      mutatingBacklogId.value = null
+    }
+  }
+
+  async function deleteBacklogItem(itemId: string): Promise<ActionResult> {
+    mutatingBacklogId.value = itemId
+    backlogError.value = null
+    try {
+      await api.deleteBacklogItem(itemId)
+      backlogItems.value = backlogItems.value.filter((x) => x.item_id !== itemId)
+      return { ok: true }
+    } catch (e) {
+      const message = errorMessage(e)
+      backlogError.value = message
+      return { ok: false, message }
+    } finally {
+      mutatingBacklogId.value = null
+    }
+  }
+
+  async function promoteBacklogToOrder(
+    item: BacklogItem,
+    overrides?: Partial<WorkOrderCreateRequest>
+  ): Promise<{ ok: boolean; order_id?: string; message?: string }> {
+    mutatingBacklogId.value = item.item_id
+    backlogError.value = null
+    try {
+      const parsed = parseBacklogWorkOrder(item)
+      const safeStem = item.item_id.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 40) || 'item'
+      const orderId =
+        (overrides?.order_id && overrides.order_id.trim()) ||
+        `wo-${safeStem}-${Date.now().toString(36)}`
+      const defaultGoal =
+        (typeof parsed.goal === 'string' && parsed.goal.trim()) ||
+        item.transcript_masked ||
+        item.item_id
+      const defaultWorkspace =
+        (typeof parsed.workspace_id === 'string' && parsed.workspace_id.trim()) ||
+        item.workspace_id ||
+        ''
+      const defaultMode =
+        (typeof parsed.mode_request === 'string' && parsed.mode_request.trim()) || 'readonly'
+      const mergedPayload: Record<string, unknown> = {
+        ...parsed,
+        goal: defaultGoal,
+        workspace_id: defaultWorkspace,
+        repo_hint: item.repo_hint || '',
+        mode_request: defaultMode,
+        backlog_item_id: item.item_id,
+        ...(overrides?.payload ?? {})
+      }
+      const createReq: WorkOrderCreateRequest = {
+        order_id: orderId,
+        bot_slug: overrides?.bot_slug ?? (typeof parsed.bot_slug === 'string' ? parsed.bot_slug : ''),
+        host_id: overrides?.host_id ?? (typeof parsed.host_id === 'string' ? parsed.host_id : ''),
+        status: overrides?.status || 'QUEUED',
+        payload: mergedPayload
+      }
+      const created = await api.createWorkOrder(createReq)
+      if (!created?.ok) {
+        const message = 'WorkOrder creation returned not ok'
+        backlogError.value = message
+        return { ok: false, message }
+      }
+      const nowIso = new Date().toISOString()
+      const newOrder: WorkOrderInfo = {
+        order_id: created.order_id || orderId,
+        bot_slug: createReq.bot_slug || '',
+        status: created.status || 'QUEUED',
+        epoch: created.epoch ?? 0,
+        host_id: createReq.host_id || undefined,
+        workspace_id: String(mergedPayload.workspace_id || '') || undefined,
+        created_at: nowIso,
+        updated_at: nowIso,
+        ...mergedPayload
+      }
+      orders.value = [newOrder, ...orders.value.filter((o) => o.order_id !== newOrder.order_id)]
+      try {
+        const patched = await api.updateBacklogItem(item.item_id, { status: 'dispatched' })
+        const idx = backlogItems.value.findIndex((x) => x.item_id === item.item_id)
+        if (idx >= 0) {
+          backlogItems.value[idx] = { ...backlogItems.value[idx], ...patched, status: 'dispatched' }
+        }
+      } catch (patchErr) {
+        backlogError.value = errorMessage(patchErr)
+      }
+      return { ok: true, order_id: newOrder.order_id }
+    } catch (e) {
+      const message = errorMessage(e)
+      backlogError.value = message
+      return { ok: false, message }
+    } finally {
+      mutatingBacklogId.value = null
     }
   }
 
@@ -561,6 +751,54 @@ export const useSwarmStore = defineStore('swarm', () => {
 
   async function fenceOrder(orderId: string, body: { expected_epoch: number; reason?: string; status?: string }): Promise<ActionResult> {
     return mutateOrder(orderId, () => api.fenceWorkOrder(orderId, body))
+  }
+
+  const triagingOrderId = ref<string | null>(null)
+  const reconcilingOrders = ref<boolean>(false)
+
+  async function triageWorkOrder(
+    orderId: string
+  ): Promise<{ ok: boolean; triage?: WorkOrderTriageResponse; message?: string }> {
+    triagingOrderId.value = orderId
+    error.value = null
+    try {
+      const res = await api.triageWorkOrder(orderId)
+      if (res.order) {
+        applyOrderPatch(orderId, res.order)
+      } else if (res.bot_slug) {
+        applyOrderPatch(orderId, { bot_slug: res.bot_slug })
+      }
+      return { ok: Boolean(res.ok), triage: res }
+    } catch (e) {
+      const message = errorMessage(e)
+      error.value = message
+      return { ok: false, message }
+    } finally {
+      triagingOrderId.value = null
+    }
+  }
+
+  async function reconcileWorkOrders(
+    opts?: WorkOrderReconcileRequest
+  ): Promise<{ ok: boolean; result?: WorkOrderReconcileResponse; message?: string }> {
+    reconcilingOrders.value = true
+    error.value = null
+    try {
+      const res = await api.reconcileWorkOrders(opts ?? { dry_run: true })
+      if (!res.dry_run && Array.isArray(res.cancelled) && res.cancelled.length > 0) {
+        const cancelledSet = new Set(res.cancelled)
+        orders.value = orders.value.map((o) =>
+          cancelledSet.has(o.order_id) ? { ...o, status: 'CANCELLED' } : o
+        )
+      }
+      return { ok: Boolean(res.ok), result: res }
+    } catch (e) {
+      const message = errorMessage(e)
+      error.value = message
+      return { ok: false, message }
+    } finally {
+      reconcilingOrders.value = false
+    }
   }
 
   async function dispatchOrder(orderId: string, payload: WorkOrderDispatchPayload): Promise<ActionResult> {
@@ -1089,6 +1327,8 @@ export const useSwarmStore = defineStore('swarm', () => {
     orders,
     loadingOrders,
     mutatingOrderId,
+    triagingOrderId,
+    reconcilingOrders,
     selectedOrderId,
     loadingOrderDetail,
     orderEventsById,
@@ -1129,6 +1369,16 @@ export const useSwarmStore = defineStore('swarm', () => {
     refreshBrief,
     toggleBotPause,
     registerBot,
+    // backlog
+    backlogItems,
+    loadingBacklog,
+    backlogError,
+    mutatingBacklogId,
+    fetchBacklog,
+    createBacklogItem,
+    updateBacklogItem,
+    deleteBacklogItem,
+    promoteBacklogToOrder,
     // edge access tokens
     edgeTokens,
     loadingTokens,
@@ -1149,6 +1399,8 @@ export const useSwarmStore = defineStore('swarm', () => {
     pauseOrder,
     resumeOrder,
     cancelOrder,
-    fenceOrder
+    fenceOrder,
+    triageWorkOrder,
+    reconcileWorkOrders
   }
 })

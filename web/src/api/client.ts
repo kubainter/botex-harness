@@ -48,6 +48,16 @@ import type {
   WorkOrderActionRequest,
   WorkOrderFenceRequest,
   WorkOrderDetailResponse,
+  BacklogStatus,
+  BacklogItem,
+  BacklogCreatePayload,
+  BacklogPatchPayload,
+  BacklogListResponse,
+  BlackboxRapSheetResponse,
+  RecipeInfo,
+  WorkOrderTriageResponse,
+  WorkOrderReconcileRequest,
+  WorkOrderReconcileResponse,
   SwarmWatchPolicyPatch,
   SwarmWatchPolicyResponse,
   SwarmChannelInfo,
@@ -612,14 +622,18 @@ export const api = {
     workspace_dir?: string
     limit?: number
     window_days?: number
-  } = {}): Promise<any> {
+  } = {}): Promise<BlackboxRapSheetResponse> {
     const q = new URLSearchParams()
     if (params.actor_agent) q.set('actor_agent', params.actor_agent)
     if (params.workspace_dir) q.set('workspace_dir', params.workspace_dir)
-    if (params.limit) q.set('limit', String(params.limit))
-    if (params.window_days) q.set('window_days', String(params.window_days))
+    if (params.limit !== undefined) q.set('limit', String(params.limit))
+    if (params.window_days !== undefined) q.set('window_days', String(params.window_days))
     const qs = q.toString()
-    return request<any>(`/api/blackbox/rap-sheet${qs ? '?' + qs : ''}`)
+    return request<BlackboxRapSheetResponse>(`/api/blackbox/rap-sheet${qs ? '?' + qs : ''}`)
+  },
+
+  async listRecipes(): Promise<RecipeInfo[]> {
+    return request<RecipeInfo[]>('/api/recipes')
   },
 
   // 9. Server-Side Skills Catalog (Skill Vault)
@@ -960,6 +974,22 @@ export const api = {
     )
   },
 
+  async triageWorkOrder(orderId: string): Promise<WorkOrderTriageResponse> {
+    return request<WorkOrderTriageResponse>(
+      `/api/swarm/orders/${encodeURIComponent(orderId)}/triage`,
+      { method: 'POST' }
+    )
+  },
+
+  async reconcileWorkOrders(
+    body?: WorkOrderReconcileRequest
+  ): Promise<WorkOrderReconcileResponse> {
+    return request<WorkOrderReconcileResponse>('/api/swarm/orders/reconcile', {
+      method: 'POST',
+      body: JSON.stringify(body ?? { dry_run: true })
+    })
+  },
+
   // 13a. Swarm Watch (shared notification policy)
   async getSwarmWatchPolicy(): Promise<SwarmWatchPolicyResponse> {
     return request<SwarmWatchPolicyResponse>('/api/swarm/watch/policy')
@@ -1033,6 +1063,46 @@ export const api = {
     return request<ChannelFinalizeResponse>(
       `/api/swarm/channels/${encodeURIComponent(channelId)}/finalize`,
       { method: 'POST' }
+    )
+  },
+
+  // 15. Personal Backlog (voice & quick-add items)
+  async listBacklog(params?: {
+    status?: BacklogStatus | ''
+    workspace_id?: string
+    limit?: number
+  }): Promise<BacklogListResponse> {
+    const q = new URLSearchParams()
+    if (params?.status) q.set('status', params.status)
+    if (params?.workspace_id) q.set('workspace_id', params.workspace_id)
+    if (params?.limit !== undefined) q.set('limit', String(params.limit))
+    const qs = q.toString()
+    return request<BacklogListResponse>(`/api/backlog${qs ? '?' + qs : ''}`)
+  },
+
+  async createBacklogItem(body: BacklogCreatePayload): Promise<BacklogItem & { ok: boolean }> {
+    return request<BacklogItem & { ok: boolean }>('/api/backlog', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    })
+  },
+
+  async updateBacklogItem(
+    itemId: string,
+    body: BacklogPatchPayload
+  ): Promise<BacklogItem & { ok: boolean }> {
+    return request<BacklogItem & { ok: boolean }>(
+      `/api/backlog/${encodeURIComponent(itemId)}`,
+      { method: 'PATCH', body: JSON.stringify(body) }
+    )
+  },
+
+  async deleteBacklogItem(
+    itemId: string
+  ): Promise<{ ok: boolean; item_id?: string; deleted?: boolean }> {
+    return request<{ ok: boolean; item_id?: string; deleted?: boolean }>(
+      `/api/backlog/${encodeURIComponent(itemId)}`,
+      { method: 'DELETE' }
     )
   }
 }
