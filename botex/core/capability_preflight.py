@@ -153,6 +153,17 @@ def preflight_task_capabilities(
                     missing_capabilities=("exec",),
                     required_capabilities=required,
                 )
+            try:
+                from botex.edge.verify_gate import parse_verify_command
+
+                parse_verify_command(verify_command)
+            except ValueError as exc:
+                return _failure(
+                    error_code="invalid_verify_command",
+                    message=f"Invalid verify_command: {exc}",
+                    required_capabilities=required,
+                    failure_kind="security_or_policy_block",
+                )
         elif not exec_enabled or CAP_EXEC not in caps:
             return _failure(
                 error_code="capability_missing",

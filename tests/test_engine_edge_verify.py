@@ -27,7 +27,11 @@ class _FakeEdgeExecutor:
             {
                 "device_id": "dev_x",
                 "workspace_id": "ws_x",
-                "capabilities": {"verify_timeout_ceiling_s": 300},
+                "capabilities": {
+                    "allow_edge_verify": True,
+                    "verify_timeout_ceiling_s": 300,
+                    "allowed_tools": ["edge_verify", "edge_rollback", "edge_stat_and_hash"],
+                },
             },
         )()
 
@@ -98,14 +102,14 @@ def test_edge_rollback_invoked_and_freezes_when_reap_unconfirmed(
             lambda *a, **kw: frozen_calls.append(kw),
         )
 
-        # Case 1: last_edge_verify_reaped=False => skip blind rollback and freeze immediately
+        # Case 1: last_edge_verify_reaped=False => skip blind rollback and freeze EVEN WITH ZERO files_touched
         ex_unreaped = _FakeEdgeExecutor({"edge_rollback": [{"ok": True, "restored_paths": []}]})
         clean1 = await _rollback_attempt_async(
             "t_unreaped",
-            ["app.py"],
+            [],
             str(tmp_path),
             tool_executor=ex_unreaped,
-            rollback_security_state={"last_edge_verify_reaped": False, "edge_lease_token": "l1"},
+            rollback_security_state={"edge_verify_unreaped_sticky": True, "edge_lease_token": "l1"},
         )
         assert clean1 is False
         assert ex_unreaped.calls == []
@@ -217,5 +221,40 @@ def test_remote_executor_reresolves_session_and_workspace_lock(
         l_a = server_cloud._get_edge_workspace_lock("dev_reconn:ws_reconn")
         l_b = server_cloud._get_edge_workspace_lock("dev_reconn:ws_reconn")
         assert l_a is l_b
+
+    asyncio.run(_run())
+
+
+def test_malformed_edge_verify_response_marks_unreaped_sticky(tmp_path: Path) -> None:
+    async def _run() -> None:
+        # Malformed ok=True with status="failed" must be rejected as contract error + unreaped sticky
+        ex = _FakeEdgeExecutor(
+            {
+                "edge_verify": [
+                    {
+                        "schema_version": 1,
+                        "ok": True,
+                        "status": "failed",
+                        "exit_code": 1,
+                        "process_reaped": True,
+                    }
+                ]
+            }
+        )
+        sec: Dict[str, Any] = {}
+        res = await _run_edge_verify_with_reconnect(
+            ex,
+            task_id="t_bad",
+            verify_command="pytest -q",
+            workspace_root=tmp_path,
+            lease_token="lease-bad",
+            timeout_s=60,
+            max_output_bytes=8192,
+            security_state=sec,
+            reconnect_retry_delay_s=0.0,
+        )
+        assert res["ok"] is False
+        assert sec["edge_verify_unreaped_sticky"] is True
+        assert sec["last_edge_verify_reaped"] is False
 
     asyncio.run(_run())

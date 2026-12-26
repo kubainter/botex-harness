@@ -768,7 +768,10 @@ class RemoteWssToolExecutor(ToolExecutor):
 
     def __init__(self, session: "_EdgeSession", timeout_s: float = 120.0) -> None:
         self._session = session
-        self._session_key = session.session_key
+        self._session_key = str(
+            getattr(session, "session_key", "")
+            or f"{getattr(session, 'device_id', '')}:{getattr(session, 'workspace_id', '')}"
+        )
         self._timeout_s = float(timeout_s)
         self._cache_lock = threading.RLock()
         self._task_caches: Dict[str, OrderedDict[str, Dict[str, Any]]] = {}
@@ -780,10 +783,11 @@ class RemoteWssToolExecutor(ToolExecutor):
 
     def _live_session(self) -> Optional["_EdgeSession"]:
         """Resolve the latest active ``_EdgeSession`` (handles reconnect transparently)."""
-        live = _EDGE_SESSIONS.get(self._session_key)
-        if live is not None:
-            self._session = live
-            return live
+        if self._session_key and self._session_key != ":":
+            live = _EDGE_SESSIONS.get(self._session_key)
+            if live is not None:
+                self._session = live
+                return live
         return self._session
 
     def _cache_key(self, tool_name: str, args: Dict[str, Any]) -> Optional[str]:
@@ -934,9 +938,9 @@ class RemoteWssToolExecutor(ToolExecutor):
         elif tool_name == "move_file" and res.get("ok"):
             self._invalidate_path(task_id, str(args.get("src_path") or ""))
             self._invalidate_path(task_id, str(args.get("dst_path") or ""))
-        elif tool_name in {"run_command", "edge_rollback"} and res.get("ok"):
-            # A successful command or rollback may mutate arbitrary files on the
-            # edge — cached digests can no longer be trusted for "unchanged" replies.
+        elif tool_name in {"run_command", "edge_rollback", "edge_verify"}:
+            # Commands, verify runs (RCE-equivalent), or rollbacks may mutate
+            # arbitrary files on the edge — clear cached file digests.
             self.clear_task_cache(task_id)
         return res
 
@@ -1120,8 +1124,8 @@ class _EdgeSession:
         try:
             await self.send_frame(frame)
             if tool_name == "edge_verify" and verify_id:
-                hard_cap_s = min(915.0, max(float(timeout_s) + 15.0, 30.0))
-                idle_cap_s = max(60.0, min(float(timeout_s) + 15.0, 90.0))
+                hard_cap_s = min(900.0, max(1.0, float(timeout_s) + 5.0))
+                idle_cap_s = min(hard_cap_s, max(5.0, min(float(timeout_s) + 5.0, 90.0)))
                 hard_deadline = time.monotonic() + hard_cap_s
                 while True:
                     now = time.monotonic()

@@ -1200,7 +1200,7 @@ async def _capture_pre_mutation_paths(
                 {"paths": missing},
                 root_path,
                 task_id=task_id,
-                call_id=f"preimage-{task_id}",
+                call_id=f"preimage-{task_id}-{uuid.uuid4().hex[:8]}",
             )
         except Exception:
             probe_res = {"ok": False}
@@ -1266,7 +1266,7 @@ async def _verify_rollback_cleanliness(
             {"paths": list(manifest.keys())},
             Path(workspace_dir or "."),
             task_id=task_id,
-            call_id=f"rollback-verify-{task_id}",
+            call_id=f"rollback-verify-{task_id}-{uuid.uuid4().hex[:8]}",
         )
     except Exception:
         return sorted(str(k) for k in manifest.keys())
@@ -1276,6 +1276,45 @@ async def _verify_rollback_cleanliness(
     if not isinstance(results, dict):
         return sorted(str(k) for k in manifest.keys())
     return _manifest_mismatches(manifest, results)
+
+
+_VALID_EDGE_VERIFY_STATUSES = frozenset(
+    {"passed", "failed", "timeout", "blocked", "cancelled", "error"}
+)
+
+
+def _validate_edge_verify_response(res: Any) -> Optional[str]:
+    """Validate the v1 ``edge_verify`` response contract; return error string or None."""
+    if not isinstance(res, dict):
+        return "response is not a dict"
+    if res.get("schema_version") != 1 or isinstance(res.get("schema_version"), bool):
+        return "invalid schema_version"
+    st = res.get("status")
+    if not isinstance(st, str) or st not in _VALID_EDGE_VERIFY_STATUSES:
+        return "invalid status"
+    ok_val = res.get("ok")
+    if not isinstance(ok_val, bool) or ok_val != (st == "passed"):
+        return "ok/status mismatch"
+    reaped = res.get("process_reaped")
+    if not isinstance(reaped, bool):
+        return "missing process_reaped bool"
+    ec = res.get("exit_code")
+    if st in ("passed", "failed"):
+        if isinstance(ec, bool) or not isinstance(ec, int):
+            return "invalid exit_code for passed/failed"
+    elif ec is not None:
+        return "non-null exit_code for non-exited status"
+    return None
+
+
+def _edge_advertises_rollback(tool_executor: Optional[Any]) -> bool:
+    if not is_remote_edge_executor(tool_executor):
+        return False
+    caps = edge_executor_capability_ceiling(tool_executor) or {}
+    tools = caps.get("allowed_tools")
+    if not isinstance(tools, (list, tuple, set, frozenset)):
+        return False
+    return bool(caps.get("allow_edge_verify") is True and "edge_rollback" in tools)
 
 
 async def _run_edge_verify_with_reconnect(
@@ -1313,16 +1352,24 @@ async def _run_edge_verify_with_reconnect(
             for needle in ("edge connection closed", "edge dispatch error", "superseded")
         )
 
+    t0 = time.monotonic()
     res = await tool_executor.execute("edge_verify", payload, workspace_root, task_id=task_id)
     if _is_transport_disconnect(res):
         if reconnect_retry_delay_s > 0:
             await asyncio.sleep(reconnect_retry_delay_s)
         res = await tool_executor.execute("edge_verify", payload, workspace_root, task_id=task_id)
+    elapsed = max(0.0, time.monotonic() - t0)
+    security_state["edge_verify_spent_s"] = (
+        float(security_state.get("edge_verify_spent_s") or 0.0) + elapsed
+    )
 
-    if not isinstance(res, dict) or res.get("schema_version") != 1:
-        # Unreachable or malformed after retry — process reap is NOT confirmed.
+    validation_err = _validate_edge_verify_response(res)
+    if validation_err is not None:
+        security_state["edge_verify_unreaped_sticky"] = True
         security_state["last_edge_verify_reaped"] = False
-        err_msg = str(res.get("error") if isinstance(res, dict) else "Edge verify transport error")
+        err_msg = (
+            str(res.get("error") or validation_err) if isinstance(res, dict) else validation_err
+        )
         return {
             "ok": False,
             "status": "error",
@@ -1334,7 +1381,13 @@ async def _run_edge_verify_with_reconnect(
             "verify_id": verify_id,
         }
 
-    security_state["last_edge_verify_reaped"] = bool(res.get("process_reaped", False))
+    reaped = bool(res.get("process_reaped", False))
+    if not reaped:
+        security_state["edge_verify_unreaped_sticky"] = True
+        security_state["last_edge_verify_reaped"] = False
+    elif not security_state.get("edge_verify_unreaped_sticky"):
+        security_state["last_edge_verify_reaped"] = True
+
     return {
         **res,
         "stdout": str(res.get("stdout_tail") or ""),
@@ -1359,17 +1412,20 @@ async def _rollback_attempt_async(
     mutation source — not just the caller-visible files_touched set. An
     unverified result durably freezes the workspace (WS4)."""
     is_edge = is_remote_edge_executor(tool_executor)
-    expect = bool(files_touched) or bool(snapshot_manager.mutated_paths(task_id))
-    if not expect:
-        return None
     security_state = rollback_security_state if isinstance(rollback_security_state, dict) else {}
+    unreaped_sticky = is_edge and (
+        bool(security_state.get("edge_verify_unreaped_sticky"))
+        or security_state.get("last_edge_verify_reaped") is False
+    )
+    expect = bool(files_touched) or bool(snapshot_manager.mutated_paths(task_id))
+    if not expect and not unreaped_sticky:
+        return None
     edge_rb_unconfirmed: List[str] = []
 
     if is_edge:
-        if security_state.get("last_edge_verify_reaped") is False:
-            # Never run blind rollback while an unconfirmed verify process may still be alive.
+        if unreaped_sticky:
             edge_rb_unconfirmed.append("<edge verify process not confirmed reaped>")
-        else:
+        elif _edge_advertises_rollback(tool_executor):
             lease_tok = str(security_state.get("edge_lease_token") or "") or uuid.uuid4().hex
             try:
                 rb_res = await tool_executor.execute(
@@ -2388,12 +2444,33 @@ async def run_botex_task(
                     else bool(last_result.get("exec_ran"))
                 )
                 if files_dirty and not exec_dirty and should_fallback(last_result, False):
-                    try:
-                        snapshot_manager.rollback_task(attempt_task_id)
-                    except Exception as exc:
-                        sys.stderr.write(
-                            f"[BoteX] Fallback rollback attempt failed for {attempt_task_id}: {exc}\n"
+                    if _edge_advertises_rollback(tool_executor):
+                        fb_lease = (
+                            str(rollback_security_state.get("edge_lease_token") or "")
+                            or uuid.uuid4().hex
                         )
+                        try:
+                            await tool_executor.execute(
+                                "edge_rollback",
+                                {"task_id": attempt_task_id, "lease_token": fb_lease},
+                                Path(
+                                    raw_workspace_dir
+                                    if tool_executor is not None
+                                    else workspace_dir or "."
+                                ),
+                                task_id=attempt_task_id,
+                            )
+                        except Exception as exc:
+                            sys.stderr.write(
+                                f"[BoteX] Fallback edge_rollback failed for {attempt_task_id}: {exc}\n"
+                            )
+                    else:
+                        try:
+                            snapshot_manager.rollback_task(attempt_task_id)
+                        except Exception as exc:
+                            sys.stderr.write(
+                                f"[BoteX] Fallback rollback attempt failed for {attempt_task_id}: {exc}\n"
+                            )
                     unconfirmed = await _verify_rollback_cleanliness(
                         attempt_task_id,
                         raw_workspace_dir if tool_executor is not None else workspace_dir,
@@ -4555,30 +4632,41 @@ async def _run_botex_task_once_impl(
                         edge_lease_tok = str(
                             security_state.setdefault("edge_lease_token", uuid.uuid4().hex)
                         )
-                        host_ceil = int(
-                            (
-                                getattr(
-                                    getattr(active_executor, "_session", None), "capabilities", {}
-                                )
-                                or {}
-                            ).get("verify_timeout_ceiling_s", 120)
+                        live_fn = getattr(active_executor, "_live_session", None)
+                        live_sess = (
+                            live_fn()
+                            if callable(live_fn)
+                            else getattr(active_executor, "_session", None)
                         )
+                        raw_ceil = (getattr(live_sess, "capabilities", None) or {}).get(
+                            "verify_timeout_ceiling_s", 120
+                        )
+                        try:
+                            host_ceil = (
+                                max(1, min(900, int(raw_ceil)))
+                                if not isinstance(raw_ceil, bool)
+                                else 120
+                            )
+                        except (TypeError, ValueError):
+                            host_ceil = 120
                         req_timeout = int(verify_cfg.get("timeout_s", 120))
+                        spent_s = float(security_state.get("edge_verify_spent_s") or 0.0)
+                        agg_remaining_s = int(host_ceil - spent_s)
                         if max_duration_s > 0:
-                            remaining_s = int(max_duration_s - (time.time() - start_time) - 15)
+                            wall_remaining_s = int(max_duration_s - (time.time() - start_time) - 15)
+                            remaining_s = min(agg_remaining_s, wall_remaining_s)
                         else:
-                            remaining_s = host_ceil
+                            remaining_s = agg_remaining_s
                         if remaining_s < 1:
                             verification = {
                                 "ok": False,
                                 "status": "blocked",
                                 "exit_code": None,
                                 "stdout": "",
-                                "stderr": "Remaining task wall-clock budget too low for edge_verify.",
+                                "stderr": "Remaining task or aggregate verify budget exhausted.",
                                 "error_code": "verify_budget_exhausted",
                                 "process_reaped": True,
                             }
-                            security_state["last_edge_verify_reaped"] = True
                         else:
                             eff_timeout = max(1, min(req_timeout, host_ceil, remaining_s))
                             verification = await _run_edge_verify_with_reconnect(
@@ -4601,13 +4689,15 @@ async def _run_botex_task_once_impl(
                             max_output_bytes=int(verify_cfg.get("max_output_bytes", 20000)),
                         )
                     _track_command_outcome(str(verify_command or ""), verification)
-                    verify_blocked_hard = (
-                        is_remote_edge_executor(active_executor)
-                        and verification.get("status") == "blocked"
+                    verify_terminal_stop = is_remote_edge_executor(active_executor) and (
+                        verification.get("status") == "blocked"
+                        or bool(security_state.get("edge_verify_unreaped_sticky"))
                     )
-                    if verification.get("ok"):
+                    if verification.get("ok") and not security_state.get(
+                        "edge_verify_unreaped_sticky"
+                    ):
                         verify_passed = True
-                    elif verify_attempts < 3 and not verify_blocked_hard:
+                    elif verify_attempts < 3 and not verify_terminal_stop:
                         verify_failures += 1
                         ct_out["verify_failures"] = verify_failures
                         messages.append(
