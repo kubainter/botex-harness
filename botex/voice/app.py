@@ -485,7 +485,7 @@ class BotexEarsApp:
                 method="PUT",
                 headers={
                     "Content-Type": "application/json",
-                    "X-Botex-Loopback-Token": info.token,
+                    "Authorization": f"Bearer {info.token}",
                 },
             )
             with urllib.request.urlopen(req, timeout=3.0):
@@ -1269,7 +1269,7 @@ class BotexEarsApp:
                 method="POST",
                 headers={
                     "Content-Type": "application/json",
-                    "X-Botex-Loopback-Token": info.token,
+                    "Authorization": f"Bearer {info.token}",
                 },
             )
             with urllib.request.urlopen(req, timeout=1.5):
@@ -1292,7 +1292,7 @@ class BotexEarsApp:
                 method="PUT",
                 headers={
                     "Content-Type": "application/json",
-                    "X-Botex-Loopback-Token": info.token,
+                    "Authorization": f"Bearer {info.token}",
                 },
             )
             with urllib.request.urlopen(req, timeout=3.0):

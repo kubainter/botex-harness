@@ -741,6 +741,7 @@ class AssistantLaneRouter:
                         break
             except Exception:
                 self.probe.invalidate()
+                self._record_local_failure()
                 ok = False
             finally:
                 try:
@@ -848,32 +849,37 @@ class AssistantLaneRouter:
                             chunks.append(piece)
                             yield {"event": "delta", "data": {"delta": piece}}
                         reply = "".join(chunks)
-                        self._mark_ready()
-                        self._append_session_turn(session_id, text, reply, "local")
-                        self._record_span(
-                            intent_kind=intent_kind,
-                            tier="local",
-                            local_model=model_id,
-                            ttfb_ms=ttfb_ms,
-                            local_cpu_offload=reported_offload,
-                            turn_id=turn_id,
-                        )
-                        yield {
-                            "event": "done",
-                            "data": {
-                                "ok": True,
-                                "reply": reply,
-                                "model": model_id,
-                                "tier": "local",
-                                "local_model": model_id,
-                                "ttfb_ms": int(round(ttfb_ms)) if ttfb_ms is not None else None,
-                                "escalated_reason": "",
-                                "turn_id": turn_id,
-                                "cost_usd": 0.0,
-                                "latency_ms": int((time.monotonic() - t0) * 1000),
-                            },
-                        }
-                        return
+                        if not emitted_any or not reply.strip():
+                            self.probe.invalidate()
+                            self._record_local_failure()
+                            escalated_reason = "local_empty_reply"
+                        else:
+                            self._mark_ready()
+                            self._append_session_turn(session_id, text, reply, "local")
+                            self._record_span(
+                                intent_kind=intent_kind,
+                                tier="local",
+                                local_model=model_id,
+                                ttfb_ms=ttfb_ms,
+                                local_cpu_offload=reported_offload,
+                                turn_id=turn_id,
+                            )
+                            yield {
+                                "event": "done",
+                                "data": {
+                                    "ok": True,
+                                    "reply": reply,
+                                    "model": model_id,
+                                    "tier": "local",
+                                    "local_model": model_id,
+                                    "ttfb_ms": int(round(ttfb_ms)) if ttfb_ms is not None else None,
+                                    "escalated_reason": "",
+                                    "turn_id": turn_id,
+                                    "cost_usd": 0.0,
+                                    "latency_ms": int((time.monotonic() - t0) * 1000),
+                                },
+                            }
+                            return
                     except asyncio.TimeoutError:
                         self.probe.invalidate()
                         if emitted_any:

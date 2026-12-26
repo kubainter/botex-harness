@@ -868,10 +868,28 @@ class WebViewOSD:
         norm = _RATE_VALUES.get(str(value or "").strip().lower())
         if norm is None or self._active_rating:
             return False
-        if self._on_rate_reply is not None and not bool(self._on_rate_reply(norm)):
+        if self._on_rate_reply is None:
+            return False
+        card = self._active_card
+        if card is not None:
+            is_sticky = bool(card.sticky or should_card_stay_sticky(card, pinned=self._pinned))
+            mode_norm = str(card.mode_label or "").strip().lower()
+            meta = card.metadata if isinstance(card.metadata, dict) else {}
+            is_ratable = (
+                not bool(card.streaming)
+                and not bool(card.show_actions)
+                and card.state is VoiceEventName.DISPATCHED
+                and bool(str(card.body or "").strip())
+                and (bool(card.dismissible) or is_sticky)
+                and not str(card.order_id or "").strip()
+                and mode_norm in ("", "voice")
+                and not bool(meta.get("swarm_watch"))
+            )
+            if not is_ratable:
+                return False
+        if not bool(self._on_rate_reply(norm)):
             return False
         self._active_rating = norm
-        card = self._active_card
         if card is not None:
             self._render_to_window("card", card)
         return True

@@ -5191,6 +5191,8 @@ class EdgeHostDaemon:
             else _ASSISTANT_DEFAULT_LOCALE
         )
         intent_kind = str(body_obj.get("intent_kind") or "CONVERSATION").strip().upper()
+        raw_tid = body_obj.get("turn_id")
+        turn_id = str(raw_tid).strip() if isinstance(raw_tid, str) else ""
         request_id = str(uuid.uuid4())
         fut: asyncio.Future[Dict[str, Any]] = asyncio.get_running_loop().create_future()
         stream_q: Optional[asyncio.Queue[Optional[Dict[str, Any]]]] = (
@@ -5213,6 +5215,7 @@ class EdgeHostDaemon:
             "session_id": session_id,
             "locale": locale,
             "profile": _ASSISTANT_PROFILE,
+            "turn_id": turn_id,
         }
         t0 = time.monotonic()
         entry["t0"] = t0
