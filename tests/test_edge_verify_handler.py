@@ -100,7 +100,17 @@ class _DummyWS:
 
 def test_parse_and_match_verify_allowlist() -> None:
     assert parse_verify_command("pytest tests/test_x.py -q") == ["pytest", "tests/test_x.py", "-q"]
-    for bad in ("", "none", "pytest; rm -rf /", "pytest && whoami", "pytest | cat", "pytest $(id)"):
+    for bad in (
+        "",
+        "none",
+        "pytest; rm -rf /",
+        "pytest && whoami",
+        "pytest & mkdir pwned",
+        "pytest ^whoami",
+        "pytest %PATH%",
+        "pytest | cat",
+        "pytest $(id)",
+    ):
         with pytest.raises(ValueError):
             parse_verify_command(bad)
 
@@ -112,19 +122,38 @@ def test_parse_and_match_verify_allowlist() -> None:
     assert match_verify_allowlist(["ruff", "format", "."], ["ruff check"]) is None
 
 
-def test_resolve_pinned_executable_rejects_relative_and_workspace_shims(tmp_path: Path) -> None:
+def test_resolve_pinned_executable_rejects_relative_batch_and_cwd_shims(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     ws = tmp_path / "repo"
     ws.mkdir()
+    outside_cwd = tmp_path / "daemon_cwd"
+    outside_cwd.mkdir()
     shim = ws / ("pytest.cmd" if sys.platform == "win32" else "pytest")
     shim.write_text("@echo evil\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="relative"):
         resolve_pinned_executable("./pytest", ws)
-    with pytest.raises(ValueError, match="workspace-local"):
+    with pytest.raises(ValueError):
         resolve_pinned_executable(str(shim), ws)
-    # Even if PATH points into workspace, shim must be rejected
-    with pytest.raises(ValueError, match="workspace-local"):
+    with pytest.raises(ValueError):
         resolve_pinned_executable(shim.name, ws, path_env=str(ws))
+
+    # Even if an executable sits in the daemon's cwd (outside ws), no-curdir resolver rejects it
+    cwd_shim = outside_cwd / ("evilbin.exe" if sys.platform == "win32" else "evilbin")
+    cwd_shim.write_text("x", encoding="utf-8")
+    monkeypatch.chdir(outside_cwd)
+    with pytest.raises(ValueError):
+        resolve_pinned_executable("evilbin", ws, path_env=str(tmp_path / "empty_bin"))
+
+    # Windows .cmd/.bat outside workspace must also be rejected
+    if sys.platform == "win32":
+        batch = outside_cwd / "tool.cmd"
+        batch.write_text("@echo hi\n", encoding="utf-8")
+        with pytest.raises(ValueError):
+            resolve_pinned_executable(str(batch), ws)
+        with pytest.raises(ValueError):
+            resolve_pinned_executable("tool", ws, path_env=str(outside_cwd))
 
     resolved = resolve_pinned_executable(str(Path(sys.executable).resolve()), ws)
     assert resolved == Path(sys.executable).resolve()
@@ -191,7 +220,10 @@ def test_capabilities_and_workspace_overrides_opaque(tmp_path: Path) -> None:
     )
     assert updated["caps_overrides"]["allow_edge_verify"] is True
     assert updated["caps_overrides"]["verify_timeout_ceiling_s"] == 600
-    assert sanitize_caps_overrides({"verify_timeout_ceiling_s": True}) == {}
+    assert (
+        sanitize_caps_overrides({"verify_timeout_ceiling_s": True, "allow_edge_verify": "false"})
+        == {}
+    )
 
     manifest = to_wire_manifest(path=ws_file)
     assert len(manifest) == 1
@@ -209,15 +241,25 @@ def test_edge_verify_fail_closed_gates(tmp_path: Path) -> None:
         res = await r_disabled._dispatch("edge_verify", {}, "t1", None)
         assert res["ok"] is False
 
-        # 2. Invalid args & empty allowlist
+        # 2. Invalid schema_version, invalid verify_id & empty allowlist
         r = _make_runner(ws, allow_edge_verify=True, verify_allowlist=[])
-        bad_vid = await r._dispatch("edge_verify", {"verify_id": "not-a-uuid"}, "t1", None)
+        bad_sv = await r._dispatch("edge_verify", {"verify_id": str(uuid.uuid4())}, "t1", None)
+        assert bad_sv["status"] == "blocked" and bad_sv["error_code"] == "invalid_args"
+
+        bad_vid = await r._dispatch(
+            "edge_verify", {"schema_version": 1, "verify_id": "not-a-uuid"}, "t1", None
+        )
         assert bad_vid["status"] == "blocked" and bad_vid["error_code"] == "invalid_args"
 
         vid = str(uuid.uuid4())
         miss = await r._dispatch(
             "edge_verify",
-            {"verify_id": vid, "lease_token": "lease-1", "command": f'{py} -c "print(1)"'},
+            {
+                "schema_version": 1,
+                "verify_id": vid,
+                "lease_token": "lease-1",
+                "command": f"{py} -V",
+            },
             "t1",
             None,
         )
@@ -228,15 +270,34 @@ def test_edge_verify_fail_closed_gates(tmp_path: Path) -> None:
         no_diff = await r2._dispatch(
             "edge_verify",
             {
+                "schema_version": 1,
                 "verify_id": str(uuid.uuid4()),
                 "lease_token": "lease-1",
-                "command": f'{py} -c "print(1)"',
+                "command": f"{py} -V",
             },
             "t_missing",
             None,
         )
         assert (
             no_diff["status"] == "blocked" and no_diff["error_code"] == "verify_taint_unavailable"
+        )
+
+        # 4. Corrupt empty .git directory must STILL fail closed
+        (ws / ".git").mkdir()
+        corrupt_git = await r2._dispatch(
+            "edge_verify",
+            {
+                "schema_version": 1,
+                "verify_id": str(uuid.uuid4()),
+                "lease_token": "lease-1",
+                "command": f"{py} -V",
+            },
+            "t_corrupt",
+            None,
+        )
+        assert (
+            corrupt_git["status"] == "blocked"
+            and corrupt_git["error_code"] == "verify_taint_unavailable"
         )
 
     asyncio.run(_run())
@@ -255,9 +316,10 @@ def test_edge_verify_taint_blocks_protected_and_weakened_tests(tmp_path: Path) -
         res_prot = await runner._dispatch(
             "edge_verify",
             {
+                "schema_version": 1,
                 "verify_id": str(uuid.uuid4()),
                 "lease_token": "l1",
-                "command": f'{py} -c "print(1)"',
+                "command": f"{py} -V",
             },
             "t1",
             None,
@@ -272,9 +334,10 @@ def test_edge_verify_taint_blocks_protected_and_weakened_tests(tmp_path: Path) -
         res_weak = await runner._dispatch(
             "edge_verify",
             {
+                "schema_version": 1,
                 "verify_id": str(uuid.uuid4()),
                 "lease_token": "l1",
-                "command": f'{py} -c "print(1)"',
+                "command": f"{py} -V",
             },
             "t1",
             None,
@@ -311,6 +374,7 @@ def test_edge_verify_pass_progress_redaction_and_idempotency(tmp_path: Path) -> 
 
         vid = str(uuid.uuid4())
         args = {
+            "schema_version": 1,
             "verify_id": vid,
             "lease_token": "lease-1",
             "command": f"{py} run_pass.py",
@@ -328,6 +392,12 @@ def test_edge_verify_pass_progress_redaction_and_idempotency(tmp_path: Path) -> 
         assert any(
             f.get("type") == "verify_progress" and f.get("verify_id") == vid for f in ws_sock.frames
         )
+
+        # Wrong lease_token rejected on terminal replay
+        wrong_lease = await runner._dispatch(
+            "edge_verify", {**args, "lease_token": "wrong-lease"}, "t_pass", None
+        )
+        assert wrong_lease["status"] == "blocked" and wrong_lease["error_code"] == "lease_mismatch"
 
         # Idempotent replay returns cached terminal result without re-running
         ws_sock.frames.clear()
@@ -354,9 +424,10 @@ def test_edge_verify_timeout_single_flight_and_rollback(tmp_path: Path) -> None:
         py = str(Path(sys.executable).resolve())
         runner = _make_runner(repo, allow_edge_verify=True, verify_allowlist=[py])
 
-        # Single-flight + rollback refusal while verify is active
+        # Single-flight + rollback/mutation refusal while verify is active
         vid_slow = str(uuid.uuid4())
         slow_args = {
+            "schema_version": 1,
             "verify_id": vid_slow,
             "lease_token": "lease-2",
             "command": f"{py} run_slow.py",
@@ -365,7 +436,19 @@ def test_edge_verify_timeout_single_flight_and_rollback(tmp_path: Path) -> None:
         t_primary = asyncio.create_task(runner._dispatch("edge_verify", slow_args, "t_slow", None))
         await asyncio.sleep(0.1)
 
-        # Duplicate verify_id attaches instead of spawning a second process
+        # Wrong lease_token rejected on attach
+        bad_attach = await runner._dispatch(
+            "edge_verify", {**slow_args, "lease_token": "bad-lease"}, "t_slow", None
+        )
+        assert bad_attach["status"] == "blocked" and bad_attach["error_code"] == "lease_mismatch"
+
+        # Mutating tools refused while verify is active
+        mut_res = await runner._dispatch(
+            "create_file", {"path": "x.py", "content": "1"}, "t_slow", None
+        )
+        assert mut_res["ok"] is False
+
+        # Duplicate verify_id with matching lease attaches instead of spawning a second process
         t_attach = asyncio.create_task(runner._dispatch("edge_verify", slow_args, "t_slow", None))
         # Different verify_id is rejected as busy
         busy_res = await runner._dispatch(
@@ -388,6 +471,21 @@ def test_edge_verify_timeout_single_flight_and_rollback(tmp_path: Path) -> None:
         assert res1["exit_code"] is None
         assert res1["process_reaped"] is True
         assert res2["status"] == "timeout"
+
+        # Unknown task rollback fails closed (rollback_no_snapshots)
+        rb_unknown = await runner._dispatch(
+            "edge_rollback",
+            {"task_id": "no_such_task", "lease_token": "lease-2"},
+            "no_such_task",
+            None,
+        )
+        assert rb_unknown["ok"] is False and rb_unknown["error_code"] == "rollback_no_snapshots"
+
+        # Lease mismatch on rollback for t_slow fails closed
+        rb_bad_lease = await runner._dispatch(
+            "edge_rollback", {"task_id": "t_slow", "lease_token": "wrong"}, "t_slow", None
+        )
+        assert rb_bad_lease["ok"] is False and rb_bad_lease["error_code"] == "lease_mismatch"
 
         # Now mutate via patch/create_file with task_id and verify edge_rollback restores cleanly
         tid = f"t_rb_{uuid.uuid4().hex[:8]}"

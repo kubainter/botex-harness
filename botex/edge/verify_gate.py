@@ -10,7 +10,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import time
@@ -148,8 +147,12 @@ def build_clean_verify_env(
     return clean
 
 
-_SHELL_META_RE = re.compile(r"(?:[;|`<>]|\&\&|\|\||\$\(|\r|\n)")
+_SHELL_META_RE = re.compile(r"(?:[;|&`<>^%]|\$\(|\r|\n)")
 _SYSTEM_PATH_DIRS_POSIX = ("/usr/local/bin", "/usr/bin", "/bin")
+_WIN_DIRECT_EXE_EXTS = (".exe", ".com")
+_WIN_FORBIDDEN_SCRIPT_EXTS = frozenset(
+    {".cmd", ".bat", ".vbs", ".vbe", ".js", ".jse", ".ps1", ".wsf", ".wsh", ".msc"}
+)
 
 
 def parse_verify_command(command: str | Sequence[str]) -> list[str]:
@@ -247,6 +250,48 @@ def _minimal_host_path(
     return os.pathsep.join(deduped)
 
 
+def _is_direct_executable(candidate: Path) -> bool:
+    """Return True only for direct host binaries (never Windows batch/script shims)."""
+    if not candidate.is_file():
+        return False
+    if sys.platform == "win32":
+        suf = candidate.suffix.lower()
+        if suf in _WIN_FORBIDDEN_SCRIPT_EXTS:
+            return False
+        return suf in _WIN_DIRECT_EXE_EXTS
+    return os.access(str(candidate), os.X_OK)
+
+
+def _which_no_curdir(exe_token: str, search_path: str) -> Optional[Path]:
+    """Resolve ``exe_token`` strictly from explicit absolute PATH directories (never cwd)."""
+    raw_name = str(exe_token or "").strip()
+    if not raw_name:
+        return None
+    for seg in str(search_path or "").split(os.pathsep):
+        seg_clean = seg.strip()
+        if not seg_clean or seg_clean in (".", "./"):
+            continue
+        seg_dir = Path(seg_clean)
+        if not seg_dir.is_absolute() or not seg_dir.is_dir():
+            continue
+        if sys.platform == "win32":
+            lower_name = raw_name.lower()
+            if any(lower_name.endswith(ext) for ext in _WIN_FORBIDDEN_SCRIPT_EXTS):
+                return None
+            if any(lower_name.endswith(ext) for ext in _WIN_DIRECT_EXE_EXTS):
+                cands = [seg_dir / raw_name]
+            else:
+                cands = [seg_dir / f"{raw_name}{ext}" for ext in _WIN_DIRECT_EXE_EXTS]
+            for cand in cands:
+                if _is_direct_executable(cand):
+                    return cand.resolve()
+        else:
+            cand = seg_dir / raw_name
+            if _is_direct_executable(cand):
+                return cand.resolve()
+    return None
+
+
 def resolve_pinned_executable(
     exe_token: str,
     workspace_root: Path | str,
@@ -263,17 +308,16 @@ def resolve_pinned_executable(
         if not cand.is_absolute():
             raise ValueError(f"relative executable path rejected: {raw}")
         resolved = cand.resolve()
-        if not resolved.is_file():
-            raise ValueError(f"executable not found: {raw}")
+        if not _is_direct_executable(resolved):
+            raise ValueError(f"executable not found or disallowed type: {raw}")
         if _is_within_root(resolved, ws_root):
             raise ValueError(f"workspace-local executable rejected: {raw}")
         return resolved
 
     search_path = path_env if path_env is not None else _minimal_host_path(ws_root)
-    found = shutil.which(raw, path=search_path)
-    if not found:
-        raise ValueError(f"executable not found on host PATH: {raw}")
-    resolved = Path(found).resolve()
+    resolved = _which_no_curdir(raw, search_path)
+    if resolved is None:
+        raise ValueError(f"executable not found on host PATH (or disallowed type): {raw}")
     if _is_within_root(resolved, ws_root):
         raise ValueError(f"workspace-local shim rejected: {raw}")
     return resolved
@@ -367,11 +411,97 @@ def collect_host_diff_for_taint(
     """Collect host-authoritative diff evidence for ``scan_test_taint``.
 
     Returns ``(available, diff_text, changed_files)``. Fails closed
-    (``available=False``) when neither git nor task snapshot preimage exists.
+    (``available=False``) when git fails/is corrupt, or when any mutated
+    file/snapshot is unreadable or exceeds the diff size cap.
     """
     ws_root = Path(workspace_root).expanduser().resolve()
     if (ws_root / ".git").exists():
-        diff_text, files = _read_git_diff_and_files(ws_root)
+        try:
+            wt_check = subprocess.run(
+                ["git", "-C", str(ws_root), "rev-parse", "--is-inside-work-tree"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+            if wt_check.returncode != 0 or wt_check.stdout.strip().lower() != "true":
+                return False, "", []
+            head_check = subprocess.run(
+                ["git", "-C", str(ws_root), "rev-parse", "--verify", "HEAD"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+            if head_check.returncode != 0:
+                return False, "", []
+            diff_res = subprocess.run(
+                ["git", "-C", str(ws_root), "diff", "HEAD"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            status_res = subprocess.run(
+                ["git", "-C", str(ws_root), "status", "--porcelain", "-z"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False, "", []
+        if diff_res.returncode != 0 or status_res.returncode != 0:
+            return False, "", []
+
+        files: list[str] = []
+        untracked: list[str] = []
+        tokens = status_res.stdout.split("\0")
+        idx = 0
+        while idx < len(tokens):
+            entry = tokens[idx]
+            idx += 1
+            if len(entry) < 4:
+                continue
+            code = entry[:2]
+            rel_path = entry[3:]
+            if code[0] in ("R", "C") or code[1] in ("R", "C"):
+                # -z format emits the source path as the following NUL token
+                idx += 1
+            if code == "??":
+                files.append(rel_path)
+                untracked.append(rel_path)
+            else:
+                files.append(rel_path)
+
+        diff_text = diff_res.stdout
+        for rel in untracked:
+            norm_rel = _normalize_rel_path(rel)
+            if not norm_rel:
+                continue
+            raw_cand = ws_root / rel
+            try:
+                if raw_cand.is_symlink() or not raw_cand.is_file():
+                    continue
+                cand = raw_cand.resolve()
+                cand.relative_to(ws_root)
+                if cand.stat().st_size > 256 * 1024:
+                    return False, "", []
+                content = cand.read_text(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                return False, "", []
+            lines = content.splitlines()
+            diff_text += (
+                f"diff --git a/{norm_rel} b/{norm_rel}\n"
+                "new file mode 100644\n"
+                "--- /dev/null\n"
+                f"+++ b/{norm_rel}\n"
+                f"@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{ln}\n" for ln in lines)
+            )
         return True, diff_text, files
 
     clean_tid = str(task_id or "").strip()
@@ -388,22 +518,27 @@ def collect_host_diff_for_taint(
         return False, "", []
 
     chunks: list[str] = []
-    files: list[str] = []
+    files = []
     seen: set[str] = set()
     for marker in sorted(task_dir.glob("*.created")):
         try:
             target = Path(marker.read_text(encoding="utf-8").strip()).resolve()
             rel = target.relative_to(ws_root).as_posix()
         except (OSError, ValueError):
-            continue
+            return False, "", []
         if rel in seen:
             continue
         seen.add(rel)
         files.append(rel)
-        if target.is_file() and target.stat().st_size <= 256 * 1024:
-            new_lines = target.read_text(encoding="utf-8", errors="replace").splitlines(
-                keepends=True
-            )
+        if target.is_file():
+            try:
+                if target.stat().st_size > 256 * 1024:
+                    return False, "", []
+                new_lines = target.read_text(encoding="utf-8", errors="replace").splitlines(
+                    keepends=True
+                )
+            except OSError:
+                return False, "", []
             chunks.append(
                 f"diff --git a/{rel} b/{rel}\nnew file mode 100644\n"
                 + "".join(
@@ -415,22 +550,28 @@ def collect_host_diff_for_taint(
             target = Path(meta.read_text(encoding="utf-8").strip()).resolve()
             rel = target.relative_to(ws_root).as_posix()
         except (OSError, ValueError):
-            continue
+            return False, "", []
         if rel in seen:
             continue
         seen.add(rel)
         files.append(rel)
         backup = task_dir / meta.stem
-        old_lines = (
-            backup.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
-            if backup.is_file() and backup.stat().st_size <= 256 * 1024
-            else []
-        )
-        new_lines = (
-            target.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
-            if target.is_file() and target.stat().st_size <= 256 * 1024
-            else []
-        )
+        try:
+            if not backup.is_file() or backup.stat().st_size > 256 * 1024:
+                return False, "", []
+            old_lines = backup.read_text(encoding="utf-8", errors="replace").splitlines(
+                keepends=True
+            )
+            if target.is_file():
+                if target.stat().st_size > 256 * 1024:
+                    return False, "", []
+                new_lines = target.read_text(encoding="utf-8", errors="replace").splitlines(
+                    keepends=True
+                )
+            else:
+                new_lines = []
+        except OSError:
+            return False, "", []
         chunks.append(
             f"diff --git a/{rel} b/{rel}\n"
             + "".join(

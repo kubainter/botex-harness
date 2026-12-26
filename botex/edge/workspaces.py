@@ -465,8 +465,8 @@ def sanitize_caps_overrides(raw: Any) -> Dict[str, Any]:
         return {}
     out: Dict[str, Any] = {}
     for key in _BOOL_CAPS_OVERRIDE_KEYS:
-        if key in raw:
-            out[key] = bool(raw[key])
+        if key in raw and isinstance(raw[key], bool):
+            out[key] = raw[key]
     if "verify_allowlist" in raw and isinstance(raw["verify_allowlist"], (list, tuple)):
         out["verify_allowlist"] = [
             str(item).strip() for item in raw["verify_allowlist"] if str(item or "").strip()

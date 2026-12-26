@@ -1555,29 +1555,43 @@ _UUID4_RE = re.compile(
 
 
 class _VerifyStateStore:
-    """Single-flight state machine + extended-TTL terminal cache for ``edge_verify``."""
+    """Single-flight, lease-bound state machine + extended-TTL terminal cache."""
 
     def __init__(self) -> None:
         self._active_key: Optional[Tuple[str, str]] = None
         self._active_lease: str = ""
         self._active_future: Optional[asyncio.Future[Dict[str, Any]]] = None
-        self._terminal: "OrderedDict[Tuple[str, str], Tuple[float, Dict[str, Any]]]" = OrderedDict()
+        self._terminal: "OrderedDict[Tuple[str, str], Tuple[float, str, Dict[str, Any]]]" = (
+            OrderedDict()
+        )
+        self._task_leases: "OrderedDict[str, str]" = OrderedDict()
 
     def _evict_expired(self, now: float) -> None:
-        expired = [k for k, (exp, _res) in self._terminal.items() if exp <= now]
+        expired = [k for k, (exp, _lease, _res) in self._terminal.items() if exp <= now]
         for k in expired:
             self._terminal.pop(k, None)
 
     def has_active_verify(self) -> bool:
         return self._active_key is not None
 
-    def get_terminal(self, task_id: str, verify_id: str) -> Optional[Dict[str, Any]]:
+    def validate_task_lease(self, task_id: str, lease_token: str) -> bool:
+        expected = self._task_leases.get(task_id)
+        if expected is None:
+            return True
+        return secrets.compare_digest(expected, lease_token)
+
+    def get_terminal(
+        self, task_id: str, verify_id: str, lease_token: str
+    ) -> Tuple[str, Optional[Dict[str, Any]]]:
         now = time.monotonic()
         self._evict_expired(now)
         entry = self._terminal.get((task_id, verify_id))
         if entry is None:
-            return None
-        return dict(entry[1])
+            return "miss", None
+        _exp, stored_lease, res = entry
+        if not secrets.compare_digest(stored_lease, lease_token):
+            return "lease_mismatch", None
+        return "hit", dict(res)
 
     def begin(
         self, task_id: str, verify_id: str, lease_token: str
@@ -1585,19 +1599,28 @@ class _VerifyStateStore:
         key = (task_id, verify_id)
         if self._active_key is not None:
             if self._active_key == key and self._active_future is not None:
+                if not secrets.compare_digest(self._active_lease, lease_token):
+                    return "lease_mismatch", None
                 return "attach", self._active_future
             return "busy", None
+        if not self.validate_task_lease(task_id, lease_token):
+            return "lease_mismatch", None
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[Dict[str, Any]] = loop.create_future()
         self._active_key = key
         self._active_lease = lease_token
         self._active_future = fut
+        self._task_leases[task_id] = lease_token
+        self._task_leases.move_to_end(task_id)
+        while len(self._task_leases) > 128:
+            self._task_leases.popitem(last=False)
         return "new", fut
 
     def finish(
         self,
         task_id: str,
         verify_id: str,
+        lease_token: str,
         result: Dict[str, Any],
         *,
         ttl_s: float = _EDGE_VERIFY_MIN_CACHE_TTL_S,
@@ -1606,7 +1629,7 @@ class _VerifyStateStore:
         now = time.monotonic()
         self._evict_expired(now)
         eff_ttl = max(_EDGE_VERIFY_MIN_CACHE_TTL_S, float(ttl_s))
-        self._terminal[key] = (now + eff_ttl, dict(result))
+        self._terminal[key] = (now + eff_ttl, lease_token, dict(result))
         self._terminal.move_to_end(key)
         while len(self._terminal) > 64:
             self._terminal.popitem(last=False)
@@ -2660,6 +2683,10 @@ class EdgeRunner:
             return await self._handle_edge_verify(args, task_id)
         if tool_name == "edge_rollback":
             return await self._handle_edge_rollback(args, task_id)
+        if tool_name in ("apply_patch", "create_file", "delete_file", "move_file") and (
+            self._verify_state.has_active_verify()
+        ):
+            return _err("workspace mutation rejected while edge_verify is in progress")
 
         for arg_key in _PATH_ARG_KEYS:
             if args.get(arg_key) is not None:
@@ -2771,6 +2798,11 @@ class EdgeRunner:
     async def _handle_edge_verify(self, args: Dict[str, Any], task_id: str) -> Dict[str, Any]:
         """First-class async ``edge_verify`` handler (Plan 035 / EDGE_VERIFY_SPEC.md)."""
         raw_vid = str(args.get("verify_id") or "").strip()
+        raw_sv = args.get("schema_version")
+        if isinstance(raw_sv, bool) or raw_sv != _EDGE_VERIFY_SCHEMA_VERSION:
+            return self._edge_verify_blocked(
+                raw_vid, "invalid_args", stderr_tail="unsupported or missing schema_version"
+            )
         if not raw_vid or not _UUID4_RE.match(raw_vid):
             return self._edge_verify_blocked(
                 raw_vid, "invalid_args", stderr_tail="invalid verify_id"
@@ -2829,13 +2861,21 @@ class EdgeRunner:
             req_max_out, max(_EDGE_VERIFY_OUTPUT_MIN_BYTES, int(self.caps.max_output_bytes))
         )
 
-        # Terminal cache hit (idempotent reconnect replay)
-        cached = self._verify_state.get_terminal(effective_tid, raw_vid)
-        if cached is not None:
+        # Terminal cache hit (idempotent reconnect replay, lease-bound)
+        term_status, cached = self._verify_state.get_terminal(effective_tid, raw_vid, lease_token)
+        if term_status == "lease_mismatch":
+            return self._edge_verify_blocked(
+                raw_vid, "lease_mismatch", stderr_tail="lease_token mismatch on replay"
+            )
+        if term_status == "hit" and cached is not None:
             return cached
 
-        # Single-flight check
+        # Single-flight check (lease-bound)
         state_mode, inflight_fut = self._verify_state.begin(effective_tid, raw_vid, lease_token)
+        if state_mode == "lease_mismatch":
+            return self._edge_verify_blocked(
+                raw_vid, "lease_mismatch", stderr_tail="lease_token mismatch"
+            )
         if state_mode == "attach" and inflight_fut is not None:
             return dict(await asyncio.shield(inflight_fut))
         if state_mode == "busy":
@@ -2854,6 +2894,7 @@ class EdgeRunner:
         job_guard: Optional[WindowsJobGuard] = None
         progress_task: Optional[asyncio.Task] = None
         result: Optional[Dict[str, Any]] = None
+        actual_reaped = True
 
         try:
             try:
@@ -2922,13 +2963,52 @@ class EdgeRunner:
                 if preexec is not None:
                     spawn_kwargs["preexec_fn"] = preexec
 
-            proc = await asyncio.create_subprocess_exec(*pinned_argv, **spawn_kwargs)
-            if sys.platform == "win32" and proc.pid:
+            if sys.platform == "win32":
                 try:
                     job_guard = WindowsJobGuard(use_win_job=True)
-                    job_guard.assign_process(int(proc.pid))
-                except Exception:
-                    job_guard = None
+                except Exception as exc:
+                    result = {
+                        "schema_version": _EDGE_VERIFY_SCHEMA_VERSION,
+                        "ok": False,
+                        "verify_id": raw_vid,
+                        "status": "error",
+                        "exit_code": None,
+                        "process_reaped": True,
+                        "duration_ms": int((time.monotonic() - t0) * 1000),
+                        "stdout_tail": "",
+                        "stderr_tail": f"containment init failed: {type(exc).__name__}",
+                        "truncated": False,
+                        "taint": taint_payload,
+                        "error_code": "containment_failed",
+                    }
+                    return result
+
+            proc = await asyncio.create_subprocess_exec(*pinned_argv, **spawn_kwargs)
+            if sys.platform == "win32":
+                assigned = False
+                if job_guard is not None and proc.pid:
+                    try:
+                        job_guard.assign_process(int(proc.pid))
+                        assigned = True
+                    except Exception:
+                        assigned = False
+                if not assigned:
+                    actual_reaped = await self._reap_verify_process(proc, job_guard)
+                    result = {
+                        "schema_version": _EDGE_VERIFY_SCHEMA_VERSION,
+                        "ok": False,
+                        "verify_id": raw_vid,
+                        "status": "error",
+                        "exit_code": None,
+                        "process_reaped": actual_reaped,
+                        "duration_ms": int((time.monotonic() - t0) * 1000),
+                        "stdout_tail": "",
+                        "stderr_tail": "failed to assign Windows Job Object (fail-closed)",
+                        "truncated": False,
+                        "taint": taint_payload,
+                        "error_code": "containment_failed",
+                    }
+                    return result
 
             out_ring = _OutputRing(max_bytes=eff_max_out)
             err_ring = _OutputRing(max_bytes=eff_max_out)
@@ -3000,7 +3080,7 @@ class EdgeRunner:
                         pass
 
                 # Unconditional process-tree reaping on EVERY exit path.
-                process_reaped = await self._reap_verify_process(proc, job_guard)
+                actual_reaped = await self._reap_verify_process(proc, job_guard)
                 if not pumps.done():
                     pumps.cancel()
                     try:
@@ -3024,7 +3104,7 @@ class EdgeRunner:
                 "verify_id": raw_vid,
                 "status": status_str,
                 "exit_code": exit_code,
-                "process_reaped": process_reaped,
+                "process_reaped": actual_reaped,
                 "duration_ms": int((time.monotonic() - t0) * 1000),
                 "stdout_tail": clean_out,
                 "stderr_tail": clean_err,
@@ -3043,7 +3123,7 @@ class EdgeRunner:
                     "verify_id": raw_vid,
                     "status": "cancelled",
                     "exit_code": None,
-                    "process_reaped": True,
+                    "process_reaped": actual_reaped,
                     "duration_ms": int((time.monotonic() - t0) * 1000),
                     "stdout_tail": "",
                     "stderr_tail": "",
@@ -3051,20 +3131,24 @@ class EdgeRunner:
                     "taint": {"blocked": [], "warnings": []},
                     "error_code": "verify_cancelled",
                 }
-            self._verify_state.finish(effective_tid, raw_vid, result, ttl_s=cache_ttl_s)
+            self._verify_state.finish(
+                effective_tid, raw_vid, lease_token, result, ttl_s=cache_ttl_s
+            )
 
     async def _reap_verify_process(
         self,
         proc: Optional[asyncio.subprocess.Process],
         job_guard: Optional[WindowsJobGuard],
     ) -> bool:
-        """Unconditionally terminate and reap the verify process tree."""
+        """Unconditionally terminate and verify reaping of the verify process tree."""
         reaped = True
-        try:
-            if job_guard is not None:
-                job_guard.kill_all()
-        except Exception:
-            reaped = False
+        if job_guard is not None:
+            try:
+                kill_res = job_guard.kill_all()
+                if isinstance(kill_res, bool) and not kill_res:
+                    reaped = False
+            except Exception:
+                reaped = False
         if proc is None:
             return reaped
         pid = getattr(proc, "pid", None)
@@ -3075,7 +3159,7 @@ class EdgeRunner:
                 try:
                     await asyncio.to_thread(cancel_process_tree, int(pid))
                 except Exception:
-                    pass
+                    reaped = False
         if proc.returncode is None:
             try:
                 proc.kill()
@@ -3087,10 +3171,22 @@ class EdgeRunner:
                 await asyncio.wait_for(proc.wait(), timeout=5.0)
             except Exception:
                 reaped = False
-        return reaped and proc.returncode is not None
+        if proc.returncode is None:
+            return False
+        if sys.platform != "win32" and pid:
+            killpg_fn = getattr(os, "killpg", None)
+            if callable(killpg_fn):
+                try:
+                    killpg_fn(int(pid), 0)
+                    reaped = False
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    reaped = False
+        return reaped
 
     async def _handle_edge_rollback(self, args: Dict[str, Any], task_id: str) -> Dict[str, Any]:
-        """Host-side task-scoped snapshot rollback (refuses while verify is running)."""
+        """Host-side task-scoped snapshot rollback (lease-bound, verified)."""
         effective_tid = str(args.get("task_id") or task_id or "").strip()
         lease_token = str(args.get("lease_token") or "").strip()
         if not effective_tid or not lease_token:
@@ -3105,7 +3201,21 @@ class EdgeRunner:
                 "restored_paths": [],
                 "error_code": "verify_in_progress",
             }
+        if not self._verify_state.validate_task_lease(effective_tid, lease_token):
+            return {
+                "ok": False,
+                "restored_paths": [],
+                "error_code": "lease_mismatch",
+            }
+        mutated = await asyncio.to_thread(snapshot_manager.mutated_paths, effective_tid)
+        if not mutated:
+            return {
+                "ok": False,
+                "restored_paths": [],
+                "error_code": "rollback_no_snapshots",
+            }
         restored_abs = await asyncio.to_thread(snapshot_manager.rollback_task, effective_tid)
+        unconfirmed = await asyncio.to_thread(snapshot_manager.verify_rollback, effective_tid, True)
         ws_root = Path(self.workspace_root).expanduser().resolve()
         rel_paths: List[str] = []
         for raw in restored_abs:
@@ -3113,6 +3223,12 @@ class EdgeRunner:
                 rel_paths.append(Path(raw).resolve().relative_to(ws_root).as_posix())
             except ValueError:
                 continue
+        if unconfirmed:
+            return {
+                "ok": False,
+                "restored_paths": sorted(set(rel_paths)),
+                "error_code": "rollback_unverified",
+            }
         return {
             "ok": True,
             "restored_paths": sorted(set(rel_paths)),
@@ -3603,8 +3719,17 @@ class EdgeRunner:
                             pass
                         self._sender_task = None
                     self._drain_outbox(ConnectionError("edge websocket closed"))
-                    for task in list(self._pending):
+                    pending = list(self._pending)
+                    for task in pending:
                         task.cancel()
+                    if pending:
+                        try:
+                            await asyncio.wait_for(
+                                asyncio.gather(*pending, return_exceptions=True),
+                                timeout=5.0,
+                            )
+                        except asyncio.TimeoutError:
+                            pass
                     self._ws = None
             return "closed"
         except ConnectionClosed as exc:
