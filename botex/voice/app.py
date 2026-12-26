@@ -235,6 +235,7 @@ class BotexEarsApp:
         self._morning_digest_last_date: Optional[date] = None
         self._digest_thread: Optional[threading.Thread] = None
         self._last_turn_id: str = ""
+        self._rated_turn_ids: list[str] = []
         self._audio_input_device = clean_device_text(audio_input_device)
         self._audio_output_device = clean_device_text(audio_output_device)
         resolved_input = self._resolve_device_or_warn(self._audio_input_device, "input")
@@ -293,6 +294,7 @@ class BotexEarsApp:
                 on_backlog=self.backlog_active,
                 on_cancel=self.cancel_active,
                 on_trigger_listen=self._on_hud_listen_click,
+                on_rate_reply=self._on_rate_reply,
                 tts_badge=active_tts,
             )
         else:
@@ -1195,6 +1197,34 @@ class BotexEarsApp:
             return False
         opener = self._open_url_fn or webbrowser.open
         opener(url)
+        return True
+
+    def _on_rate_reply(self, value: str) -> bool:
+        """Record an explicit HUD reply rating (``up``/``down``) off the UI thread."""
+        norm = {"up": "up", "down": "down"}.get(str(value or "").strip().lower())
+        if norm is None:
+            return False
+        turn_id = str(getattr(self, "_last_turn_id", "") or "").strip()
+        rated_ids = getattr(self, "_rated_turn_ids", None)
+        if rated_ids is None:
+            rated_ids = []
+            self._rated_turn_ids = rated_ids
+        if not turn_id or turn_id in rated_ids:
+            return False
+        rated_ids.append(turn_id)
+        if len(rated_ids) > 64:
+            del rated_ids[:-64]
+        last_intent = getattr(self, "last_intent", None)
+        kind_val = getattr(getattr(last_intent, "kind", None), "value", None) or "CONVERSATION"
+        threading.Thread(
+            target=self._emit_voice_telemetry,
+            kwargs={
+                "intent_kind": str(kind_val),
+                "feedback": norm,
+                "turn_id": turn_id,
+            },
+            daemon=True,
+        ).start()
         return True
 
     def _emit_voice_telemetry(

@@ -427,3 +427,58 @@ def test_e2e_ptt_with_osd_callbacks_wired(tmp_path: Path) -> None:
         VoiceEventName.DISPATCHED,
     ]
     assert len(tts.spoken) == 1
+
+
+def test_on_rate_reply_emits_telemetry_once_per_turn_and_rejects_empty(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import threading
+
+    swarm_home = _seed_daemon(tmp_path)
+    app = BotexEarsApp(
+        recorder=_FakeRecorder([0.1]),
+        stt=_FakeSTT(STTResult(text="hej", language="pl", duration_s=0.5, confidence=0.9)),
+        router=VoiceIntentRouter(
+            swarm_home=swarm_home,
+            transport=_FakeTransport(),
+            resource_probe=lambda: ResourceCheck(saturated=False, detail="ok"),
+        ),
+        osd=_FakeOSD(),
+        tts=_FakeTTS(),
+        tray=_FakeTray(),
+        swarm_home=swarm_home,
+    )
+
+    emitted: list[dict[str, Any]] = []
+
+    class _SyncThread:
+        def __init__(self, target=None, kwargs=None, daemon=True):
+            self._target = target
+            self._kwargs = kwargs or {}
+
+        def start(self) -> None:
+            if self._target is not None:
+                self._target(**self._kwargs)
+
+    monkeypatch.setattr(threading, "Thread", _SyncThread)
+    monkeypatch.setattr(app, "_emit_voice_telemetry", lambda **kw: emitted.append(kw))
+
+    # Empty _last_turn_id -> False
+    app._last_turn_id = ""
+    assert app._on_rate_reply("down") is False
+    assert emitted == []
+
+    # Valid turn_id -> emits once with enum/ID keys only
+    app._last_turn_id = "a1b2c3d4e5f60718"
+    assert app._on_rate_reply("down") is True
+    assert len(emitted) == 1
+    assert emitted[0] == {
+        "intent_kind": "CONVERSATION",
+        "feedback": "down",
+        "turn_id": "a1b2c3d4e5f60718",
+    }
+    assert set(emitted[0].keys()) <= {"intent_kind", "feedback", "turn_id", "barge_in"}
+
+    # Second rating for same turn_id -> False, no extra emission
+    assert app._on_rate_reply("up") is False
+    assert len(emitted) == 1

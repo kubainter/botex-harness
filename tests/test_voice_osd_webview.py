@@ -585,3 +585,67 @@ def test_parse_dismiss_hotkey_defaults_and_refuses_bare_esc(monkeypatch):
     assert parse_dismiss_hotkey("X") is None
     alt_esc = parse_dismiss_hotkey("Ctrl+Alt+Esc")
     assert alt_esc is not None
+
+
+def test_hud_js_api_rate_reply_normalizes_and_rejects_invalid():
+    from botex.voice.osd_webview import _HudJsApi
+
+    seen = []
+    api = _HudJsApi(on_rate_reply=lambda val: (seen.append(val), True)[1])
+    assert api.rate_reply("up") is True
+    assert api.rate_reply("UP ") is True
+    assert api.rate_reply("Down") is True
+    assert api.rate_reply("<x>") is False
+    assert api.rate_reply("") is False
+    assert seen == ["up", "up", "down"]
+
+
+def test_hud_html_rating_buttons_use_inline_svg_and_no_inline_onclick():
+    from botex.voice.hud_assets import build_hud_html
+
+    html_doc = build_hud_html()
+    assert 'id="btnUp"' in html_doc
+    assert 'id="btnDown"' in html_doc
+    assert 'aria-label="Dobra odpowiedź"' in html_doc
+    assert 'aria-label="Słaba odpowiedź"' in html_doc
+    assert "hidden><svg" in html_doc
+    assert "onclick=" not in html_doc.lower()
+
+
+def test_serialize_card_ratable_and_active_rating_reset():
+    import json
+
+    streaming_card = OSDContractCard(
+        state=VoiceEventName.PROCESSING,
+        title="BoteX Assistant",
+        body="Piszę odpowiedź...",
+        streaming=True,
+        dismissible=True,
+    )
+    finished_card = OSDContractCard(
+        state=VoiceEventName.DISPATCHED,
+        title="BoteX Assistant",
+        body="Gotowa odpowiedź asystenta.",
+        streaming=False,
+        dismissible=True,
+    )
+    s_data = json.loads(WebViewOSD._serialize_card(streaming_card))
+    f_data = json.loads(WebViewOSD._serialize_card(finished_card))
+    assert s_data["ratable"] is False
+    assert f_data["ratable"] is True
+    assert f_data["rated"] == ""
+
+    seen = []
+    osd = WebViewOSD(auto_hide_ms=4500, on_rate_reply=lambda v: (seen.append(v), True)[1])
+    osd._window = _FakeWindow()
+    osd.post_card(finished_card)
+    osd.drain_once()
+    assert osd.rate_active_reply("up") is True
+    assert osd._active_rating == "up"
+    # Second rating on same active card is ignored
+    assert osd.rate_active_reply("down") is False
+    assert seen == ["up"]
+    # New card resets active rating
+    osd.post_card(OSDContractCard(state=VoiceEventName.LISTENING, title="Mic"))
+    osd.drain_once()
+    assert osd._active_rating == ""

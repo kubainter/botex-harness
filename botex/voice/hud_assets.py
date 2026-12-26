@@ -237,6 +237,9 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
     display: inline-flex;
   }}
   .chrome-btn {{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     height: 22px;
     padding: 0 6px;
     border-radius: 5px;
@@ -248,6 +251,9 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
     cursor: pointer;
     transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
   }}
+  .chrome-btn[hidden] {{
+    display: none;
+  }}
   .chrome-btn:hover {{
     background: rgba(56, 189, 248, 0.14);
     border-color: rgba(56, 189, 248, 0.45);
@@ -257,6 +263,23 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
     background: rgba(56, 189, 248, 0.2);
     border-color: rgba(56, 189, 248, 0.6);
     color: var(--ink);
+  }}
+  .chrome-btn.rate-up.active {{
+    background: rgba(110, 231, 183, 0.2);
+    border-color: rgba(110, 231, 183, 0.65);
+    color: #6ee7b7;
+  }}
+  .chrome-btn.rate-down.active {{
+    background: rgba(253, 164, 175, 0.2);
+    border-color: rgba(253, 164, 175, 0.65);
+    color: #fda4af;
+  }}
+  .chrome-btn:disabled {{
+    opacity: 0.5;
+    cursor: default;
+  }}
+  .chrome-btn.active:disabled {{
+    opacity: 1;
   }}
   .hud-footer {{
     display: none;
@@ -381,6 +404,8 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
             <button id="btnHistory" class="chrome-btn" type="button" aria-expanded="false" title="Historia">Historia</button>
             <button id="btnPin" class="chrome-btn" type="button" aria-pressed="false" title="Przypnij">Pin</button>
             <button id="btnCopy" class="chrome-btn" type="button" title="Kopiuj">Copy</button>
+            <button id="btnUp" class="chrome-btn rate-up" type="button" aria-pressed="false" aria-label="Dobra odpowiedź" title="Dobra odpowiedź" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg></button>
+            <button id="btnDown" class="chrome-btn rate-down" type="button" aria-pressed="false" aria-label="Słaba odpowiedź" title="Słaba odpowiedź" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/></svg></button>
             <button id="btnDismiss" class="chrome-btn" type="button" aria-label="Zamknij" title="Zamknij">×</button>
           </div>
           <button id="btnListen" class="btn-pill" type="button">Mów</button>
@@ -433,6 +458,8 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
   const chromeBtnsEl = document.getElementById("chromeBtns");
   const pinBtn = document.getElementById("btnPin");
   const copyBtn = document.getElementById("btnCopy");
+  const upBtn = document.getElementById("btnUp");
+  const downBtn = document.getElementById("btnDown");
   const dismissBtn = document.getElementById("btnDismiss");
   const historyBtn = document.getElementById("btnHistory");
   const drawerEl = document.getElementById("historyDrawer");
@@ -597,6 +624,18 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
     copyBtn.textContent = "Skopiowano";
     window.setTimeout(() => {{ copyBtn.textContent = "Copy"; }}, 1400);
   }});
+  function submitRating(val) {{
+    if (upBtn.disabled || downBtn.disabled) return;
+    upBtn.disabled = true;
+    downBtn.disabled = true;
+    upBtn.classList.toggle("active", val === "up");
+    downBtn.classList.toggle("active", val === "down");
+    upBtn.setAttribute("aria-pressed", val === "up" ? "true" : "false");
+    downBtn.setAttribute("aria-pressed", val === "down" ? "true" : "false");
+    callApi("rate_reply", val);
+  }}
+  upBtn.addEventListener("click", () => submitRating("up"));
+  downBtn.addEventListener("click", () => submitRating("down"));
 
   function shouldExpandCard(st, bodyText, showActions) {{
     if (showActions) return true;
@@ -629,7 +668,9 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
       const isStreaming = Boolean(data.streaming);
       const isDismissible = Boolean(data.dismissible);
       const isPinned = Boolean(data.pinned);
-      const showChrome = showActions || isSticky || isDismissible || isPinned;
+      const isRatable = Boolean(data.ratable);
+      const ratedVal = String(data.rated || "");
+      const showChrome = showActions || isSticky || isDismissible || isPinned || isRatable;
       const expand = shouldExpandCard(st, bodyText, showActions || isStreaming || isSticky);
 
       surfaceEl.setAttribute("data-mode", expand ? "card" : "pill");
@@ -642,6 +683,16 @@ def build_hud_html(*, tts_badge: str = "PIPER") -> str:
       }} else {{
         chromeBtnsEl.classList.remove("visible");
       }}
+
+      upBtn.hidden = !isRatable;
+      downBtn.hidden = !isRatable;
+      const hasRated = ratedVal === "up" || ratedVal === "down";
+      upBtn.disabled = hasRated;
+      downBtn.disabled = hasRated;
+      upBtn.classList.toggle("active", ratedVal === "up");
+      downBtn.classList.toggle("active", ratedVal === "down");
+      upBtn.setAttribute("aria-pressed", ratedVal === "up" ? "true" : "false");
+      downBtn.setAttribute("aria-pressed", ratedVal === "down" ? "true" : "false");
 
       if (expand && bodyText.trim()) {{
         const nearBottom = (bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight) < 28;
