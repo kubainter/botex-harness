@@ -5191,6 +5191,8 @@ class EdgeHostDaemon:
             else _ASSISTANT_DEFAULT_LOCALE
         )
         intent_kind = str(body_obj.get("intent_kind") or "CONVERSATION").strip().upper()
+        raw_tid = body_obj.get("turn_id")
+        turn_id = str(raw_tid).strip() if isinstance(raw_tid, str) else ""
         request_id = str(uuid.uuid4())
         fut: asyncio.Future[Dict[str, Any]] = asyncio.get_running_loop().create_future()
         stream_q: Optional[asyncio.Queue[Optional[Dict[str, Any]]]] = (
@@ -5214,6 +5216,8 @@ class EdgeHostDaemon:
             "locale": locale,
             "profile": _ASSISTANT_PROFILE,
         }
+        if turn_id:
+            frame["turn_id"] = turn_id
         t0 = time.monotonic()
         entry["t0"] = t0
         if stream_requested and stream_q is not None:
@@ -5382,7 +5386,12 @@ class EdgeHostDaemon:
             ws_root = getattr(agent, "workspace_root", None) if agent is not None else None
             briefing = load_workspace_briefing(ws_root) if ws_root else ""
             egress_policy = getattr(self, "_voice_egress_policy", "local_only")
-            req_meta = {"text": str(frame.get("text") or ""), "intent_kind": intent_kind}
+            req_meta = {
+                "text": str(frame.get("text") or ""),
+                "intent_kind": intent_kind,
+                "turn_id": str(frame.get("turn_id") or ""),
+                "session_id": session_id,
+            }
             cloud_fn = _cloud_stream if cloud_online else None
             ev_iter = lane.stream_turn(
                 req_meta,
@@ -5592,6 +5601,7 @@ class EdgeHostDaemon:
                         barge_in=bool(body_obj.get("barge_in")),
                         escalated_reason=str(body_obj.get("escalated_reason") or ""),
                         feedback=str(body_obj.get("feedback") or ""),
+                        turn_id=str(body_obj.get("turn_id") or ""),
                     )
                 except Exception:
                     pass

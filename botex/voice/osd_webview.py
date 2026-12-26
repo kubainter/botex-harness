@@ -539,6 +539,9 @@ class HoverPeekController:
         return None
 
 
+_RATE_VALUES: Dict[str, str] = {"up": "up", "down": "down"}
+
+
 class _HudJsApi:
     """JS -> Python callback bridge exposed to `window.pywebview.api`."""
 
@@ -557,6 +560,7 @@ class _HudJsApi:
         on_request_input_focus: Optional[Callable[[bool], None]] = None,
         on_submit_text: Optional[Callable[[str], None]] = None,
         on_open_pwa: Optional[Callable[[], bool]] = None,
+        on_rate_reply: Optional[Callable[[str], bool]] = None,
     ) -> None:
         self._on_confirm = on_confirm
         self._on_backlog = on_backlog
@@ -570,6 +574,7 @@ class _HudJsApi:
         self._on_request_input_focus = on_request_input_focus
         self._on_submit_text = on_submit_text
         self._on_open_pwa = on_open_pwa
+        self._on_rate_reply = on_rate_reply
 
     def confirm(self) -> None:
         if self._on_confirm is not None:
@@ -626,6 +631,12 @@ class _HudJsApi:
             return bool(self._on_open_pwa())
         return False
 
+    def rate_reply(self, value: Any) -> bool:
+        norm = _RATE_VALUES.get(str(value or "").strip().lower())
+        if norm is None or self._on_rate_reply is None:
+            return False
+        return bool(self._on_rate_reply(norm))
+
 
 class WebViewOSD:
     """Thread-safe Windows 11 WebView2 Voice OSD implementing the `TransientOSD` contract."""
@@ -649,6 +660,7 @@ class WebViewOSD:
         on_submit_text: Optional[Callable[[str], None]] = None,
         pwa_base_url: str = "",
         history_maxlen: int = 20,
+        on_rate_reply: Optional[Callable[[str], bool]] = None,
     ) -> None:
         self.sm = OSDStateMachine()
         self.auto_hide_ms = max(0, int(auto_hide_ms))
@@ -657,6 +669,7 @@ class WebViewOSD:
         self._on_cancel = on_cancel
         self._on_trigger_listen = on_trigger_listen
         self._on_submit_text = on_submit_text
+        self._on_rate_reply = on_rate_reply
         self._pwa_base_url = str(pwa_base_url or "").strip()
         self.history_ring = TurnHistoryRing(maxlen=history_maxlen)
         self._drawer_open: bool = False
@@ -685,6 +698,7 @@ class WebViewOSD:
         self._last_level: float = 0.0
         self._is_speaking: bool = False
         self._is_pinned: bool = False
+        self._active_rating: str = ""
         self._active_card: Optional[OSDContractCard] = None
         self._is_cursor_over_hud: bool = False
         self._hide_timer: Optional[threading.Timer] = None
@@ -850,8 +864,57 @@ class WebViewOSD:
             self._hide_timer = timer
         timer.start()
 
+    def rate_active_reply(self, value: str) -> bool:
+        norm = _RATE_VALUES.get(str(value or "").strip().lower())
+        if norm is None or self._active_rating:
+            return False
+        if self._on_rate_reply is None:
+            return False
+        card = self._active_card
+        if card is not None:
+            is_sticky = bool(card.sticky or should_card_stay_sticky(card, pinned=self._pinned))
+            mode_norm = str(card.mode_label or "").strip().lower()
+            meta = card.metadata if isinstance(card.metadata, dict) else {}
+            is_ratable = (
+                not bool(card.streaming)
+                and not bool(card.show_actions)
+                and card.state is VoiceEventName.DISPATCHED
+                and bool(str(card.body or "").strip())
+                and (bool(card.dismissible) or is_sticky)
+                and not str(card.order_id or "").strip()
+                and mode_norm in ("", "voice")
+                and not bool(meta.get("swarm_watch"))
+            )
+            if not is_ratable:
+                return False
+        if not bool(self._on_rate_reply(norm)):
+            return False
+        self._active_rating = norm
+        if card is not None:
+            self._render_to_window("card", card)
+        return True
+
     @staticmethod
-    def _serialize_card(card: OSDContractCard, *, pinned: bool = False) -> str:
+    def _serialize_card(
+        card: OSDContractCard,
+        *,
+        pinned: bool = False,
+        rated: str = "",
+    ) -> str:
+        is_sticky = bool(card.sticky or should_card_stay_sticky(card, pinned=pinned))
+        mode_norm = str(card.mode_label or "").strip().lower()
+        meta = card.metadata if isinstance(card.metadata, dict) else {}
+        ratable = (
+            not bool(card.streaming)
+            and not bool(card.show_actions)
+            and card.state is VoiceEventName.DISPATCHED
+            and bool(str(card.body or "").strip())
+            and (bool(card.dismissible) or is_sticky)
+            and not str(card.order_id or "").strip()
+            and mode_norm in ("", "voice")
+            and not bool(meta.get("swarm_watch"))
+        )
+        norm_rated = _RATE_VALUES.get(str(rated or "").strip().lower(), "")
         return json.dumps(
             {
                 "state": card.state.value,
@@ -863,10 +926,12 @@ class WebViewOSD:
                 "countdown_s": card.countdown_s,
                 "show_actions": bool(card.show_actions),
                 "order_id": card.order_id,
-                "sticky": bool(card.sticky or should_card_stay_sticky(card, pinned=pinned)),
+                "sticky": is_sticky,
                 "streaming": bool(card.streaming),
                 "dismissible": bool(card.dismissible),
                 "pinned": bool(pinned),
+                "ratable": ratable,
+                "rated": norm_rated,
             },
             ensure_ascii=False,
         )
@@ -899,7 +964,9 @@ class WebViewOSD:
             return
         if kind == "card" and isinstance(payload, OSDContractCard):
             self._apply_window_styles(payload)
-            js_payload = self._serialize_card(payload, pinned=self._is_pinned)
+            js_payload = self._serialize_card(
+                payload, pinned=self._is_pinned, rated=self._active_rating
+            )
             try:
                 win.show()
             except Exception:
@@ -1035,6 +1102,7 @@ class WebViewOSD:
                 self._cancel_hide_timer()
                 self._is_speaking = False
                 self._is_pinned = False
+                self._active_rating = ""
                 self._active_card = None
                 self._hover_controller.reset()
                 self.sm.transition(OSDContractCard(state=VoiceEventName.HIDDEN, title=""))
@@ -1066,6 +1134,7 @@ class WebViewOSD:
                     continue
                 if payload.state is VoiceEventName.LISTENING:
                     self._is_pinned = False
+                self._active_rating = ""
                 self._active_card = payload
                 self._hover_controller.reset()
                 if payload.state in _TERMINAL_STATES and not should_card_stay_sticky(
@@ -1129,6 +1198,7 @@ class WebViewOSD:
             on_request_input_focus=self.set_interactive_focus,
             on_submit_text=self._on_submit_text,
             on_open_pwa=self.open_pwa,
+            on_rate_reply=self.rate_active_reply,
         )
         html_doc = build_hud_html(tts_badge=self._tts_badge)
         self._window = wv.create_window(
@@ -1189,6 +1259,7 @@ def create_osd(
     on_backlog: Optional[Callable[[], None]] = None,
     on_cancel: Optional[Callable[[], None]] = None,
     on_trigger_listen: Optional[Callable[[], None]] = None,
+    on_rate_reply: Optional[Callable[[str], bool]] = None,
     tts_badge: str = "PIPER",
     position: Optional[str] = None,
     hover_peek: Optional[bool] = None,
@@ -1205,6 +1276,7 @@ def create_osd(
                 on_backlog=on_backlog,
                 on_cancel=on_cancel,
                 on_trigger_listen=on_trigger_listen,
+                on_rate_reply=on_rate_reply,
                 tts_badge=tts_badge,
                 position=position,
                 hover_peek=hover_peek,

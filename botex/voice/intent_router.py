@@ -1022,6 +1022,7 @@ class VoiceIntentRouter:
         *,
         workspace_id: str = "",
         locale: str = "pl-PL",
+        turn_id: str = "",
     ) -> Tuple[str, DispatchOutcome]:
         """Forward a conversational utterance to local Edge Daemon POST /assistant/chat.
 
@@ -1059,6 +1060,8 @@ class VoiceIntentRouter:
             payload["session_id"] = active_session_id
         if ws_id:
             payload["workspace_id"] = ws_id
+        if turn_id:
+            payload["turn_id"] = str(turn_id).strip()
 
         try:
             status, body = self._assistant_transport(info)("POST", "/assistant/chat", payload, {})
@@ -1297,6 +1300,7 @@ class VoiceIntentRouter:
         on_delta: Optional[Callable[[str], None]] = None,
         workspace_id: str = "",
         locale: str = "pl-PL",
+        turn_id: str = "",
     ) -> Tuple[str, DispatchOutcome]:
         """Stream conversational reply from local Edge Daemon POST /assistant/chat.
 
@@ -1306,7 +1310,7 @@ class VoiceIntentRouter:
         """
         if self._injected_transport is not None:
             reply, outcome = self.send_assistant_chat(
-                text, workspace_id=workspace_id, locale=locale
+                text, workspace_id=workspace_id, locale=locale, turn_id=turn_id
             )
             if outcome.status == "answered" and reply and on_delta is not None:
                 try:
@@ -1347,6 +1351,8 @@ class VoiceIntentRouter:
             payload["session_id"] = active_session_id
         if ws_id:
             payload["workspace_id"] = ws_id
+        if turn_id:
+            payload["turn_id"] = str(turn_id).strip()
 
         url = f"http://127.0.0.1:{info.port}/assistant/chat"
         data = json.dumps(payload).encode("utf-8")
@@ -1470,6 +1476,7 @@ class VoiceIntentRouter:
         foreground_window_title: str = "",
         workspace_id: str = "",
         workspace_is_git: bool | None = None,
+        turn_id: str = "",
     ) -> Tuple[Intent, DispatchOutcome]:
         ws_id = str(workspace_id or "").strip() or self._default_workspace_id()
         intent = parse_voice_intent(
@@ -1529,6 +1536,7 @@ class VoiceIntentRouter:
                 intent.raw_transcript_masked,
                 workspace_id=ws_id,
                 locale=locale,
+                turn_id=turn_id,
             )
             if outcome.proposed_draft is not None:
                 return replace(intent, reply_text=reply, draft=outcome.proposed_draft), outcome

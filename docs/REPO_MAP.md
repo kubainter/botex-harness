@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 117 Python modules (`server.py` + `botex/`), 176 test files (`tests/`).
+- **Codebase footprint:** 118 Python modules (`server.py` + `botex/`), 177 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -25,11 +25,11 @@ targeted + integration tests.
 
 | Module | File | Imported By (modules) | Direct Tests |
 |---|---|---:|---:|
-| `botex.tools.security` | `botex/tools/security.py` | 56 | 12 |
+| `botex.tools.security` | `botex/tools/security.py` | 57 | 12 |
 | `botex.server.config` | `botex/server/config.py` | 34 | 38 |
 | `botex.memory` | `botex/memory/__init__.py` | 15 | 31 |
 | `botex.memory.memory` | `botex/memory/memory.py` | 12 | 9 |
-| `botex.providers.analytics` | `botex/providers/analytics.py` | 12 | 10 |
+| `botex.providers.analytics` | `botex/providers/analytics.py` | 12 | 11 |
 | `botex.providers` | `botex/providers/__init__.py` | 10 | 21 |
 | `botex.providers.providers` | `botex/providers/providers.py` | 10 | 14 |
 | `botex.skills.skills` | `botex/skills/skills.py` | 10 | 2 |
@@ -145,7 +145,7 @@ targeted + integration tests.
 |---|---|---|
 | `botex/providers/__init__.py` | — | `test_analytics.py`, `test_botex.py`, `test_catalog.py`, `test_catalog_drift_integration.py`, +17 more |
 | `botex/providers/adapters/__init__.py` | — | — |
-| `botex/providers/analytics.py` | `is_free_model`, `calculate_cost_usd`, `load_analytics`, `save_analytics`, `log_run`, `record_voice_span`, `+7 more` | `test_analytics.py`, `test_botex.py`, `test_catalog.py`, `test_edge_assistant_lane.py`, +6 more |
+| `botex/providers/analytics.py` | `is_free_model`, `calculate_cost_usd`, `load_analytics`, `save_analytics`, `log_run`, `record_voice_span`, `+7 more` | `test_analytics.py`, `test_botex.py`, `test_catalog.py`, `test_edge_assistant_lane.py`, +7 more |
 | `botex/providers/attribution.py` | `normalize_record`, `normalize_records`, `reconstruct_fallback_chains`, `summarize_attribution` | `test_provider_attribution.py` |
 | `botex/providers/benchmarks.py` | `fetch_openrouter_benchmarks`, `get_recommended_models`, `estimate_task_tier`, `normalize_task_tier`, `resolve_tier_profile` | `test_challenger_m5_empiric.py`, `test_integration.py`, `test_nvidia_streaming.py`, `test_recommend_models_multiprovider.py`, +3 more |
 | `botex/providers/catalog.py` | `ModelMetadata`, `ModelCatalog`, `get_consolidated_models`, `get_free_tier_failover_candidates`, `sync_provider_catalogs`, `compute_config_drift` | `test_analytics.py`, `test_catalog.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, +14 more |
@@ -208,6 +208,7 @@ targeted + integration tests.
 | `botex/voice/earcons.py` | `EarconPlayer`, `normalize_earcon_name`, `synthesize_earcon_pcm`, `earcons_enabled_from_env` | `test_voice_earcons.py` |
 | `botex/voice/hud_assets.py` | `build_hud_html` | `test_hud_history_drawer.py`, `test_voice_osd_webview.py` |
 | `botex/voice/intent_router.py` | `LoopbackDaemonInfo`, `DaemonProbe`, `DispatchOutcome`, `ResourceCheck`, `LocalDeferredQueue`, `VoiceIntentRouter`, `+4 more` | `test_botex_ears.py`, `test_botex_ears_router.py`, `test_duplex_voice.py`, `test_hud_history_drawer.py`, +6 more |
+| `botex/voice/lane_eval.py` | `load_voice_rows`, `evaluate_voice_traces`, `format_report` | `test_edge_assistant_lane.py`, `test_voice_lane_eval.py` |
 | `botex/voice/morning_digest.py` | `MorningDigestResult`, `compile_morning_digest`, `should_fire_scheduled_digest` | `test_morning_digest.py` |
 | `botex/voice/osd_tk.py` | `OSDStateMachine`, `TransientOSD`, `sticky_char_threshold_from_env`, `should_card_stay_sticky`, `hex_to_colorref`, `resolve_toplevel_hwnd`, `+2 more` | `test_botex_ears.py`, `test_botex_ears_ui.py`, `test_hud_history_drawer.py`, `test_swarm_watch.py`, +1 more |
 | `botex/voice/osd_webview.py` | `TurnHistoryRing`, `WindowRegionController`, `HoverPeekController`, `WebViewOSD`, `normalize_osd_backend`, `normalize_osd_position`, `+7 more` | `test_botex_ears_ui.py`, `test_hud_history_drawer.py`, `test_voice_osd_webview.py` |
