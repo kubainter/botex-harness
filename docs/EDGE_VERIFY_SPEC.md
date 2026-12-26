@@ -1,6 +1,6 @@
 # Edge remote `verify_command` — design spec (spike, Plan 035)
 
-Status: **Proposed — operator decisions recorded (Section 5); review-hardened, no runtime code changes in this spike.**
+Status: **Implemented (PR #272 Edge host + PR 2 Cloud wiring).** Operator decisions recorded in Section 5.
 
 ## 1. Gap today
 

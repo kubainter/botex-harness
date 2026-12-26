@@ -764,12 +764,31 @@ def _extract_client_ip_from_scope(scope: Dict[str, Any]) -> str:
 class RemoteWssToolExecutor(ToolExecutor):
     """Dispatches workspace tool calls over an authenticated outbound edge WebSocket."""
 
+    is_remote_edge = True
+
     def __init__(self, session: "_EdgeSession", timeout_s: float = 120.0) -> None:
         self._session = session
+        self._session_key = str(
+            getattr(session, "session_key", "")
+            or f"{getattr(session, 'device_id', '')}:{getattr(session, 'workspace_id', '')}"
+        )
         self._timeout_s = float(timeout_s)
         self._cache_lock = threading.RLock()
         self._task_caches: Dict[str, OrderedDict[str, Dict[str, Any]]] = {}
         self._task_cache_bytes: Dict[str, int] = {}
+
+    @property
+    def session_key(self) -> str:
+        return self._session_key
+
+    def _live_session(self) -> Optional["_EdgeSession"]:
+        """Resolve the latest active ``_EdgeSession`` (handles reconnect transparently)."""
+        if self._session_key and self._session_key != ":":
+            live = _EDGE_SESSIONS.get(self._session_key)
+            if live is not None:
+                self._session = live
+                return live
+        return self._session
 
     def _cache_key(self, tool_name: str, args: Dict[str, Any]) -> Optional[str]:
         path = str(args.get("path") or "").strip()
@@ -885,13 +904,26 @@ class RemoteWssToolExecutor(ToolExecutor):
         cached_entry = self._get_cached(task_id, cache_key)
         cached_sha = str(cached_entry.get("sha256") or "") if cached_entry else None
 
-        res = await self._session.dispatch_tool_call(
+        sess = self._live_session()
+        if sess is None:
+            return {"ok": False, "error": "Edge connection closed"}
+
+        call_timeout = self._timeout_s
+        if tool_name == "edge_verify":
+            raw_t = (args or {}).get("timeout_s")
+            if raw_t is not None and not isinstance(raw_t, bool):
+                try:
+                    call_timeout = max(1.0, min(900.0, float(raw_t)))
+                except (TypeError, ValueError):
+                    pass
+
+        res = await sess.dispatch_tool_call(
             tool_name=tool_name,
             args=dict(args or {}),
             task_id=task_id,
             call_id=call_id or uuid.uuid4().hex[:12],
             cached_sha256=cached_sha or None,
-            timeout_s=self._timeout_s,
+            timeout_s=call_timeout,
         )
         if not isinstance(res, dict):
             return {"ok": False, "error": "Invalid response payload from edge device."}
@@ -906,9 +938,9 @@ class RemoteWssToolExecutor(ToolExecutor):
         elif tool_name == "move_file" and res.get("ok"):
             self._invalidate_path(task_id, str(args.get("src_path") or ""))
             self._invalidate_path(task_id, str(args.get("dst_path") or ""))
-        elif tool_name == "run_command" and res.get("ok"):
-            # A successful command may mutate arbitrary files on the edge —
-            # cached digests can no longer be trusted for "unchanged" replies.
+        elif tool_name in {"run_command", "edge_rollback", "edge_verify"}:
+            # Commands, verify runs (RCE-equivalent), or rollbacks may mutate
+            # arbitrary files on the edge — clear cached file digests.
             self.clear_task_cache(task_id)
         return res
 
@@ -941,6 +973,7 @@ class _EdgeSession:
         self._outbox_seq = 0
         self._sender_task: Optional[asyncio.Task] = None
         self._pending: Dict[str, asyncio.Future] = {}
+        self._verify_progress_at: Dict[str, float] = {}
         self._approval_task_ids: set[str] = set()
         self.registered_workspaces: set[str] = {workspace_id}
         self.assistant_chat_tasks: set[asyncio.Task] = set()
@@ -1055,6 +1088,12 @@ class _EdgeSession:
         async with self._send_lock:
             await self.websocket.send_json(payload)
 
+    def note_verify_progress(self, verify_id: str) -> None:
+        clean = str(verify_id or "").strip()
+        if clean:
+            self._verify_progress_at[clean] = time.monotonic()
+            self.last_seen_at = time.time()
+
     async def dispatch_tool_call(
         self,
         *,
@@ -1077,8 +1116,37 @@ class _EdgeSession:
         }
         if cached_sha256:
             frame["cached_sha256"] = cached_sha256
+        verify_id = (
+            str((args or {}).get("verify_id") or "").strip() if tool_name == "edge_verify" else ""
+        )
+        if verify_id:
+            self._verify_progress_at[verify_id] = time.monotonic()
         try:
             await self.send_frame(frame)
+            if tool_name == "edge_verify" and verify_id:
+                hard_cap_s = min(900.0, max(1.0, float(timeout_s) + 5.0))
+                idle_cap_s = min(hard_cap_s, max(5.0, min(float(timeout_s) + 5.0, 90.0)))
+                hard_deadline = time.monotonic() + hard_cap_s
+                while True:
+                    now = time.monotonic()
+                    last_prog = self._verify_progress_at.get(verify_id, now)
+                    idle_deadline = last_prog + idle_cap_s
+                    next_deadline = min(hard_deadline, idle_deadline)
+                    wait_s = next_deadline - now
+                    if wait_s <= 0:
+                        raise asyncio.TimeoutError()
+                    try:
+                        return await asyncio.wait_for(asyncio.shield(fut), timeout=wait_s)
+                    except asyncio.TimeoutError:
+                        # If progress arrived while awaiting, loop until hard_deadline
+                        if time.monotonic() >= hard_deadline:
+                            raise
+                        if (
+                            time.monotonic()
+                            >= self._verify_progress_at.get(verify_id, 0.0) + idle_cap_s
+                        ):
+                            raise
+                        continue
             return await asyncio.wait_for(fut, timeout=timeout_s)
         except asyncio.TimeoutError:
             return {
@@ -1089,6 +1157,8 @@ class _EdgeSession:
             return {"ok": False, "error": f"Edge dispatch error: {mask_secrets(str(exc))}"}
         finally:
             self._pending.pop(call_id, None)
+            if verify_id:
+                self._verify_progress_at.pop(verify_id, None)
 
     async def dispatch_delegation(
         self,
@@ -1170,6 +1240,17 @@ class _EdgeSession:
 
 
 _EDGE_SESSIONS: Dict[str, _EdgeSession] = {}
+_EDGE_WORKSPACE_LOCKS: Dict[str, asyncio.Lock] = {}
+
+
+def _get_edge_workspace_lock(session_key: str) -> asyncio.Lock:
+    """Return the per-``(device_id, workspace_id)`` single-flight serialization lock."""
+    lock = _EDGE_WORKSPACE_LOCKS.get(session_key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _EDGE_WORKSPACE_LOCKS[session_key] = lock
+    return lock
+
 
 _SWARM_WATCH_POLICY_LOCK = threading.Lock()
 _SWARM_WATCH_POLICY_CACHE: Optional[Dict[str, Any]] = None
@@ -2924,38 +3005,47 @@ async def _run_task_worker(task_id: str, req: TaskCreateRequest) -> None:
         )
         persist_ws = "" if edge_exec is not None else req.workspace_dir
         async with botex_server._TASK_SEMAPHORE:
-            entry["status"] = "RUNNING"
-            em.emit(EventKind.TASK_STATE, state="RUNNING", executor=executor)
-            res = await run_botex_task(
-                task=req.task,
-                files=req.files or None,
-                workspace_dir=effective_ws,
-                model=req.model,
-                profile=req.profile,
-                provider=req.provider,
-                mode=req.mode,
-                max_turns=req.max_turns or None,
-                max_tokens=req.max_tokens or None,
-                max_duration_s=req.max_duration_s or None,
-                budget_limit_usd=req.budget_limit_usd if req.budget_limit_usd >= 0 else None,
-                allow_destructive=True if req.allow_destructive else None,
-                allow_exec=True if req.allow_exec else None,
-                allow_net=True if req.allow_net else None,
-                net_allowed_hosts=req.net_allowed_hosts or None,
-                net_allowed_urls=req.net_allowed_urls or None,
-                output_path=req.output_path,
-                verify_command=req.verify_command,
-                requires_exec=req.requires_exec,
-                recipe=req.recipe,
-                allow_non_zdr=True if req.allow_non_zdr else None,
-                allow_expensive_model=True if req.allow_expensive_model else None,
-                approval_policy=req.approval_policy or None,
-                progress_cb=lambda kind, **data: em.emit(kind, **data),
-                tool_executor=edge_exec,
-                channel_id=req.channel_id,
-                channel_sender_slug=req.channel_sender_slug,
-                on_channel_message=_broadcast_channel_message,
+            ws_lock_ctx = (
+                _get_edge_workspace_lock(edge_exec.session_key) if edge_exec is not None else None
             )
+            if ws_lock_ctx is not None:
+                await ws_lock_ctx.acquire()
+            try:
+                entry["status"] = "RUNNING"
+                em.emit(EventKind.TASK_STATE, state="RUNNING", executor=executor)
+                res = await run_botex_task(
+                    task=req.task,
+                    files=req.files or None,
+                    workspace_dir=effective_ws,
+                    model=req.model,
+                    profile=req.profile,
+                    provider=req.provider,
+                    mode=req.mode,
+                    max_turns=req.max_turns or None,
+                    max_tokens=req.max_tokens or None,
+                    max_duration_s=req.max_duration_s or None,
+                    budget_limit_usd=req.budget_limit_usd if req.budget_limit_usd >= 0 else None,
+                    allow_destructive=True if req.allow_destructive else None,
+                    allow_exec=True if req.allow_exec else None,
+                    allow_net=True if req.allow_net else None,
+                    net_allowed_hosts=req.net_allowed_hosts or None,
+                    net_allowed_urls=req.net_allowed_urls or None,
+                    output_path=req.output_path,
+                    verify_command=req.verify_command,
+                    requires_exec=req.requires_exec,
+                    recipe=req.recipe,
+                    allow_non_zdr=True if req.allow_non_zdr else None,
+                    allow_expensive_model=True if req.allow_expensive_model else None,
+                    approval_policy=req.approval_policy or None,
+                    progress_cb=lambda kind, **data: em.emit(kind, **data),
+                    tool_executor=edge_exec,
+                    channel_id=req.channel_id,
+                    channel_sender_slug=req.channel_sender_slug,
+                    on_channel_message=_broadcast_channel_message,
+                )
+            finally:
+                if ws_lock_ctx is not None:
+                    ws_lock_ctx.release()
             res["execution_host"] = execution_host_metadata(edge_exec, host_kind="cloud")
             entry["result_data"] = mask_secrets_recursive(res)
             entry["result"] = mask_secrets(res.get("summary") or res.get("message") or "")
@@ -9045,6 +9135,10 @@ async def edge_bridge_websocket(websocket: WebSocket) -> None:
                         if str(ev_res["kind"]).lower() in ("exited", "completed", "done"):
                             masked_event["verification_pending"] = True
                         _broadcast_swarm_event("work_order_event", masked_event)
+            elif ftype == "verify_progress":
+                vid = str(frame.get("verify_id") or "").strip()
+                if vid:
+                    session.note_verify_progress(vid)
             elif ftype in ("control_ack", "control_nack"):
                 req_id = str(frame.get("request_id") or "")
                 if req_id:
