@@ -627,7 +627,11 @@ def test_config_from_env_keep_alive_validation_and_prewarm_payload(monkeypatch) 
 
     import botex.edge.assistant_lane as lane_mod
 
-    monkeypatch.setattr(lane_mod.httpx, "AsyncClient", _FakeClient)
+    monkeypatch.setattr(
+        lane_mod,
+        "httpx",
+        type("_FakeHttpx", (), {"AsyncClient": _FakeClient, "Timeout": lambda *a, **kw: None})(),
+    )
     router = AssistantLaneRouter(
         LocalLaneConfig(
             mode="active", provider="ollama", model="qwen3:8b", prewarm_keep_alive="15m"

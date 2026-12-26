@@ -5215,8 +5215,9 @@ class EdgeHostDaemon:
             "session_id": session_id,
             "locale": locale,
             "profile": _ASSISTANT_PROFILE,
-            "turn_id": turn_id,
         }
+        if turn_id:
+            frame["turn_id"] = turn_id
         t0 = time.monotonic()
         entry["t0"] = t0
         if stream_requested and stream_q is not None:
