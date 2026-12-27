@@ -552,8 +552,10 @@ def get_recommended_models(
                 if "tools" not in param_set:
                     continue
             elif is_nv or is_google:
-                # Active NVIDIA and Google AI Studio chat/coding models support tools
-                pass
+                # No capability evidence at all — NVIDIA/Google publish no
+                # supported_parameters, so an unknown tri-state must not
+                # blanket-pass require_tools (plan 149 Arena R2 consensus).
+                continue
 
         context_length = int(model_caps.get("context_length") or m.get("context_length") or 0)
         if context_length <= 0:

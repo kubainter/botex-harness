@@ -173,7 +173,7 @@ def test_free_tier_failover_candidates():
     # After multiple attempts
     attempted = [
         "nvidia/nemotron-3.5-super-vl-120b-a12b",
-        "meta/llama-3.1-70b-instruct",
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
         "deepseek/deepseek-r1:free",
     ]
     remaining = get_free_tier_failover_candidates(
