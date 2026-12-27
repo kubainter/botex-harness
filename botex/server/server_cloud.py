@@ -5859,10 +5859,13 @@ def _build_swarm_brief_payload() -> Dict[str, Any]:
         ):
             return copy.deepcopy(_SWARM_BRIEF_CACHE[2])
 
+    degraded = False
     guardians: List[Dict[str, Any]] = []
     try:
         bots = list_bots(status="active") or []
-    except Exception:
+    except Exception as exc:
+        degraded = True
+        logger.warning("swarm_brief list_bots degraded: %s", type(exc).__name__)
         bots = []
     for b in bots:
         if not isinstance(b, dict):
@@ -5912,21 +5915,45 @@ def _build_swarm_brief_payload() -> Dict[str, Any]:
             ).strip()
             const_digest = coerce_text(mask_secrets(raw_text))[:600]
             break
-    except Exception:
+    except Exception as exc:
+        degraded = True
+        logger.warning("swarm_brief constitution degraded: %s", type(exc).__name__)
         note_id = ""
         const_digest = ""
 
-    bb_stats = get_blackbox_stats(workspace_id="", window_days=30)
-    counts_by_code = dict(bb_stats.get("counts_by_code") or {})
-    counts_by_severity = dict(bb_stats.get("counts_by_severity") or {})
+    bb_window_days = 30
+    counts_by_code: Dict[str, Any] = {}
+    counts_by_severity: Dict[str, Any] = {}
+    try:
+        bb_stats = get_blackbox_stats(workspace_id="", window_days=30)
+        if not isinstance(bb_stats, dict):
+            raise TypeError("get_blackbox_stats returned non-dict")
+        bb_window_days = int(bb_stats.get("window_days", 30))
+        counts_by_code = dict(bb_stats.get("counts_by_code") or {})
+        counts_by_severity = dict(bb_stats.get("counts_by_severity") or {})
+    except Exception as exc:
+        degraded = True
+        logger.warning("swarm_brief blackbox degraded: %s", type(exc).__name__)
+        bb_window_days = 30
+        counts_by_code = {}
+        counts_by_severity = {}
 
+    total_channels = 0
+    open_channels = 0
+    recent_channels: List[Any] = []
     try:
         ch_summary = get_channels_brief_summary(recent_limit=5)
-    except Exception:
-        ch_summary = {"total": 0, "open": 0, "recent": []}
-    total_channels = int(ch_summary.get("total") or 0)
-    open_channels = int(ch_summary.get("open") or 0)
-    recent_channels = list(ch_summary.get("recent") or [])
+        if not isinstance(ch_summary, dict):
+            raise TypeError("get_channels_brief_summary returned non-dict")
+        total_channels = int(ch_summary.get("total") or 0)
+        open_channels = int(ch_summary.get("open") or 0)
+        recent_channels = list(ch_summary.get("recent") or [])
+    except Exception as exc:
+        degraded = True
+        logger.warning("swarm_brief channels degraded: %s", type(exc).__name__)
+        total_channels = 0
+        open_channels = 0
+        recent_channels = []
 
     body_for_hash: Dict[str, Any] = mask_secrets_recursive(
         {
@@ -5935,7 +5962,7 @@ def _build_swarm_brief_payload() -> Dict[str, Any]:
             "guardians": guardians,
             "constitution": {"note_id": note_id, "digest": const_digest},
             "blackbox": {
-                "window_days": int(bb_stats.get("window_days", 30)),
+                "window_days": bb_window_days,
                 "counts_by_code": counts_by_code,
                 "counts_by_severity": counts_by_severity,
                 "hard_bans": list(_SWARM_HARD_BANS),
@@ -5948,7 +5975,10 @@ def _build_swarm_brief_payload() -> Dict[str, Any]:
         }
     )
     canonical = json.dumps(body_for_hash, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    etag = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+    # Degraded payloads (any DB section failed) get no trusted etag and are
+    # never cached, so the next request retries the store instead of serving
+    # a cacheable empty brief that would clobber healthy client caches.
+    etag = "" if degraded else hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
     payload: Dict[str, Any] = {
         "ok": True,
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -5959,8 +5989,11 @@ def _build_swarm_brief_payload() -> Dict[str, Any]:
         "blackbox": body_for_hash["blackbox"],
         "channels": body_for_hash["channels"],
     }
-    with _SWARM_BRIEF_CACHE_LOCK:
-        _SWARM_BRIEF_CACHE = (cache_env_key, time.monotonic(), copy.deepcopy(payload))
+    if degraded:
+        payload["degraded"] = True
+    else:
+        with _SWARM_BRIEF_CACHE_LOCK:
+            _SWARM_BRIEF_CACHE = (cache_env_key, time.monotonic(), copy.deepcopy(payload))
     return payload
 
 

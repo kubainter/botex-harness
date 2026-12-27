@@ -67,6 +67,10 @@ def isolate_botex_test_env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch):
     chat_sessions_dir.mkdir(parents=True, exist_ok=True)
     global_memory_dir = t_path / ".test_env_global_memory"
     global_memory_dir.mkdir(parents=True, exist_ok=True)
+    swarm_briefs_dir = t_path / ".test_env_swarm_briefs"
+    swarm_briefs_dir.mkdir(parents=True, exist_ok=True)
+    swarm_store_db = t_path / ".test_env_swarm_store.db"
+    penal_db = t_path / ".test_env_penal_vault.db"
 
     monkeypatch.setenv("BOTEX_SNAPSHOT_DIR", str(snapshots_dir))
     monkeypatch.setenv("BOTEX_ANALYTICS_FILE", str(analytics_file))
@@ -75,7 +79,38 @@ def isolate_botex_test_env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("BOTEX_CHAT_SESSIONS_DIR", str(chat_sessions_dir))
     monkeypatch.setenv("BOTEX_GLOBAL_MEMORY_DIR", str(global_memory_dir))
     monkeypatch.setenv("BOTEX_RATE_LIMIT_STATE", str(t_path / ".test_env_rate_limits.json"))
+    monkeypatch.setenv("BOTEX_SWARM_STORE_DB", str(swarm_store_db))
+    monkeypatch.setenv("BOTEX_PENAL_DB_PATH", str(penal_db))
     monkeypatch.delenv("BOTEX_ACCESS_TOKEN", raising=False)
+
+    # Redirect the runner's host-home brief-cache default (~/.ai/.swarm) — the
+    # real clobber path — into tmp_path. Deliberately NOT via
+    # BOTEX_SWARM_BRIEFS_DIR: that env var also overrides explicit swarm_home
+    # in the voice intent router, so setting it here would break tests that
+    # provide their own isolated swarm_home.
+    try:
+        import botex.edge.runner as _edge_runner
+
+        _real_get_local_bot_briefs_dir = _edge_runner.get_local_bot_briefs_dir
+
+        def _test_safe_briefs_dir(briefs_dir: Any = None) -> Path:
+            if briefs_dir is None and not os.environ.get("BOTEX_SWARM_BRIEFS_DIR", "").strip():
+                return swarm_briefs_dir
+            return _real_get_local_bot_briefs_dir(briefs_dir)
+
+        monkeypatch.setattr(_edge_runner, "get_local_bot_briefs_dir", _test_safe_briefs_dir)
+    except Exception:
+        pass
+
+    # Pooled swarm-store connections opened before this fixture ran still
+    # point at the host ~/.botex/swarm_store.db — close them so nothing can
+    # reuse a host handle while env vars redirect the store to tmp_path.
+    try:
+        from botex.core.swarm_store import close_swarm_store_dbs
+
+        close_swarm_store_dbs()
+    except Exception:
+        pass
 
     # Keep the swarm read-only root out of tests: committed config points it
     # at the real dev vault, which would leak developer notes into results.
@@ -106,6 +141,16 @@ def isolate_botex_test_env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch):
             return cfg
 
         monkeypatch.setattr(_srv_cfg, "load_config", _load_config_with_test_roots)
+        # Config is cached by file mtime only (env vars are invisible to the
+        # cache key), so force one reload to bake in the tmp-path redirects.
+        _srv_cfg.load_config(reload=True)
+    except Exception:
+        pass
+
+    try:
+        from botex.server.server_cloud import _reset_swarm_brief_cache
+
+        _reset_swarm_brief_cache()
     except Exception:
         pass
 
@@ -132,6 +177,39 @@ def isolate_botex_test_env(tmp_path: Any, monkeypatch: pytest.MonkeyPatch):
         pass
 
     yield
+
+    try:
+        from botex.core.swarm_store import close_swarm_store_dbs
+
+        close_swarm_store_dbs()
+    except Exception:
+        pass
+
+    # Undo monkeypatch BEFORE reloading config caches so the test-widened
+    # load_config wrapper and tmp LOCAL_CONFIG_FILE are not re-baked into
+    # the module-level cache after this fixture finishes.
+    monkeypatch.undo()
+
+    try:
+        import botex.server.config as _srv_cfg
+
+        _srv_cfg.load_config(reload=True)
+    except Exception:
+        pass
+
+    try:
+        import botex.config as _cfg_mod
+
+        _cfg_mod.load_config(reload=True)
+    except Exception:
+        pass
+
+    try:
+        from botex.server.server_cloud import _reset_swarm_brief_cache
+
+        _reset_swarm_brief_cache()
+    except Exception:
+        pass
 
     try:
         from botex.providers.rate_limiter import reset_rate_limiter

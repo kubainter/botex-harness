@@ -16,8 +16,10 @@ import pytest
 from botex.edge import EdgeCapabilities, EdgeRunner
 from botex.edge.runner import (
     get_local_bot_briefs_dir,
+    get_local_swarm_cache_dir,
     read_local_bot_briefs,
     write_local_bot_brief,
+    write_local_swarm_brief,
 )
 
 
@@ -206,3 +208,101 @@ def test_write_local_bot_brief_skips_stale_epoch_preserves_role_desc_and_prunes_
     assert entries[0]["fencing_epoch"] == 2
     assert entries[0]["content"] == "newer body"
     assert entries[0]["role_desc"] == "Guard invariants"
+
+
+def _healthy_swarm_payload(etag: str) -> dict:
+    return {
+        "ok": True,
+        "etag": etag,
+        "generated_at": "2026-12-27T00:00:00Z",
+        "swarm": {"vault": "scope=global project=swarm (cloud)"},
+        "guardians": [{"slug": "ops-sentinel", "namespace": "ops"}],
+        "constitution": {"note_id": "mem_const", "digest": "Recall-first."},
+        "blackbox": {"window_days": 30, "counts_by_code": {"SEC_01": 1}},
+        "channels": {"total": 3, "open": 2, "recent": []},
+    }
+
+
+def _empty_swarm_payload(etag: str) -> dict:
+    return {
+        "ok": True,
+        "etag": etag,
+        "generated_at": "2026-12-27T00:01:00Z",
+        "swarm": {"vault": "scope=global project=swarm (cloud)"},
+        "guardians": [],
+        "constitution": {"note_id": "", "digest": ""},
+        "blackbox": {"window_days": 30, "counts_by_code": {}},
+        "channels": {"total": 0, "open": 0, "recent": []},
+    }
+
+
+def _persisted_swarm_brief() -> dict:
+    return json.loads(
+        (get_local_swarm_cache_dir() / "swarm_brief.json").read_text(encoding="utf-8")
+    )
+
+
+def test_write_local_swarm_brief_persists_then_noops_on_same_etag():
+    md_path = write_local_swarm_brief(_healthy_swarm_payload("etag-h1"))
+    assert md_path is not None and md_path.is_file()
+    persisted = _persisted_swarm_brief()
+    assert persisted["etag"] == "etag-h1"
+    assert persisted["guardians"][0]["slug"] == "ops-sentinel"
+    assert write_local_swarm_brief(_healthy_swarm_payload("etag-h1")) == md_path
+
+
+def test_write_local_swarm_brief_refuses_empty_overwrite_of_healthy():
+    swarm_dir = get_local_swarm_cache_dir()
+    md_path = write_local_swarm_brief(_healthy_swarm_payload("etag-healthy"))
+    assert md_path is not None
+    before = (swarm_dir / "swarm_brief.json").read_text(encoding="utf-8")
+
+    refused = write_local_swarm_brief(_empty_swarm_payload("etag-empty"))
+    assert refused == md_path
+    assert (swarm_dir / "swarm_brief.json").read_text(encoding="utf-8") == before
+
+
+def test_write_local_swarm_brief_refuses_degraded_overwrite():
+    write_local_swarm_brief(_healthy_swarm_payload("etag-healthy"))
+    degraded = _healthy_swarm_payload("etag-degraded")
+    degraded["degraded"] = True
+    write_local_swarm_brief(degraded)
+    assert _persisted_swarm_brief()["etag"] == "etag-healthy"
+
+
+def test_write_local_swarm_brief_allows_newer_state_and_explicit_empty():
+    write_local_swarm_brief(_healthy_swarm_payload("etag-v1"))
+    # A newer non-empty state legitimately overwrites the healthy cache.
+    write_local_swarm_brief(_healthy_swarm_payload("etag-v2"))
+    assert _persisted_swarm_brief()["etag"] == "etag-v2"
+    # Explicit allow_empty permits an intentional wipe of healthy state.
+    write_local_swarm_brief(_empty_swarm_payload("etag-wipe"), allow_empty=True)
+    assert _persisted_swarm_brief()["etag"] == "etag-wipe"
+    # An empty cache is unprotected — healthy state rewrites it freely.
+    write_local_swarm_brief(_healthy_swarm_payload("etag-v3"))
+    assert _persisted_swarm_brief()["etag"] == "etag-v3"
+
+
+def test_write_local_swarm_brief_empty_first_write_allowed():
+    md_path = write_local_swarm_brief(_empty_swarm_payload("etag-empty0"))
+    assert md_path is not None and md_path.is_file()
+    assert _persisted_swarm_brief()["etag"] == "etag-empty0"
+
+
+def test_write_local_swarm_brief_refuses_empty_when_md_missing():
+    swarm_dir = get_local_swarm_cache_dir()
+    md_path = write_local_swarm_brief(_healthy_swarm_payload("etag-healthy"))
+    assert md_path is not None and md_path.is_file()
+    before = (swarm_dir / "swarm_brief.json").read_text(encoding="utf-8")
+    md_path.unlink()
+
+    res = write_local_swarm_brief(_empty_swarm_payload("etag-empty"))
+    assert res is None
+    assert (swarm_dir / "swarm_brief.json").read_text(encoding="utf-8") == before
+
+
+def test_write_local_swarm_brief_refuses_degraded_on_first_write():
+    degraded = _healthy_swarm_payload("etag-degraded")
+    degraded["degraded"] = True
+    assert write_local_swarm_brief(degraded) is None
+    assert not (get_local_swarm_cache_dir() / "swarm_brief.json").exists()
