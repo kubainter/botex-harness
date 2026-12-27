@@ -43,14 +43,17 @@ except (ImportError, ValueError):
     from security import exception_evidence, mask_secrets
     from wallet import _sanitize_raw_payload
 
-# Allowlist of verified active models hosted on NVIDIA Cloud Functions
+# Allowlist of verified active models hosted on NVIDIA Cloud Functions.
+# Tool-calling probe contract (Plan 149 Arena R2 consensus): verify tool
+# support via ``chat.completions.create(tools=[...], tool_choice="required")``
+# asserting ``choices[0].message.tool_calls[0].function.name`` — never treat
+# ``GET /models`` HTTP 200 as proof that a model is callable or supports tools.
 _ACTIVE_NVIDIA_MODELS: set[str] = {
     "google/diffusiongemma-26b-a4b-it",
     "meta/llama-3.2-11b-vision-instruct",
     "meta/muse-glimmer-30b",
     "nvidia/ising-calibration-1.5-31b",
     "nvidia/llama-3.1-nemotron-safety-guard-8b-v3",
-    "nvidia/nemotron-3-ultra-550b-a55b",
     "nvidia/nemotron-3.5-content-safety",
     "nvidia/nemotron-3.5-lightning-30b-a3b",
     "nvidia/nemotron-3.5-super-vl-120b-a12b",
@@ -659,7 +662,6 @@ _KNOWN_DISPLAY_NAMES: Dict[str, str] = {
     "qwen/qwen3-coder": "Qwen 3 Coder",
     "qwen/qwen3-coder-flash": "Qwen 3 Coder Flash",
     "qwen/qwen3-coder-480b-a35b-instruct": "Qwen 3 Coder 480B",
-    "nvidia/nemotron-3-ultra-550b-a55b:free": "Nemotron 3 Ultra 550B:free",
     "nvidia/nemotron-3.5-lightning:free": "Nemotron 3.5 Lightning:free",
     "cohere/north-mini-code:free": "Cohere North Mini Code:free",
     "poolside/laguna-s-2.1:free": "Poolside Laguna S 2.1:free",
@@ -901,7 +903,7 @@ def get_consolidated_models(
             if (free_flag or prov_literal == "openrouter-free")
             else bool(meta.is_zdr_compliant)
         )
-        tools_flag = bool(meta.supports_tools) if meta.supports_tools is not None else True
+        tools_flag = bool(meta.supports_tools) if meta.supports_tools is not None else None
 
         item = {
             "id": meta.id,
@@ -974,15 +976,6 @@ def get_consolidated_models(
             id="liquid/lfm-2.5-2.6b:free",
             name="Liquid LFM 2.5:free",
             context_length=32768,
-            prompt_price_per_m=0.0,
-            completion_price_per_m=0.0,
-            supports_tools=True,
-            is_zdr_compliant=False,
-        ),
-        ModelMetadata(
-            id="nvidia/nemotron-3-ultra-550b-a55b:free",
-            name="Nemotron 3 Ultra 550B:free",
-            context_length=131072,
             prompt_price_per_m=0.0,
             completion_price_per_m=0.0,
             supports_tools=True,
@@ -1147,7 +1140,7 @@ def get_consolidated_models(
 # 3. Google AI Studio / Gemini free-tier
 FREE_TIER_FAILOVER_CHAIN: Tuple[Dict[str, str], ...] = (
     {"provider": "nvidia", "model": "nvidia/nemotron-3.5-super-vl-120b-a12b"},
-    {"provider": "nvidia", "model": "meta/llama-3.1-70b-instruct"},
+    {"provider": "nvidia", "model": "nvidia/nemotron-3.5-lightning-30b-a3b"},
     {"provider": "openrouter-free", "model": "deepseek/deepseek-r1:free"},
     {"provider": "openrouter-free", "model": "qwen/qwen-2.5-coder-32b-instruct:free"},
     {"provider": "openrouter-free", "model": "meta-llama/llama-3.3-70b-instruct:free"},

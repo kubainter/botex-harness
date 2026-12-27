@@ -102,6 +102,8 @@ def _parse_reset_s(value: Any) -> Optional[float]:
 
 _MODEL_GUARD_TTL_S = 7 * 24 * 3600.0
 _DAILY_QUOTA_MIN_S = 900.0
+_MODEL_NOT_FOUND_TTL_S = 86400.0
+_SCHEMA_REJECTED_TTL_S = 600.0
 _LIMIT_NUM_RE = re.compile(r"\blimit\s*[:=]?\s*([\d,]+)", re.I)
 _REQUESTED_NUM_RE = re.compile(r"\brequested\s*[:=]?\s*([\d,]+)", re.I)
 _RETRY_KEYWORD_RE = re.compile(r"retry|try again|wait|reset|available", re.I)
@@ -432,13 +434,7 @@ class ProviderRateLimiter:
                 if not isinstance(key, str) or not isinstance(rec, dict):
                     continue
                 clean: Dict[str, Any] = {}
-                for field in (
-                    "tpm_ceiling",
-                    "cf_min_tokens",
-                    "quota_reset_at",
-                    "cooldown_until",
-                    "updated_at",
-                ):
+                for field in self._GUARD_NUMERIC_FIELDS:
                     v = _num(rec.get(field))
                     if v is not None:
                         clean[field] = v
@@ -640,6 +636,8 @@ class ProviderRateLimiter:
         "cf_min_tokens",
         "quota_reset_at",
         "cooldown_until",
+        "model_not_found_until",
+        "schema_rejected_until",
         "updated_at",
     )
 
@@ -659,7 +657,8 @@ class ProviderRateLimiter:
     def preflight_skip(self, provider: Any, model: Any, est_tokens: float = 0.0) -> Optional[str]:
         """Return a skip reason when the candidate is known-unviable for
         this request size, else None. Reasons: ``quota-reset``,
-        ``cooldown``, ``budget``, ``content-filter``."""
+        ``cooldown``, ``model-not-found``, ``schema-rejected``,
+        ``budget``, ``content-filter``."""
         prov = _norm_name(provider)
         mdl = str(model or "").strip().lower()
         if not prov or not mdl:
@@ -675,6 +674,12 @@ class ProviderRateLimiter:
             cooldown_until = _num(exact.get("cooldown_until")) or 0.0
             if cooldown_until > now:
                 return "cooldown"
+            not_found = _num(exact.get("model_not_found_until")) or 0.0
+            if not_found > now:
+                return "model-not-found"
+            schema_rejected = _num(exact.get("schema_rejected_until")) or 0.0
+            if schema_rejected > now:
+                return "schema-rejected"
 
         ceiling: Optional[float] = None
         lim = self._limits.get(prov)
@@ -707,6 +712,7 @@ class ProviderRateLimiter:
         *,
         est_tokens: float = 0.0,
         failure_kind: str = "",
+        status_code: Optional[int] = None,
     ) -> None:
         """Learn from a provider rejection so later candidates skip
         pre-flight instead of burning calls on guaranteed failures."""
@@ -717,6 +723,12 @@ class ProviderRateLimiter:
             return
         low = text.lower()
         now = time.time()
+        code: Optional[int] = None
+        if status_code is not None and not isinstance(status_code, bool):
+            try:
+                code = int(status_code)
+            except (TypeError, ValueError):
+                code = None
         key = self._guard_key(prov, mdl)
         rec = self._model_guards.setdefault(key, {})
         changed = False
@@ -730,7 +742,10 @@ class ProviderRateLimiter:
 
         delay = _parse_retry_delay_s(low)
         kind = str(failure_kind or "").lower()
-        if "quota" in low or (delay is not None and delay >= _DAILY_QUOTA_MIN_S):
+        quota_evidence = "quota" in low and (
+            code == 429 or kind == "provider_rate_limited" or "quota" in kind
+        )
+        if quota_evidence or (delay is not None and delay >= _DAILY_QUOTA_MIN_S):
             reset_at = now + delay if delay is not None else _next_utc_midnight(now)
             prev = _num(rec.get("quota_reset_at"))
             if prev is None or reset_at > prev:
@@ -741,6 +756,29 @@ class ProviderRateLimiter:
             prev = _num(rec.get("cooldown_until"))
             if prev is None or until > prev:
                 rec["cooldown_until"] = until
+                changed = True
+
+        # Status-aware guards (plan 149): a 404 means the model slug is
+        # dead for this account — park it for 24h. A 400 schema rejection
+        # (Cloudflare code 5006, "type mismatch", "oneOf", missing
+        # required properties) parks it briefly — long enough to skip the
+        # guaranteed repeat, short enough to re-probe after a hotfix.
+        if code == 404 or "not found for account" in low:
+            until = now + _MODEL_NOT_FOUND_TTL_S
+            prev = _num(rec.get("model_not_found_until"))
+            if prev is None or until > prev:
+                rec["model_not_found_until"] = until
+                changed = True
+        if code == 400 and (
+            "code 5006" in low
+            or "type mismatch" in low
+            or "oneof" in low
+            or "required properties" in low
+        ):
+            until = now + _SCHEMA_REJECTED_TTL_S
+            prev = _num(rec.get("schema_rejected_until"))
+            if prev is None or until > prev:
+                rec["schema_rejected_until"] = until
                 changed = True
 
         fam_key: Optional[str] = None

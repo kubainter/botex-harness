@@ -3081,6 +3081,77 @@ def provider_forbids_stream(
     return False
 
 
+_STRICT_STRING_CONTENT_PROVIDERS = frozenset(
+    {"cloudflare", "cloudflare-workers-ai", "workers-ai", "workers_ai", "cf-workers-ai"}
+)
+
+
+def normalize_strict_messages(
+    provider: str, messages: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Last-mile wire normalizer for strict string-content providers.
+
+    Cloudflare Workers AI (HTTP 400, code 5006) requires every assistant
+    ``tool_calls`` turn to carry a string ``content`` — ``""`` allowed —
+    and rejects array ``content`` on any message. This pass converts the
+    harmless shapes locally instead of paying a round-trip per turn:
+
+    * assistant tool-call turn with missing/``None``/non-string
+      ``content`` -> ``""``
+    * ``content`` array holding exactly one ``{"type": "text"}`` part ->
+      its plain ``text`` string
+    * any other array ``content`` (empty, multipart, non-text parts) ->
+      local ``ValueError`` — parts are never silently concatenated.
+
+    Returns shallow copies of modified dicts in a new list; caller lists
+    and dicts are never mutated in place. Non-strict providers get
+    ``messages`` back unchanged.
+    """
+    name = (provider or "").lower().strip()
+    strict = name in _STRICT_STRING_CONTENT_PROVIDERS
+    if not strict and name:
+        try:
+            strict = issubclass(
+                ProviderRegistry.get_provider_class(name), CloudflareWorkersAIProvider
+            )
+        except Exception:
+            strict = False
+    if not strict:
+        return messages
+    out: List[Dict[str, Any]] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            out.append(msg)
+            continue
+        content = msg.get("content")
+        if isinstance(content, list):
+            part = content[0] if len(content) == 1 else None
+            if not (
+                isinstance(part, dict)
+                and part.get("type") == "text"
+                and isinstance(part.get("text"), str)
+            ):
+                raise ValueError(
+                    "strict provider requires string message content; "
+                    "empty, multipart, or non-text content arrays are unsupported"
+                )
+            new_msg = dict(msg)
+            new_msg["content"] = part["text"]
+            out.append(new_msg)
+            continue
+        if ("content" in msg and content is None) or (
+            msg.get("role") == "assistant"
+            and msg.get("tool_calls")
+            and not isinstance(content, str)
+        ):
+            new_msg = dict(msg)
+            new_msg["content"] = ""
+            out.append(new_msg)
+            continue
+        out.append(msg)
+    return out
+
+
 class ProviderRegistry:
     """Registry managing provider implementations and instantiation."""
 

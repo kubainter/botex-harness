@@ -38,6 +38,7 @@ try:
     from botex.providers.providers import (
         ProviderRegistry,
         build_async_client,
+        normalize_strict_messages,
         provider_forbids_stream,
         resolve_local_llm_base_url,
         resolve_model_for_openai_client,
@@ -94,6 +95,7 @@ except (ImportError, ValueError):
     from providers import (
         ProviderRegistry,
         build_async_client,
+        normalize_strict_messages,
         provider_forbids_stream,
         resolve_local_llm_base_url,
         resolve_model_for_openai_client,
@@ -2631,6 +2633,12 @@ async def stream_chat_turn(
             if use_tools_this_turn:
                 create_kwargs["tools"] = active_tools
                 create_kwargs["tool_choice"] = "auto"
+            # Strict string-content providers (Cloudflare Workers AI) get a
+            # normalized messages list; a ValueError lands in the
+            # provider-error payload below instead of a wire 400.
+            create_kwargs["messages"] = normalize_strict_messages(
+                active_provider_name, _send_messages
+            )
             await _chat_limiter.acquire(active_provider_name)
             # Retry covers only request creation — once the first chunk
             # has streamed the turn is committed and must not retry.
@@ -2668,6 +2676,9 @@ async def stream_chat_turn(
                 create_kwargs["messages"] = recovery_messages
                 create_kwargs["max_tokens"] = min(max_tokens, 2048)
                 try:
+                    create_kwargs["messages"] = normalize_strict_messages(
+                        active_provider_name, create_kwargs["messages"]
+                    )
                     await _chat_limiter.acquire(active_provider_name)
                     response = await call_with_backoff(
                         provider_adapter,
@@ -2698,6 +2709,9 @@ async def stream_chat_turn(
                     }
                     if _allow_stream:
                         _no_tool_kwargs["stream_options"] = {"include_usage": True}
+                    _no_tool_kwargs["messages"] = normalize_strict_messages(
+                        active_provider_name, _send_messages
+                    )
                     response = await call_with_backoff(
                         provider_adapter,
                         lambda _kw=_no_tool_kwargs: client.chat.completions.create(**_kw),

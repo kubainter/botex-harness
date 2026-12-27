@@ -53,6 +53,7 @@ try:
         normalize_api_error_shape,
         normalize_response,
         normalize_streaming_chunks,
+        normalize_strict_messages,
         provider_forbids_stream,
         resolve_api_key,
         resolve_local_llm_base_url,
@@ -64,6 +65,7 @@ try:
         call_with_backoff,
         describe_retry_error,
         get_circuit_breaker,
+        status_code_of,
     )
     from botex.server.config import (
         PROJECT_ROOT,
@@ -251,6 +253,7 @@ except (ImportError, ValueError):
         normalize_api_error_shape,
         normalize_response,
         normalize_streaming_chunks,
+        normalize_strict_messages,
         provider_forbids_stream,
         resolve_api_key,
         resolve_local_llm_base_url,
@@ -263,6 +266,7 @@ except (ImportError, ValueError):
         call_with_backoff,
         describe_retry_error,
         get_circuit_breaker,
+        status_code_of,
     )
     from security import (
         SecurityError,
@@ -3983,6 +3987,26 @@ async def _run_botex_task_once_impl(
         if response_format is not None:
             create_kwargs["response_format"] = response_format
 
+        # Last-mile wire normalizer (plan 149): strict string-content
+        # providers (Cloudflare Workers AI, HTTP 400 code 5006) get a
+        # normalized messages list; shapes the strict endpoint cannot
+        # express fail locally as CONFIG_ERROR instead of a paid
+        # guaranteed rejection.
+        try:
+            create_kwargs["messages"] = normalize_strict_messages(
+                provider_name, create_kwargs["messages"]
+            )
+        except ValueError as e:
+            return {
+                "ok": False,
+                "task_id": task_id,
+                "status": "CONFIG_ERROR",
+                "message": str(e),
+                "files_touched": list(files_touched),
+                "exec_ran": exec_ran,
+                "steps": turn,
+            }
+
         _turn_est_tokens = (
             est_prompt_tokens
             if turn == 1
@@ -4210,6 +4234,7 @@ async def _run_botex_task_once_impl(
                     sanitize_provider_error(e, max_error_chars),
                     est_tokens=max(est_prompt_tokens, total_prompt_tokens),
                     failure_kind=failure_kind,
+                    status_code=status_code_of(e),
                 )
             except Exception:
                 pass
@@ -4433,9 +4458,7 @@ async def _run_botex_task_once_impl(
                 "provider_response_shape": nresp.response_shape,
             }
 
-        assistant_dict = {"role": "assistant"}
-        if nresp.content:
-            assistant_dict["content"] = nresp.content
+        assistant_dict = {"role": "assistant", "content": nresp.content or ""}
         if nresp.tool_calls:
             tc_list: List[Dict[str, Any]] = []
             for tc in nresp.tool_calls:

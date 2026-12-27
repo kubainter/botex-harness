@@ -157,6 +157,7 @@ def test_benchmarks_nvidia_recommendation():
                 "object": "model",
                 "created": 1700000000,
                 "owned_by": "nvidia",
+                "supports_tools": True,
             },
             {
                 "id": "meta/llama-3.1-70b-instruct",
