@@ -83,6 +83,9 @@ def live_gateway(monkeypatch, tmp_path):
     store = DeviceTokenStore(tmp_path / ".botex" / "device_tokens.json")
     monkeypatch.setattr(server_cloud, "_edge_token_store", lambda: store)
     monkeypatch.setattr(server_cloud, "resolve_workspace", lambda value="": str(tmp_path))
+    # blackbox imports resolve_workspace directly; patch its own binding too so
+    # the penal vault can never resolve back to the repo .botex/ directory.
+    monkeypatch.setattr("botex.core.blackbox.resolve_workspace", lambda value="": str(tmp_path))
 
     wrapper = _LoopCapture(server_cloud.app)
     config = uvicorn.Config(wrapper, host="127.0.0.1", port=0, log_level="warning")

@@ -421,3 +421,46 @@ def test_channels_brief_summary_beyond_50_rooms(
     assert body["channels"]["open"] == 60
     assert len(body["channels"]["recent"]) == 5
     assert body["channels"]["recent"][0]["channel_id"] == "room-059"
+
+
+def test_swarm_brief_marks_degraded_and_never_caches_db_error_payloads(
+    monkeypatch: pytest.MonkeyPatch, _isolated_brief_env
+):
+    def _raise(*args, **kwargs):
+        raise RuntimeError("swarm db offline")
+
+    # Baseline: a healthy build mints a 16-char etag and fills the TTL cache.
+    healthy = server_cloud._build_swarm_brief_payload()
+    assert healthy["etag"] and len(healthy["etag"]) == 16
+    assert "degraded" not in healthy
+    assert server_cloud._SWARM_BRIEF_CACHE is not None
+
+    for section in (
+        "list_bots",
+        "search_memory",
+        "get_blackbox_stats",
+        "get_channels_brief_summary",
+    ):
+        server_cloud._reset_swarm_brief_cache()
+        original = getattr(server_cloud, section)
+        monkeypatch.setattr(server_cloud, section, _raise)
+        try:
+            payload = server_cloud._build_swarm_brief_payload()
+            assert payload.get("degraded") is True, section
+            assert payload["etag"] == "", section
+            # Degraded payloads never enter the TTL cache — the next request
+            # retries the store instead of serving cached empty state.
+            assert server_cloud._SWARM_BRIEF_CACHE is None, section
+        finally:
+            monkeypatch.setattr(server_cloud, section, original)
+        recovered = server_cloud._build_swarm_brief_payload()
+        assert recovered["etag"] and "degraded" not in recovered, section
+        server_cloud._reset_swarm_brief_cache()
+
+    # Non-dict helper return must degrade instead of raising AttributeError/500.
+    monkeypatch.setattr(server_cloud, "get_blackbox_stats", lambda **kw: None)
+    monkeypatch.setattr(server_cloud, "get_channels_brief_summary", lambda **kw: "bad")
+    payload = server_cloud._build_swarm_brief_payload()
+    assert payload.get("degraded") is True
+    assert payload["etag"] == ""
+    assert server_cloud._SWARM_BRIEF_CACHE is None

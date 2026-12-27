@@ -617,10 +617,28 @@ def _render_local_swarm_brief_md(payload: Dict[str, Any]) -> str:
     return "\n".join(lines).strip()[:2000] + "\n"
 
 
+def _swarm_brief_has_state(payload: Dict[str, Any]) -> bool:
+    """True when a brief payload carries real swarm state (guardians, channels,
+    or a pinned constitution note) — the anti-clobber health signal."""
+    if not isinstance(payload, dict):
+        return False
+    guardians = payload.get("guardians") if isinstance(payload.get("guardians"), list) else []
+    channels = payload.get("channels") if isinstance(payload.get("channels"), dict) else {}
+    constitution = (
+        payload.get("constitution") if isinstance(payload.get("constitution"), dict) else {}
+    )
+    try:
+        total = int(channels.get("total") or 0)
+    except (TypeError, ValueError):
+        total = 0
+    return bool(guardians) or total > 0 or bool(constitution.get("note_id"))
+
+
 def write_local_swarm_brief(
     payload: Dict[str, Any],
     *,
     briefs_dir: Optional[Path] = None,
+    allow_empty: bool = False,
 ) -> Optional[Path]:
     """Atomically persist a preloaded ``swarm_brief`` envelope into the host fast-cache."""
     if not isinstance(payload, dict) or not payload.get("ok"):
@@ -631,17 +649,30 @@ def write_local_swarm_brief(
     swarm_dir = get_local_swarm_cache_dir(briefs_dir)
     brief_json_path = swarm_dir / "swarm_brief.json"
     brief_md_path = swarm_dir / "swarm_brief.md"
-    if brief_json_path.is_file() and brief_md_path.is_file():
+    if payload.get("degraded") and not allow_empty:
+        return brief_md_path if brief_md_path.is_file() else None
+    if brief_json_path.is_file():
         try:
             existing = json.loads(brief_json_path.read_text(encoding="utf-8", errors="replace"))
-        except Exception:
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             existing = None
         if (
-            isinstance(existing, dict)
+            brief_md_path.is_file()
+            and isinstance(existing, dict)
             and existing.get("etag") == clean_etag
             and not existing.get("stale")
         ):
             return brief_md_path
+        # Anti-clobber: a healthy cached brief must never be replaced by an
+        # empty payload even if swarm_brief.md is missing, unless the caller
+        # explicitly passes ``allow_empty=True``.
+        if (
+            not allow_empty
+            and not _swarm_brief_has_state(payload)
+            and isinstance(existing, dict)
+            and _swarm_brief_has_state(existing)
+        ):
+            return brief_md_path if brief_md_path.is_file() else None
 
     generated_at = _brief_meta_field(payload.get("generated_at") or "")
     clean_payload = json.loads(coerce_text(mask_secrets(json.dumps(payload, ensure_ascii=False))))
@@ -650,12 +681,18 @@ def write_local_swarm_brief(
     clean_payload.pop("stale", None)
     clean_payload.pop("stale_reason", None)
 
-    bb_block = dict(clean_payload.get("blackbox") or {})
+    bb_raw = clean_payload.get("blackbox")
+    bb_block = dict(bb_raw) if isinstance(bb_raw, dict) else {}
     bb_block.setdefault("generated_at", generated_at)
     bb_block.setdefault("etag", clean_etag)
-    ch_block = dict(clean_payload.get("channels") or {})
+    ch_raw = clean_payload.get("channels")
+    ch_block = dict(ch_raw) if isinstance(ch_raw, dict) else {}
     ch_block.setdefault("generated_at", generated_at)
     ch_block.setdefault("etag", clean_etag)
+
+    # Render markdown before persisting any file so a render error cannot
+    # leave new JSON files paired with a stale swarm_brief.md.
+    rendered_md = _render_local_swarm_brief_md(clean_payload)
 
     _atomic_write_swarm_cache_file(
         brief_json_path, json.dumps(clean_payload, ensure_ascii=False, indent=2) + "\n"
@@ -667,7 +704,7 @@ def write_local_swarm_brief(
         swarm_dir / "channels_summary.json",
         json.dumps(ch_block, ensure_ascii=False, indent=2) + "\n",
     )
-    _atomic_write_swarm_cache_file(brief_md_path, _render_local_swarm_brief_md(clean_payload))
+    _atomic_write_swarm_cache_file(brief_md_path, rendered_md)
     return brief_md_path
 
 
