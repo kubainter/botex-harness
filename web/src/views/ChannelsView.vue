@@ -246,6 +246,68 @@
             </div>
           </div>
 
+          <!-- Live Arena Banner -->
+          <div
+            v-if="selectedArena"
+            class="shrink-0 border-b border-botex-800 bg-botex-900/70 px-3 sm:px-4 py-2 space-y-1.5"
+            role="region"
+            :aria-label="t('channels.arena.label')"
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="inline-flex items-center gap-1.5 text-xs font-mono font-semibold uppercase tracking-wide text-slate-300">
+                <span
+                  v-if="selectedArena.status === 'running'"
+                  class="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse shrink-0"
+                  aria-hidden="true"
+                />
+                {{ t('channels.arena.label') }}
+              </span>
+              <Badge :variant="arenaBadgeVariant(selectedArena.status)">
+                {{ t(arenaStatusKey(selectedArena.status)) }}
+              </Badge>
+              <span class="text-xs font-mono tabular-nums text-slate-200">
+                {{ t('channels.arena.round').replace('{current}', String(displayArenaRound)).replace('{max}', String(selectedArena.max_rounds)) }}
+              </span>
+              <span class="text-xs font-mono tabular-nums text-slate-400">
+                {{ t('channels.arena.budget').replace('{spent}', Number(selectedArena.spent_usd || 0).toFixed(2)).replace('{budget}', Number(selectedArena.budget_usd || 0).toFixed(2)) }}
+              </span>
+              <div class="ml-auto flex items-center gap-1.5">
+                <button
+                  v-if="canExtendArena"
+                  type="button"
+                  class="min-h-[44px] lg:min-h-[32px] px-2.5 py-1 rounded-lg bg-botex-800 hover:bg-botex-700 border border-botex-700 text-xs font-medium text-slate-200 transition disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60"
+                  :disabled="isArenaBusy"
+                  @click="onExtendArena()"
+                >
+                  {{ arenaAction === 'extend' ? t('channels.arena.extending') : t('channels.arena.extend') }}
+                </button>
+                <button
+                  v-if="selectedArena.status === 'running'"
+                  type="button"
+                  class="min-h-[44px] lg:min-h-[32px] px-2.5 py-1 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 border border-rose-500/40 text-xs font-medium text-rose-200 transition disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/60"
+                  :disabled="isArenaBusy"
+                  @click="onCancelArena()"
+                >
+                  {{ arenaAction === 'cancel' ? t('channels.arena.cancelling') : t('channels.arena.cancel') }}
+                </button>
+              </div>
+            </div>
+            <div
+              v-if="arenaError"
+              role="alert"
+              class="text-xs font-mono text-rose-200 flex items-center justify-between gap-2"
+            >
+              <span class="break-words">{{ apiErrorMessage(arenaError, t) }}</span>
+              <button
+                type="button"
+                class="shrink-0 underline hover:text-white min-h-[44px] lg:min-h-[32px] px-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/60"
+                @click="arenaError = null"
+              >
+                {{ t('channels.dismiss') }}
+              </button>
+            </div>
+          </div>
+
           <!-- Messages -->
           <div class="relative flex-1 min-h-0 flex flex-col">
             <div
@@ -822,6 +884,7 @@ async function confirmFinalize(): Promise<void> {
 watch(() => swarm.selectedChannelId, () => {
   postError.value = null
   finalizeError.value = null
+  arenaError.value = null
   showFinalizeConfirm.value = false
   showMobileDetails.value = false
 })
@@ -964,6 +1027,70 @@ async function submitCreate(): Promise<void> {
     openChannel(channelId)
   } finally {
     creating.value = false
+  }
+}
+
+const selectedArena = computed(() => swarm.selectedChannelArena)
+const arenaError = ref<string | null>(null)
+const arenaAction = ref<'cancel' | 'extend' | null>(null)
+const isArenaBusy = computed(
+  () => !!swarm.selectedChannelId && swarm.arenaBusyChannelId === swarm.selectedChannelId
+)
+const displayArenaRound = computed(() => {
+  const a = selectedArena.value
+  if (!a) return 0
+  return Math.min(Math.max(1, Number(a.current_round || 0) + 1), Math.max(1, Number(a.max_rounds || 1)))
+})
+const canExtendArena = computed(() => {
+  const a = selectedArena.value
+  if (!a || Number(a.max_rounds || 0) >= 5) return false
+  return a.status === 'running' || (a.status === 'completed' && a.stop_reason === 'max_rounds')
+})
+
+function arenaBadgeVariant(status: string): 'default' | 'info' | 'success' | 'warning' | 'danger' {
+  switch (status) {
+    case 'running': return 'info'
+    case 'completed': return 'success'
+    case 'budget_exhausted': return 'warning'
+    case 'failed': return 'danger'
+    default: return 'default'
+  }
+}
+
+function arenaStatusKey(status: string): string {
+  switch (status) {
+    case 'running': return 'channels.arena.status.running'
+    case 'completed': return 'channels.arena.status.completed'
+    case 'cancelled': return 'channels.arena.status.cancelled'
+    case 'failed': return 'channels.arena.status.failed'
+    case 'budget_exhausted': return 'channels.arena.status.budget_exhausted'
+    default: return 'channels.arena.status.completed'
+  }
+}
+
+async function onCancelArena(): Promise<void> {
+  const cid = swarm.selectedChannelId
+  if (!cid || isArenaBusy.value) return
+  arenaError.value = null
+  arenaAction.value = 'cancel'
+  try {
+    const res = await swarm.cancelChannelArena(cid)
+    if (!res.ok) arenaError.value = res.message || t('channels.arena.error')
+  } finally {
+    arenaAction.value = null
+  }
+}
+
+async function onExtendArena(): Promise<void> {
+  const cid = swarm.selectedChannelId
+  if (!cid || isArenaBusy.value) return
+  arenaError.value = null
+  arenaAction.value = 'extend'
+  try {
+    const res = await swarm.extendChannelArena(cid, 1)
+    if (!res.ok) arenaError.value = res.message || t('channels.arena.error')
+  } finally {
+    arenaAction.value = null
   }
 }
 

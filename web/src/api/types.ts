@@ -1349,6 +1349,51 @@ export interface ChannelFinalizeResponse {
   error?: string
 }
 
+export type ArenaSessionStatus = 'running' | 'completed' | 'cancelled' | 'failed' | 'budget_exhausted'
+
+export interface ArenaSessionInfo {
+  arena_id: string
+  channel_id: string
+  objective: string
+  participants: string[]
+  status: ArenaSessionStatus | string
+  current_round: number
+  max_rounds: number
+  max_turns_per_agent: number
+  cooldown_s: number
+  wake_mode: string
+  budget_usd: number
+  spent_usd: number
+  last_cursor_seq: number
+  stop_reason: string
+  consecutive_failures: number
+  created_by: string
+  created_at: string
+  updated_at: string
+}
+
+export interface ArenaTurnInfo {
+  turn_id: string
+  arena_id: string
+  round_idx: number
+  sender_slug: string
+  cursor_seq: number
+  task_id: string
+  status: string
+  message_id: string
+  cost_usd: number
+  created_at: string
+}
+
+export interface ArenaSessionResponse {
+  ok: boolean
+  channel_id?: string
+  arena: ArenaSessionInfo
+  turns?: ArenaTurnInfo[]
+  count?: number
+  error?: string
+}
+
 export type SwarmRealtimeEvent =
   | { type: 'bot_status'; slug?: string; status?: string; bot?: BotInfo }
   | { type: 'host_harness_update'; host_id?: string; harnesses?: HostHarnessInfo[]; last_seen?: string }
@@ -1364,6 +1409,7 @@ export type SwarmRealtimeEvent =
       order?: WorkOrderInfo
     }
   | { type: 'channel_message'; channel_id?: string; message?: ChannelMessageInfo }
+  | { type: 'arena_update'; channel_id?: string; arena?: ArenaSessionInfo }
   | {
       type: 'channel_update'
       channel_id?: string

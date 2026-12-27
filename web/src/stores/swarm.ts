@@ -23,6 +23,7 @@ import type {
   BacklogItem,
   BacklogCreatePayload,
   BacklogPatchPayload,
+  ArenaSessionInfo,
   SwarmChannelInfo,
   ChannelCreatePayload,
   ChannelMessagePayload,
@@ -326,6 +327,8 @@ export const useSwarmStore = defineStore('swarm', () => {
   const loadingMessages = ref<boolean>(false)
   const postingMessage = ref<boolean>(false)
   const finalizingChannelId = ref<string | null>(null)
+  const arenaByChannel = ref<Record<string, ArenaSessionInfo | null>>({})
+  const arenaBusyChannelId = ref<string | null>(null)
   const channelError = ref<string | null>(null)
   const realtimeStatus = ref<ConnectionStatus>('DISCONNECTED')
   let realtimeCleanup: (() => void) | null = null
@@ -342,6 +345,9 @@ export const useSwarmStore = defineStore('swarm', () => {
   )
   const selectedChannelMessages = computed<ChannelMessageInfo[]>(
     () => messagesByChannel.value[selectedChannelId.value ?? ''] ?? []
+  )
+  const selectedChannelArena = computed<ArenaSessionInfo | null>(
+    () => arenaByChannel.value[selectedChannelId.value ?? ''] ?? null
   )
 
   function upsertBotRow(row: BotInfo): void {
@@ -1006,8 +1012,57 @@ export const useSwarmStore = defineStore('swarm', () => {
   async function selectChannel(channelId: string | null): Promise<void> {
     selectedChannelId.value = channelId
     if (!channelId) return
+    const tasks: Promise<void>[] = []
     if (!messagesByChannel.value[channelId]) {
-      await fetchChannelMessages(channelId)
+      tasks.push(fetchChannelMessages(channelId))
+    }
+    tasks.push(fetchChannelArena(channelId))
+    await Promise.all(tasks)
+  }
+
+  async function fetchChannelArena(channelId: string): Promise<void> {
+    try {
+      const res = await api.getChannelArena(channelId)
+      if (res?.ok && res.arena) {
+        arenaByChannel.value = { ...arenaByChannel.value, [channelId]: res.arena }
+      }
+    } catch (e) {
+      const status = (e as { status?: number } | null)?.status
+      if (status === 404) {
+        arenaByChannel.value = { ...arenaByChannel.value, [channelId]: null }
+      }
+    }
+  }
+
+  async function cancelChannelArena(channelId: string): Promise<ActionResult> {
+    arenaBusyChannelId.value = channelId
+    try {
+      const res = await api.cancelChannelArena(channelId)
+      if (res?.ok && res.arena) {
+        arenaByChannel.value = { ...arenaByChannel.value, [channelId]: res.arena }
+        return { ok: true }
+      }
+      return { ok: false, message: res?.error || '' }
+    } catch (e) {
+      return { ok: false, message: errorMessage(e) }
+    } finally {
+      if (arenaBusyChannelId.value === channelId) arenaBusyChannelId.value = null
+    }
+  }
+
+  async function extendChannelArena(channelId: string, deltaRounds = 1): Promise<ActionResult> {
+    arenaBusyChannelId.value = channelId
+    try {
+      const res = await api.extendChannelArena(channelId, deltaRounds)
+      if (res?.ok && res.arena) {
+        arenaByChannel.value = { ...arenaByChannel.value, [channelId]: res.arena }
+        return { ok: true }
+      }
+      return { ok: false, message: res?.error || '' }
+    } catch (e) {
+      return { ok: false, message: errorMessage(e) }
+    } finally {
+      if (arenaBusyChannelId.value === channelId) arenaBusyChannelId.value = null
     }
   }
 
@@ -1222,6 +1277,13 @@ export const useSwarmStore = defineStore('swarm', () => {
         }
         break
       }
+      case 'arena_update': {
+        const cid = event.channel_id ?? event.arena?.channel_id
+        if (cid && event.arena) {
+          arenaByChannel.value = { ...arenaByChannel.value, [cid]: event.arena }
+        }
+        break
+      }
       case 'host_workspaces_update':
       case 'host_workspace_update': {
         if (!event.host_id) break
@@ -1256,7 +1318,10 @@ export const useSwarmStore = defineStore('swarm', () => {
     // ring buffer; the detail endpoint is the only way to backfill them.
     if (selectedOrderId.value) void fetchOrderDetail(selectedOrderId.value)
     if (channels.value.length) void fetchChannels()
-    if (selectedChannelId.value) void fetchChannelMessages(selectedChannelId.value)
+    if (selectedChannelId.value) {
+      void fetchChannelMessages(selectedChannelId.value)
+      void fetchChannelArena(selectedChannelId.value)
+    }
   }
 
   function initRealtime(): () => void {
@@ -1350,12 +1415,18 @@ export const useSwarmStore = defineStore('swarm', () => {
     loadingMessages,
     postingMessage,
     finalizingChannelId,
+    arenaByChannel,
+    arenaBusyChannelId,
+    selectedChannelArena,
     channelError,
     realtimeStatus,
     fetchChannels,
     createChannel,
     selectChannel,
     fetchChannelMessages,
+    fetchChannelArena,
+    cancelChannelArena,
+    extendChannelArena,
     postChannelMessage,
     finalizeChannel,
     applyRealtimeEvent,
