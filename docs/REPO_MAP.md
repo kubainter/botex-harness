@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 118 Python modules (`server.py` + `botex/`), 177 test files (`tests/`).
+- **Codebase footprint:** 118 Python modules (`server.py` + `botex/`), 179 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -164,11 +164,11 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/server/__init__.py` | — | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_chat_compaction.py`, +26 more |
-| `botex/server/_scrub.py` | `mask_secrets_recursive`, `mask_stream_chunk` | — |
+| `botex/server/__init__.py` | — | `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, `test_chat_compaction.py`, +28 more |
+| `botex/server/_scrub.py` | `mask_secrets_recursive`, `mask_stream_chunk` | `test_server_scrub.py` |
 | `botex/server/chat.py` | `ChatMessage`, `ChatSession`, `ChatManager`, `build_chat_system_prompt`, `detect_system_prompt_leak`, `should_auto_compact_session`, `+7 more` | `test_chat.py`, `test_chat_compaction.py`, `test_chat_error_observability.py`, `test_chat_security.py`, +5 more |
 | `botex/server/config.py` | `WorkspaceOutOfBounds`, `is_cross_host_windows_path`, `get_mcp_client_origin`, `load_config`, `set_local_config`, `normalize_provider_name`, `+29 more` | `test_analytics.py`, `test_botex.py`, `test_brief_curator.py`, `test_challenger_m4_3.py`, +34 more |
-| `botex/server/i18n.py` | `detect_language`, `init_language`, `set_language`, `get_language`, `t` | — |
+| `botex/server/i18n.py` | `detect_language`, `init_language`, `set_language`, `get_language`, `t` | `test_server_i18n.py` |
 | `botex/server/plugins.py` | `PluginError`, `PluginValidationError`, `PluginExecutionError`, `PluginExecutionTimeout`, `PluginPermissionError`, `BoteXPluginDefinition`, `+5 more` | `test_approval.py`, `test_plugins_creator.py` |
 | `botex/server/pwa_gate.py` | `issue_gate_cookie`, `verify_gate_cookie`, `gate_cookie_from_headers` | `test_pwa_gate.py` |
 | `botex/server/server_cloud.py` | `TaskCreateRequest`, `ApprovalDecisionRequest`, `SentinelUnfreezeVerifyRequest`, `BlackboxIncidentRequest`, `MemorySaveRequest`, `ChatRequest`, `+128 more` | `test_backlog_operator_scope.py`, `test_brief_curator.py`, `test_catalog_drift_integration.py`, `test_catalog_maintenance.py`, +37 more |
@@ -192,7 +192,7 @@ targeted + integration tests.
 | `botex/tools/exec_tools.py` | `git_only_allowlist`, `command_policy_error`, `run_command` | `test_botex.py`, `test_context_guard.py`, `test_patch_concurrency.py`, `test_security_hardening.py` |
 | `botex/tools/file_tools.py` | `get_file_outline`, `read_file_lines`, `read_file`, `create_file`, `delete_file`, `move_file`, `+1 more` | `test_botex.py`, `test_edge_verify_handler.py`, `test_patch_concurrency.py` |
 | `botex/tools/net_tools.py` | `resolve_net_scope`, `read_url`, `fetch_url` | `test_botex.py`, `test_net_tools_ssrf.py` |
-| `botex/tools/patch_engine.py` | `SnapshotManager`, `validate_syntax`, `apply_fuzzy_patch`, `apply_patch` | `test_botex.py`, `test_edge_runner.py`, `test_edge_verify_handler.py`, `test_patch_concurrency.py`, +1 more |
+| `botex/tools/patch_engine.py` | `SnapshotManager`, `validate_syntax`, `apply_fuzzy_patch`, `apply_patch` | `test_botex.py`, `test_edge_integration.py`, `test_edge_runner.py`, `test_edge_verify_handler.py`, +2 more |
 | `botex/tools/security.py` | `SecurityError`, `mask_secrets`, `sanitize_error_text`, `exception_evidence`, `coerce_text`, `sanitize_identifier`, `+10 more` | `test_botex.py`, `test_credits_stress.py`, `test_edge_delegation.py`, `test_providers.py`, +8 more |
 | `botex/tools/vision.py` | `validate_image_safety`, `compute_dhash`, `hamming_distance`, `triage_visual_defect` | `test_vision_pipeline.py` |
 

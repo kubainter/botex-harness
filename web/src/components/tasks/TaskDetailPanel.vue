@@ -95,6 +95,83 @@
       </div>
     </div>
 
+    <!-- Remote verification and rollback summary -->
+    <div
+      v-if="hasVerifySummary"
+      data-testid="verification-summary"
+      class="space-y-3 rounded-lg border border-botex-800 bg-botex-950 p-3 text-xs"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="font-semibold text-slate-200">{{ t('task.verify.title') }}</div>
+        <Badge :variant="verifyStatusVariant">{{ verifyStatusLabel }}</Badge>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div class="min-w-0 rounded-md border border-botex-800/80 bg-botex-900/50 px-2 py-1.5">
+          <div class="truncate font-mono text-[11px] uppercase text-slate-500">
+            {{ t('task.verify.duration') }}
+          </div>
+          <div class="truncate font-mono text-xs tabular-nums text-slate-200">
+            {{ verifyDurationLabel }}
+          </div>
+        </div>
+        <div class="min-w-0 rounded-md border border-botex-800/80 bg-botex-900/50 px-2 py-1.5">
+          <div class="truncate font-mono text-[11px] uppercase text-slate-500">
+            {{ t('task.verify.exit_code') }}
+          </div>
+          <div class="truncate font-mono text-xs tabular-nums text-slate-200">
+            {{ verifyExitCodeLabel }}
+          </div>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap gap-1.5">
+        <Badge :variant="verifySummary?.process_reaped === true ? 'success' : 'warning'">
+          {{
+            verifySummary?.process_reaped === true
+              ? t('task.verify.cleanup.confirmed')
+              : t('task.verify.cleanup.unconfirmed')
+          }}
+        </Badge>
+        <Badge v-if="verifySummary?.taint_blocked" variant="warning">
+          {{ t('task.verify.guard_blocked') }}
+        </Badge>
+        <Badge v-if="verifySummary?.truncated" variant="info">
+          {{ t('task.verify.truncated') }}
+        </Badge>
+      </div>
+
+      <div v-if="hasRollbackSummary" class="space-y-2 border-t border-botex-800 pt-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <Badge
+            v-if="hasRollbackStatus"
+            :variant="verifySummary?.rollback_ok === true ? 'success' : 'danger'"
+          >
+            {{
+              verifySummary?.rollback_ok === true
+                ? t('task.verify.rollback.done')
+                : t('task.verify.rollback.failed')
+            }}
+          </Badge>
+          <span v-if="restoredPaths.length" class="text-xs tabular-nums text-slate-400">
+            {{ restoredCountLabel }}
+          </span>
+        </div>
+        <div v-if="restoredPaths.length" class="flex flex-wrap gap-1.5">
+          <code
+            v-for="path in visibleRestoredPaths"
+            :key="path"
+            class="max-w-full break-words rounded border border-botex-700 bg-botex-900/70 px-2 py-0.5 text-[11px] text-slate-300"
+          >
+            {{ path }}
+          </code>
+          <span v-if="hiddenPathCount > 0" class="px-1 py-0.5 text-[11px] tabular-nums text-slate-500">
+            {{ hiddenPathCountLabel }}
+          </span>
+        </div>
+      </div>
+    </div>
+
     <!-- Result Data JSON -->
     <div v-if="task.result_data" class="space-y-1.5">
       <span class="block font-mono text-xs font-semibold uppercase text-slate-200">
@@ -134,10 +211,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import type { TaskDetail, TaskEvent } from '../../api/types'
+import type { TaskDetail, TaskEvent, VerifySummary } from '../../api/types'
 import { useI18n } from '../../i18n'
 import { useTasksStore } from '../../stores/tasks'
 import { wsManager } from '../../api/ws'
+import Badge from '../common/Badge.vue'
 import Button from '../common/Button.vue'
 import LiveEventLog from './LiveEventLog.vue'
 import { eventKindColor } from './statusMaps'
@@ -160,7 +238,7 @@ const emit = defineEmits<{
   (e: 'retry', task: TaskDetail): void
 }>()
 
-const { t } = useI18n()
+const { t, tc } = useI18n()
 const tasksStore = useTasksStore()
 const { taskEvents, taskEventMeta } = storeToRefs(tasksStore)
 
@@ -186,6 +264,57 @@ const stepSnapshotsList = computed<any[]>(() => {
   }
   return []
 })
+
+const verifySummary = computed<VerifySummary | null>(() => {
+  const raw = props.task.result_data?.verify_summary
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  return raw
+})
+const hasVerifySummary = computed(() => Object.keys(verifySummary.value || {}).length > 0)
+
+type VerifyBadgeVariant = 'success' | 'warning' | 'danger' | 'info' | 'default'
+const VERIFY_STATUS_VARIANTS: Record<string, VerifyBadgeVariant> = {
+  passed: 'success',
+  failed: 'danger',
+  timeout: 'warning',
+  blocked: 'warning',
+  cancelled: 'danger',
+  error: 'danger'
+}
+const VERIFY_STATUS_KEYS = new Set(Object.keys(VERIFY_STATUS_VARIANTS))
+const verifyStatusKey = computed(() => {
+  const raw = verifySummary.value?.status
+  const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+  return VERIFY_STATUS_KEYS.has(normalized) ? normalized : 'unknown'
+})
+const verifyStatusVariant = computed<VerifyBadgeVariant>(
+  () => VERIFY_STATUS_VARIANTS[verifyStatusKey.value] || 'default'
+)
+const verifyStatusLabel = computed(() => t(`task.verify.status.${verifyStatusKey.value}`))
+const verifyDurationLabel = computed(() => formatDurationMs(verifySummary.value?.duration_ms))
+const verifyExitCodeLabel = computed(() => {
+  const code = verifySummary.value?.exit_code
+  return typeof code === 'number' && Number.isInteger(code) ? String(code) : '—'
+})
+const restoredPaths = computed<string[]>(() => {
+  const paths = verifySummary.value?.restored_paths
+  if (!Array.isArray(paths)) return []
+  const out: string[] = []
+  for (const item of paths) {
+    if (typeof item !== 'string') continue
+    const clean = item.trim()
+    if (!clean || out.includes(clean)) continue
+    out.push(clean)
+    if (out.length >= 20) break
+  }
+  return out
+})
+const visibleRestoredPaths = computed(() => restoredPaths.value.slice(0, 6))
+const hiddenPathCount = computed(() => Math.max(0, restoredPaths.value.length - visibleRestoredPaths.value.length))
+const restoredCountLabel = computed(() => tc('task.verify.restored_files', restoredPaths.value.length))
+const hiddenPathCountLabel = computed(() => tc('task.verify.more_paths', hiddenPathCount.value))
+const hasRollbackStatus = computed(() => typeof verifySummary.value?.rollback_ok === 'boolean')
+const hasRollbackSummary = computed(() => hasRollbackStatus.value || restoredPaths.value.length > 0)
 
 let unsubscribe: (() => void) | null = null
 
@@ -254,6 +383,13 @@ function describe(ev: TaskEvent): string {
         .join(' ')
         .slice(0, 280)
   }
+}
+
+function formatDurationMs(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
+  if (value < 1000) return `${Math.round(value)} ms`
+  const seconds = value / 1000
+  return `${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)} s`
 }
 
 function formatTs(ts: number): string {
