@@ -3,6 +3,8 @@ name: tdd-verification
 version: "2.0.0"
 description: Use when implementing features or bug fixes via strict Red-Green-Refactor TDD with verified test execution.
 taxonomy: [test]
+requires_exec: true
+allowed_modes: [edit, full]
 metadata:
   author: Swarm Protocol Team
   tags: [tdd, testing, verification, red-green-refactor, quality-assurance]

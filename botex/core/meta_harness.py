@@ -40,11 +40,28 @@ _TAXONOMY_MAP: Dict[str, str] = {
 }
 
 
-def classify_task_taxonomy(task: str, files: Optional[List[str]] = None) -> str:
+# Recipe personas whose invocations are analysis-only regardless of task verbs.
+_ANALYSIS_RECIPES = ("reviewer", "security-reviewer", "code-explorer")
+# Leading imperative verbs marking the task itself as analysis — checked
+# before the keyword buckets so review/audit prompts mentioning e.g.
+# "docker" or "bug" are not misclassified as infra/bugfix.
+_ANALYSIS_LEAD_VERBS = ("review", "audit", "analyze", "inspect", "explain")
+_MUTATING_LEAD_VERBS = ("fix", "implement", "add", "refactor", "create")
+
+
+def classify_task_taxonomy(task: str, files: Optional[List[str]] = None, recipe: str = "") -> str:
     """Classifies task intent into a canonical taxonomy domain for lesson matching."""
     t_low = (task or "").lower()
     words = set(re.findall(r"\b[a-z_0-9-]+\b", t_low))
     files_str = " ".join(files or []).lower()
+
+    if str(recipe or "").strip().lower() in _ANALYSIS_RECIPES:
+        return _TAXONOMY_MAP["analysis"]
+
+    if t_low.strip():
+        lead = re.sub(r"^[^\w]+|[^\w]+$", "", t_low.strip().split(None, 1)[0])
+        if lead in _ANALYSIS_LEAD_VERBS and lead not in _MUTATING_LEAD_VERBS:
+            return _TAXONOMY_MAP["analysis"]
 
     if any(
         k in words for k in ("docker", "systemd", "deploy", "vps", "service", "keepalive")

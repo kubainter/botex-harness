@@ -3,6 +3,7 @@ name: plans-status-synthesis
 version: "1.0.0"
 description: Read-only synthesis of repository plans status classifying implemented, partial, in progress, and design-only items into one concise summary.
 taxonomy: [all]
+autoinject: false
 metadata:
   author: Swarm Protocol Team
   tags: [plans-status, synthesis, readonly, governance]

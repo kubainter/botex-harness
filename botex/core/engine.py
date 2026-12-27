@@ -2788,14 +2788,11 @@ async def _run_botex_task_once(*args, task_id: Optional[str] = None, **kwargs):
         STATUS_FAILURE_KIND.get(result.get("status"), "provider_error"),
     )
     if "applied_skills" not in result:
-        try:
-            task_str = str(args[0] if args else kwargs.get("task", ""))
-            files_arg = args[1] if len(args) > 1 else kwargs.get("files")
-            tax = classify_task_taxonomy(task_str, files_arg)
-            matched = triage_skills_for_task(task_str, files_arg, taxonomy=tax, max_skills=2)
-            result["applied_skills"] = [str(s["name"]) for s in matched if s.get("name")]
-        except Exception:
-            result["applied_skills"] = []
+        # Never re-run triage post-hoc: only skills actually injected into
+        # the attempt prompt (propagated via contrastive_out) may surface.
+        result["applied_skills"] = [
+            str(s) for s in (contrastive.get("applied_skills") or []) if str(s).strip()
+        ]
     if "files_read" not in result and attempt_files_read:
         result["files_read"] = sorted(attempt_files_read)
     if contrastive.get("syntax_rejections_detail"):
@@ -3664,7 +3661,7 @@ async def _run_botex_task_once_impl(
             "DELIVERABLE: a written analysis — report the actual findings "
             "in the final STATUS: DONE response.\n"
         )
-    tax = classify_task_taxonomy(task, files)
+    tax = classify_task_taxonomy(task, files, recipe=recipe)
     blackbox_ws_key = _executor_workspace_key(active_executor, root_path)
     edge_sub, edge_ws_id = parse_edge_workspace_key(blackbox_ws_key)
     applied_lesson_ids: List[str] = []
@@ -3710,8 +3707,17 @@ async def _run_botex_task_once_impl(
                 initial_user_prompt += f"\n{audit_hint}\n"
     except Exception:
         pass
-    matched_skills = triage_skills_for_task(task, files, taxonomy=tax, max_skills=2)
+    matched_skills = triage_skills_for_task(
+        task,
+        files,
+        taxonomy=tax,
+        max_skills=2,
+        mode=resolved_mode,
+        recipe=recipe,
+        allow_exec=CAP_EXEC in caps,
+    )
     applied_skills = [str(s["name"]) for s in matched_skills if s.get("name")]
+    ct_out["applied_skills"] = applied_skills
     skills_block = format_skills_prompt_block(matched_skills)
     # Attribution telemetry shared by every log_run call site in this attempt.
     attribution_kw: Dict[str, Any] = {"origin": "engine", "taxonomy": tax}

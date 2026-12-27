@@ -281,6 +281,28 @@ def _normalize_repo_raw_url(url: str) -> str:
     return u
 
 
+def _skill_meta_str_list(raw: Any) -> List[str]:
+    """Normalize a frontmatter value (``[a, b]`` list or comma string) to a lowercase list."""
+    if isinstance(raw, str):
+        return [t.strip().lower() for t in raw.strip("[]").split(",") if t.strip()]
+    if isinstance(raw, list):
+        return [str(t).strip().lower() for t in raw if str(t).strip()]
+    return []
+
+
+def _skill_meta_flag(raw: Any) -> Optional[bool]:
+    """Coerce a frontmatter flag to ``bool``; ``None`` when unset or unparseable."""
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        low = raw.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off"):
+            return False
+    return None
+
+
 def _parse_skill_file(skill_file: Path, skills_root: Path) -> Dict[str, Any]:
     """Read and parse a SKILL.md file into structured metadata + body."""
     raw_text = skill_file.read_text(encoding="utf-8", errors="replace")
@@ -313,13 +335,7 @@ def _parse_skill_file(skill_file: Path, skills_root: Path) -> Dict[str, Any]:
         except Exception:
             installed_at = ""
 
-    raw_tax = meta.get("taxonomy") or []
-    if isinstance(raw_tax, str):
-        raw_tax = [t.strip().lower() for t in raw_tax.strip("[]").split(",") if t.strip()]
-    elif isinstance(raw_tax, list):
-        raw_tax = [str(t).strip().lower() for t in raw_tax if str(t).strip()]
-    else:
-        raw_tax = []
+    raw_tax = _skill_meta_str_list(meta.get("taxonomy"))
 
     if not raw_tax:
         # Infer sensible taxonomy tags from name + description
@@ -353,6 +369,16 @@ def _parse_skill_file(skill_file: Path, skills_root: Path) -> Dict[str, Any]:
         "commit_sha": commit_sha,
         "installed_at": installed_at,
         "taxonomy": raw_tax,
+        "autoinject": _skill_meta_flag(meta.get("autoinject")),
+        "requires_exec": _skill_meta_flag(meta.get("requires_exec")),
+        "allowed_modes": _skill_meta_str_list(meta.get("allowed_modes")),
+        "botex_recipe": str(
+            meta.get("botex_recipe")
+            or (nested_meta.get("botex_recipe") if nested_meta else "")
+            or ""
+        )
+        .strip()
+        .lower(),
         "size_bytes": len(raw_text.encode("utf-8")),
         "path": f"skills/{rel_path}",
         "content": body.strip(),
@@ -852,14 +878,30 @@ def triage_skills_for_task(
     taxonomy: str = "general",
     max_skills: int = 2,
     skills_dir: Optional[Path] = None,
+    *,
+    mode: str = "",
+    recipe: str = "",
+    allow_exec: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Autonomous L0 Triage: selects the most relevant installed skills for the given task.
 
     Scoring rules:
-    1. Explicit skill mention in prompt (`@skill-name`, `/skill-name`, or exact `skill-name`): +100
-    2. Taxonomy match (`taxonomy` in skill's `taxonomy` list or `'all'` in skill's `taxonomy`): +25
-    3. Keyword overlap between task/files and skill name/description: +10 per keyword match
+    1. Explicit skill mention in prompt (`@skill-name`, `/skill-name`, or exact
+       `skill-name`), or an active `recipe` bound via the skill's
+       `metadata.botex_recipe`: +100
+    2. Taxonomy match: `'all'` in skill's `taxonomy`: +20; exact `taxonomy` match: +30
+    3. Keyword overlap: `overlap_name * 15 + min(overlap_desc * 5, 25)`
+    4. Test filename hint (`test_` / `_test.py` / `.spec.ts` for test-taxonomy
+       or tdd-named skills): +25
+    Selection threshold: `score >= 20`.
+
+    Gating (evaluated before scoring):
+    - `autoinject: false` -> explicit-only; never auto-injected, even on mention.
+    - `requires_exec: true` -> skipped in `readonly` mode and whenever an
+      explicit non-empty `mode` is given without `allow_exec`. Mode-less
+      calls keep legacy ungated behavior for backward compatibility.
+    - `allowed_modes` non-empty + non-empty `mode` not listed -> skipped.
     """
     try:
         root = (skills_dir or get_skills_dir()).resolve()
@@ -870,6 +912,8 @@ def triage_skills_for_task(
         task_tokens = set(re.findall(r"\b[a-z0-9_]{3,}\b", task_lower))
         files_lower = " ".join(files or []).lower()
         norm_tax = (taxonomy or "general").strip().lower()
+        norm_mode = str(mode or "").strip().lower()
+        norm_recipe = str(recipe or "").strip().lower()
 
         scored: List[tuple[int, Dict[str, Any]]] = []
         for skill_file in _iter_skill_files(root):
@@ -881,11 +925,24 @@ def triage_skills_for_task(
             sname = parsed["name"].lower()
             if sname in _CALLER_ONLY_SKILLS:
                 continue
+            if parsed.get("autoinject") is False:
+                continue
+            if parsed.get("requires_exec") is True and (
+                norm_mode == "readonly" or (bool(norm_mode) and not allow_exec)
+            ):
+                continue
+            s_modes = parsed.get("allowed_modes") or []
+            if s_modes and norm_mode and norm_mode not in s_modes:
+                continue
             s_tax = [str(t).lower() for t in (parsed.get("taxonomy") or [])]
             score = 0
 
             # 1. Explicit mention in task prompt
             if sname in task_lower or sname.replace("-", "_") in task_lower:
+                score += 100
+
+            # 1b. Active recipe bound via metadata.botex_recipe = explicit intent
+            if norm_recipe and norm_recipe == str(parsed.get("botex_recipe") or ""):
                 score += 100
 
             # 2. Taxonomy match

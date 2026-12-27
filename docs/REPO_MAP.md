@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 118 Python modules (`server.py` + `botex/`), 180 test files (`tests/`).
+- **Codebase footprint:** 118 Python modules (`server.py` + `botex/`), 181 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -32,7 +32,7 @@ targeted + integration tests.
 | `botex.providers.analytics` | `botex/providers/analytics.py` | 12 | 11 |
 | `botex.providers` | `botex/providers/__init__.py` | 10 | 21 |
 | `botex.providers.providers` | `botex/providers/providers.py` | 10 | 15 |
-| `botex.skills.skills` | `botex/skills/skills.py` | 10 | 2 |
+| `botex.skills.skills` | `botex/skills/skills.py` | 10 | 3 |
 | `botex.providers.denylist` | `botex/providers/denylist.py` | 8 | 6 |
 | `botex.providers.rate_limiter` | `botex/providers/rate_limiter.py` | 8 | 4 |
 | `botex.voice.types` | `botex/voice/types.py` | 8 | 12 |
@@ -72,9 +72,9 @@ targeted + integration tests.
 | `botex/core/contracts.py` | `TaskContract`, `classify_api_error`, `should_fallback`, `resolve_task_contract`, `parse_structured_completion`, `format_handoff_response` | `test_approval.py`, `test_botex.py`, `test_circuit_breaker.py`, `test_google_provider_wire.py`, +3 more |
 | `botex/core/deep_research.py` | `ResearchCitation`, `DeepResearchResult`, `run_deep_research` | `test_deep_research_preset.py` |
 | `botex/core/device_tokens.py` | `DeviceTokenRecord`, `DeviceTokenStore`, `default_device_token_store` | `test_device_tokens.py`, `test_edge_delegation_api.py`, `test_edge_integration.py`, `test_edge_qos_daemon.py`, +5 more |
-| `botex/core/engine.py` | `TwoTierLifoStack`, `resolve_deliverable_summary`, `prune_tool_history`, `run_botex_task` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +26 more |
+| `botex/core/engine.py` | `TwoTierLifoStack`, `resolve_deliverable_summary`, `prune_tool_history`, `run_botex_task` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +27 more |
 | `botex/core/events.py` | `EventKind`, `TaskEventEmitter`, `get_emitter`, `emitter_or_none`, `drop_emitter` | `test_analytics.py`, `test_containment_recall_gate.py`, `test_events.py`, `test_security_hardening.py`, +2 more |
-| `botex/core/meta_harness.py` | `SpiralTracker`, `classify_task_taxonomy`, `is_infra_failure`, `get_relevant_meta_lessons`, `extract_meta_lesson`, `pack_lessons_within_budget`, `+4 more` | `test_meta_harness.py` |
+| `botex/core/meta_harness.py` | `SpiralTracker`, `classify_task_taxonomy`, `is_infra_failure`, `get_relevant_meta_lessons`, `extract_meta_lesson`, `pack_lessons_within_budget`, `+4 more` | `test_meta_harness.py`, `test_skill_triage_150.py` |
 | `botex/core/review_preflight.py` | `ReviewPreflightResult`, `plan_review_shards`, `preflight_review_scope`, `review_preflight_payload` | `test_review_preflight.py` |
 | `botex/core/state.py` | `CanonicalAgentTurn`, `InFlightTaskState`, `save_inflight_checkpoint`, `load_inflight_checkpoints`, `clear_inflight_checkpoint` | `test_context_inclusion.py`, `test_edge_ws_gateway.py`, `test_state_checkpoint.py` |
 | `botex/core/swarm_store.py` | `migrate_swarm_store`, `get_swarm_store_conn`, `close_swarm_store_dbs`, `register_bot`, `get_bot`, `list_bots`, `+45 more` | `test_backlog_operator_scope.py`, `test_brief_curator.py`, `test_candidate_skip.py`, `test_catalog_drift_integration.py`, +19 more |
@@ -181,7 +181,7 @@ targeted + integration tests.
 |---|---|---|
 | `botex/skills/__init__.py` | — | `test_stage_4_8.py` |
 | `botex/skills/recipes.py` | `list_recipes`, `load_recipe`, `load_recipe_metadata` | `test_botex.py`, `test_stage_4_7.py` |
-| `botex/skills/skills.py` | `has_injection_pattern`, `get_skills_dir`, `list_skills`, `get_skill`, `install_skill_async`, `install_skill`, `+7 more` | `test_caller_skill_contract.py`, `test_skills_security.py` |
+| `botex/skills/skills.py` | `has_injection_pattern`, `get_skills_dir`, `list_skills`, `get_skill`, `install_skill_async`, `install_skill`, `+7 more` | `test_caller_skill_contract.py`, `test_skill_triage_150.py`, `test_skills_security.py` |
 | `botex/skills/skillspector_gate.py` | `audit_skill_content` | `test_skills_security.py` |
 
 ### `botex.tools`
