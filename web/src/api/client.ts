@@ -66,6 +66,7 @@ import type {
   ChannelMessagePayload,
   ChannelRelatedResponse,
   ChannelFinalizeResponse,
+  ArenaSessionResponse,
   TruthProposalsListResponse,
   TruthProposalStatsResponse,
   TruthProposalDecideResponse
@@ -1063,6 +1064,26 @@ export const api = {
     return request<ChannelFinalizeResponse>(
       `/api/swarm/channels/${encodeURIComponent(channelId)}/finalize`,
       { method: 'POST' }
+    )
+  },
+
+  async getChannelArena(channelId: string): Promise<ArenaSessionResponse> {
+    return request<ArenaSessionResponse>(
+      `/api/swarm/channels/${encodeURIComponent(channelId)}/arena`
+    )
+  },
+
+  async cancelChannelArena(channelId: string): Promise<ArenaSessionResponse> {
+    return request<ArenaSessionResponse>(
+      `/api/swarm/channels/${encodeURIComponent(channelId)}/arena/cancel`,
+      { method: 'POST' }
+    )
+  },
+
+  async extendChannelArena(channelId: string, deltaRounds = 1): Promise<ArenaSessionResponse> {
+    return request<ArenaSessionResponse>(
+      `/api/swarm/channels/${encodeURIComponent(channelId)}/arena/extend`,
+      { method: 'POST', body: JSON.stringify({ delta_rounds: deltaRounds }) }
     )
   },
 
