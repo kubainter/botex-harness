@@ -192,7 +192,7 @@ targeted + integration tests.
 | `botex/tools/exec_tools.py` | `git_only_allowlist`, `command_policy_error`, `run_command` | `test_botex.py`, `test_context_guard.py`, `test_patch_concurrency.py`, `test_security_hardening.py` |
 | `botex/tools/file_tools.py` | `get_file_outline`, `read_file_lines`, `read_file`, `create_file`, `delete_file`, `move_file`, `+1 more` | `test_botex.py`, `test_edge_verify_handler.py`, `test_patch_concurrency.py` |
 | `botex/tools/net_tools.py` | `resolve_net_scope`, `read_url`, `fetch_url` | `test_botex.py`, `test_net_tools_ssrf.py` |
-| `botex/tools/patch_engine.py` | `SnapshotManager`, `validate_syntax`, `apply_fuzzy_patch`, `apply_patch` | `test_botex.py`, `test_edge_runner.py`, `test_edge_verify_handler.py`, `test_patch_concurrency.py`, +1 more |
+| `botex/tools/patch_engine.py` | `SnapshotManager`, `validate_syntax`, `apply_fuzzy_patch`, `apply_patch` | `test_botex.py`, `test_edge_integration.py`, `test_edge_runner.py`, `test_edge_verify_handler.py`, +2 more |
 | `botex/tools/security.py` | `SecurityError`, `mask_secrets`, `sanitize_error_text`, `exception_evidence`, `coerce_text`, `sanitize_identifier`, `+10 more` | `test_botex.py`, `test_credits_stress.py`, `test_edge_delegation.py`, `test_providers.py`, +8 more |
 | `botex/tools/vision.py` | `validate_image_safety`, `compute_dhash`, `hamming_distance`, `triage_visual_defect` | `test_vision_pipeline.py` |
 

@@ -27,9 +27,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import subprocess
 import sys
 import threading
 import time
+import uuid
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
@@ -41,12 +43,14 @@ import uvicorn
 
 from botex.core.device_tokens import DeviceTokenStore
 from botex.edge import (
+    DEFAULT_ALLOWED_TOOLS,
     EdgeCapabilities,
     EdgeDelegationHandler,
     EdgeDelegationPolicy,
     EdgeRunner,
     EdgeSkillSpec,
 )
+from botex.tools.patch_engine import snapshot_manager
 from botex.server import server_cloud
 from botex.server.server_cloud import RemoteWssToolExecutor
 
@@ -680,3 +684,256 @@ def test_edge_output_capture_flood_keeps_bounded_summary(tmp_path: Path):
     summary = exited[0]["data"]["summary"]
     assert "END-MARK" in summary
     assert len(summary.encode("utf-8")) <= _OUTPUT_TAIL_MAX_BYTES * 2
+
+
+# ---------------------------------------------------------------------------
+# Plan 146: live Cloud -> Edge -> Cloud edge_verify / edge_rollback round-trips
+# ---------------------------------------------------------------------------
+
+
+def _use_tmp_snapshot_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "snapshots"
+    monkeypatch.setattr(snapshot_manager, "base_dir", root)
+    root.mkdir(parents=True, exist_ok=True)
+
+
+def _init_verify_git_repo(repo: Path) -> None:
+    subprocess.run(["git", "init"], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.email", "edge-integration@example.com"],
+        cwd=str(repo),
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Edge Integration"],
+        cwd=str(repo),
+        check=True,
+        capture_output=True,
+    )
+    (repo / "app.py").write_text("VALUE = 1\n", encoding="utf-8", newline="\n")
+    (repo / "verify_fail.py").write_text("raise SystemExit(7)\n", encoding="utf-8", newline="\n")
+    subprocess.run(["git", "add", "."], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
+
+
+def _verify_edge_caps(*, enabled: bool, verify_allowlist: list[str]) -> EdgeCapabilities:
+    tools = set(DEFAULT_ALLOWED_TOOLS) | {"edge_verify", "edge_rollback", "edge_stat_and_hash"}
+    return EdgeCapabilities(
+        allow_edge_verify=enabled,
+        allowed_tools=frozenset(tools),
+        verify_allowlist=verify_allowlist,
+        verify_timeout_ceiling_s=30,
+    )
+
+
+def _pinned_python_entry() -> str:
+    return f'"{Path(sys.executable).resolve()}"'
+
+
+def _verify_payload(task_id: str, lease_token: str, command: str) -> dict:
+    return {
+        "schema_version": 1,
+        "task_id": task_id,
+        "lease_token": lease_token,
+        "verify_id": str(uuid.uuid4()),
+        "command": command,
+        "timeout_s": 10,
+        "max_output_bytes": 4096,
+    }
+
+
+@asynccontextmanager
+async def _live_verify_stack(
+    live_gateway,
+    *,
+    device_id: str,
+    workspace_id: str,
+    caps: EdgeCapabilities,
+):
+    raw_token, _rec = live_gateway["store"].issue_token(device_id, workspace_id)
+    runner = EdgeRunner(
+        f"ws://127.0.0.1:{live_gateway['port']}/api/edge/ws",
+        token=raw_token,
+        device_id=device_id,
+        workspace_id=workspace_id,
+        workspace_root=live_gateway["ws_dir"],
+        caps=caps,
+    )
+    runner_task = asyncio.get_running_loop().create_task(runner.run_forever())
+    try:
+        await _wait_session(device_id, workspace_id)
+        sess = server_cloud._EDGE_SESSIONS.get(f"{device_id}:{workspace_id}")
+        assert sess is not None
+        executor = RemoteWssToolExecutor(sess, timeout_s=20.0)
+
+        async def call_edge_tool(tool_name: str, args: dict, *, task_id: str) -> dict:
+            async def _cloud_call() -> dict:
+                return await executor.execute(
+                    tool_name,
+                    args,
+                    live_gateway["ws_dir"],
+                    task_id=task_id,
+                )
+
+            future = asyncio.run_coroutine_threadsafe(_cloud_call(), live_gateway["server_loop"])
+            return await asyncio.wrap_future(future)
+
+        yield call_edge_tool
+    finally:
+        runner.stop()
+        runner_task.cancel()
+        with suppress(asyncio.CancelledError, TimeoutError):
+            await asyncio.wait_for(runner_task, 5.0)
+
+
+def test_cloud_edge_verify_live_passed_roundtrip(live_gateway):
+    edge_ws: Path = live_gateway["ws_dir"]
+    _init_verify_git_repo(edge_ws)
+    py_entry = _pinned_python_entry()
+    caps = _verify_edge_caps(enabled=True, verify_allowlist=[py_entry])
+
+    async def main() -> None:
+        async with _live_verify_stack(
+            live_gateway,
+            device_id="dev-verify-pass",
+            workspace_id="ws-verify-pass",
+            caps=caps,
+        ) as call_edge_tool:
+            task_id = "t_verify_pass_live"
+            res = await call_edge_tool(
+                "edge_verify",
+                _verify_payload(task_id, "lease-pass-live", f"{py_entry} -V"),
+                task_id=task_id,
+            )
+            assert res["schema_version"] == 1
+            assert res["ok"] is True
+            assert res["status"] == "passed"
+            assert res["exit_code"] == 0
+            assert res["process_reaped"] is True
+            assert isinstance(res["duration_ms"], int) and res["duration_ms"] >= 0
+            assert res["truncated"] is False
+
+    asyncio.run(main())
+
+
+def test_cloud_edge_verify_live_optin_disabled_fails_closed(live_gateway):
+    py_entry = _pinned_python_entry()
+    caps = _verify_edge_caps(enabled=False, verify_allowlist=[py_entry])
+
+    async def main() -> None:
+        async with _live_verify_stack(
+            live_gateway,
+            device_id="dev-verify-disabled",
+            workspace_id="ws-verify-disabled",
+            caps=caps,
+        ) as call_edge_tool:
+            task_id = "t_verify_disabled_live"
+            res = await call_edge_tool(
+                "edge_verify",
+                _verify_payload(task_id, "lease-disabled-live", f"{py_entry} -V"),
+                task_id=task_id,
+            )
+            assert res["ok"] is False
+            assert "allow_edge_verify=false" in str(res.get("error", "")).lower()
+
+    asyncio.run(main())
+
+
+def test_cloud_edge_rollback_live_restores_snapshotted_file(
+    live_gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _use_tmp_snapshot_store(tmp_path, monkeypatch)
+    edge_ws: Path = live_gateway["ws_dir"]
+    _init_verify_git_repo(edge_ws)
+    py_entry = _pinned_python_entry()
+    caps = _verify_edge_caps(enabled=True, verify_allowlist=[py_entry])
+
+    async def main() -> None:
+        async with _live_verify_stack(
+            live_gateway,
+            device_id="dev-rollback-restore",
+            workspace_id="ws-rollback-restore",
+            caps=caps,
+        ) as call_edge_tool:
+            task_id = f"t_rollback_restore_live_{uuid.uuid4().hex[:8]}"
+            failed_verify = await call_edge_tool(
+                "edge_verify",
+                _verify_payload(task_id, "lease-rollback-live", f"{py_entry} verify_fail.py"),
+                task_id=task_id,
+            )
+            assert failed_verify["status"] == "failed", failed_verify
+            assert failed_verify["exit_code"] == 7
+
+            patched = await call_edge_tool(
+                "apply_patch",
+                {"path": "app.py", "search_block": "VALUE = 1", "replace_block": "VALUE = 42"},
+                task_id=task_id,
+            )
+            assert patched["ok"] is True, patched
+            assert (edge_ws / "app.py").read_text(encoding="utf-8") == "VALUE = 42\n"
+
+            rolled_back = await call_edge_tool(
+                "edge_rollback",
+                {"task_id": task_id, "lease_token": "lease-rollback-live"},
+                task_id=task_id,
+            )
+            assert rolled_back["ok"] is True, rolled_back
+            assert rolled_back["error_code"] is None
+            assert "app.py" in rolled_back["restored_paths"]
+            assert (edge_ws / "app.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+
+    asyncio.run(main())
+
+
+def test_cloud_edge_rollback_live_rejects_lease_mismatch_without_restoring(
+    live_gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _use_tmp_snapshot_store(tmp_path, monkeypatch)
+    edge_ws: Path = live_gateway["ws_dir"]
+    _init_verify_git_repo(edge_ws)
+    py_entry = _pinned_python_entry()
+    caps = _verify_edge_caps(enabled=True, verify_allowlist=[py_entry])
+
+    async def main() -> None:
+        async with _live_verify_stack(
+            live_gateway,
+            device_id="dev-rollback-lease",
+            workspace_id="ws-rollback-lease",
+            caps=caps,
+        ) as call_edge_tool:
+            task_id = f"t_rollback_lease_live_{uuid.uuid4().hex[:8]}"
+            verified = await call_edge_tool(
+                "edge_verify",
+                _verify_payload(task_id, "lease-good-live", f"{py_entry} -V"),
+                task_id=task_id,
+            )
+            assert verified["status"] == "passed", verified
+
+            patched = await call_edge_tool(
+                "apply_patch",
+                {"path": "app.py", "search_block": "VALUE = 1", "replace_block": "VALUE = 77"},
+                task_id=task_id,
+            )
+            assert patched["ok"] is True, patched
+            mutated = (edge_ws / "app.py").read_text(encoding="utf-8")
+            assert mutated == "VALUE = 77\n"
+
+            refused = await call_edge_tool(
+                "edge_rollback",
+                {"task_id": task_id, "lease_token": "lease-wrong-live"},
+                task_id=task_id,
+            )
+            assert refused["ok"] is False
+            assert refused["error_code"] == "lease_mismatch"
+            assert (edge_ws / "app.py").read_text(encoding="utf-8") == mutated
+
+            cleanup = await call_edge_tool(
+                "edge_rollback",
+                {"task_id": task_id, "lease_token": "lease-good-live"},
+                task_id=task_id,
+            )
+            assert cleanup["ok"] is True, cleanup
+            assert (edge_ws / "app.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+
+    asyncio.run(main())

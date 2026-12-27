@@ -114,9 +114,26 @@ export interface TaskTurn {
   ts?: number
 }
 
+export interface VerifySummary {
+  status?: 'passed' | 'failed' | 'timeout' | 'blocked' | 'cancelled' | 'error' | string
+  exit_code?: number | null
+  duration_ms?: number | null
+  process_reaped?: boolean | null
+  taint_blocked?: boolean
+  truncated?: boolean
+  error_code?: string | null
+  rollback_ok?: boolean | null
+  rollback_error_code?: string | null
+  restored_paths?: string[]
+}
+
+export interface TaskResultData extends Record<string, any> {
+  verify_summary?: VerifySummary | null
+}
+
 export interface TaskDetail extends TaskSummary {
   result: string | null
-  result_data: Record<string, any> | null
+  result_data: TaskResultData | null
   task?: string | null
   request?: TaskCreateRequest | null
   progress?: TaskProgress | null

@@ -1281,6 +1281,100 @@ async def _verify_rollback_cleanliness(
 _VALID_EDGE_VERIFY_STATUSES = frozenset(
     {"passed", "failed", "timeout", "blocked", "cancelled", "error"}
 )
+_VALID_EDGE_VERIFY_STATUS_MAP = {status: status for status in _VALID_EDGE_VERIFY_STATUSES}
+
+
+def _safe_edge_verify_status(value: Any, ok: Any) -> str:
+    if isinstance(value, str):
+        mapped = _VALID_EDGE_VERIFY_STATUS_MAP.get(value.strip().lower())
+        if mapped is not None:
+            return mapped
+    return "passed" if ok is True else "failed"
+
+
+def _safe_rollback_relative_paths(value: Any, *, limit: int = 20) -> List[str]:
+    if not isinstance(value, (list, tuple, set)):
+        return []
+    out: List[str] = []
+    for item in value:
+        raw = str(item or "").strip().replace("\\", "/")
+        if not raw or raw.startswith(("/", "~")) or re.match(r"^[A-Za-z]:/", raw) is not None:
+            continue
+        parts = [part for part in raw.split("/") if part not in ("", ".")]
+        if not parts or any(part == ".." for part in parts):
+            continue
+        clean = "/".join(parts)
+        if clean not in out:
+            out.append(clean)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _bounded_verify_error_code(value: Any) -> Optional[str]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    clean = value.strip()
+    if len(clean) > 120:
+        return "error_code_too_long"
+    if re.fullmatch(r"[A-Za-z0-9_.:-]+", clean) is None:
+        return "invalid_error_code"
+    return clean
+
+
+def _compact_edge_verify_summary(verification: Any) -> Dict[str, Any]:
+    if not isinstance(verification, dict):
+        return {}
+    raw_exit = verification.get("exit_code")
+    exit_code = raw_exit if isinstance(raw_exit, int) and not isinstance(raw_exit, bool) else None
+    raw_duration = verification.get("duration_ms")
+    duration_ms = None
+    if isinstance(raw_duration, (int, float)) and not isinstance(raw_duration, bool):
+        try:
+            duration_ms = max(0, int(raw_duration))
+        except (OverflowError, ValueError):
+            duration_ms = None
+    raw_reaped = verification.get("process_reaped")
+    taint = verification.get("taint") if isinstance(verification.get("taint"), dict) else {}
+    blocked = taint.get("blocked") if isinstance(taint.get("blocked"), (list, tuple, set)) else []
+    return {
+        "status": _safe_edge_verify_status(verification.get("status"), verification.get("ok")),
+        "exit_code": exit_code,
+        "duration_ms": duration_ms,
+        "process_reaped": raw_reaped if isinstance(raw_reaped, bool) else None,
+        "taint_blocked": bool(blocked),
+        "truncated": verification.get("truncated") is True,
+        "error_code": _bounded_verify_error_code(verification.get("error_code")),
+    }
+
+
+def _compact_edge_rollback_summary(rollback: Any) -> Dict[str, Any]:
+    if not isinstance(rollback, dict):
+        return {
+            "rollback_ok": False,
+            "restored_paths": [],
+            "rollback_error_code": "edge_rollback_failed",
+        }
+    return {
+        "rollback_ok": rollback.get("ok") is True,
+        "restored_paths": _safe_rollback_relative_paths(rollback.get("restored_paths")),
+        "rollback_error_code": _bounded_verify_error_code(rollback.get("error_code")),
+    }
+
+
+def _edge_verify_summary_result_field(security_state: Dict[str, Any]) -> Dict[str, Any]:
+    verify = security_state.get("last_edge_verify_summary")
+    if not isinstance(verify, dict) or not verify:
+        return {}
+    merged = dict(verify)
+    rollback = security_state.get("last_edge_rollback_summary")
+    if isinstance(rollback, dict):
+        merged["rollback_ok"] = rollback.get("rollback_ok") is True
+        merged["restored_paths"] = _safe_rollback_relative_paths(rollback.get("restored_paths"))
+        merged["rollback_error_code"] = _bounded_verify_error_code(
+            rollback.get("rollback_error_code")
+        )
+    return {"verify_summary": merged}
 
 
 def _validate_edge_verify_response(res: Any) -> Optional[str]:
@@ -1439,6 +1533,7 @@ async def _rollback_attempt_async(
                     "ok": False,
                     "error_code": f"edge_rollback_exception:{type(exc).__name__}",
                 }
+            security_state["last_edge_rollback_summary"] = _compact_edge_rollback_summary(rb_res)
             if not isinstance(rb_res, dict) or not rb_res.get("ok"):
                 err_code = (
                     str(rb_res.get("error_code") or rb_res.get("error") or "edge_rollback_failed")
@@ -4688,6 +4783,10 @@ async def _run_botex_task_once_impl(
                             timeout_s=int(verify_cfg.get("timeout_s", 120)),
                             max_output_bytes=int(verify_cfg.get("max_output_bytes", 20000)),
                         )
+                    if is_remote_edge_executor(active_executor):
+                        security_state["last_edge_verify_summary"] = _compact_edge_verify_summary(
+                            verification
+                        )
                     _track_command_outcome(str(verify_command or ""), verification)
                     verify_terminal_stop = is_remote_edge_executor(active_executor) and (
                         verification.get("status") == "blocked"
@@ -4773,6 +4872,7 @@ async def _run_botex_task_once_impl(
                             "steps": turn,
                             "duration_s": round(duration, 2),
                             "cost_usd": log_entry["cost_usd"],
+                            **_edge_verify_summary_result_field(security_state),
                         }
 
                 duration = time.time() - start_time
@@ -4963,6 +5063,7 @@ async def _run_botex_task_once_impl(
                     "lines_added": lines_added_total,
                     "lines_removed": lines_removed_total,
                     "applied_skills": applied_skills,
+                    **_edge_verify_summary_result_field(security_state),
                 }
                 if structured:
                     if structured.get("artifact_refs"):
