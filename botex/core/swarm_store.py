@@ -3240,11 +3240,12 @@ def get_latest_arena_for_channel(channel_id: str, db_path: Optional[Path] = None
     if not clean_chan:
         return None
     conn = get_swarm_store_conn(db_path)
-    row = conn.execute(
-        "SELECT * FROM arena_sessions WHERE channel_id = ?"
-        " ORDER BY created_at DESC, rowid DESC LIMIT 1;",
-        (clean_chan,),
-    ).fetchone()
+    with _SWARM_LOCK:
+        row = conn.execute(
+            "SELECT * FROM arena_sessions WHERE channel_id = ?"
+            " ORDER BY created_at DESC, rowid DESC LIMIT 1;",
+            (clean_chan,),
+        ).fetchone()
     return _arena_row_dict(row) if row is not None else None
 
 
@@ -3255,20 +3256,21 @@ def list_active_arena_sessions(
 ) -> list[dict]:
     """List ``running`` arena sessions, optionally scoped to one channel."""
     conn = get_swarm_store_conn(db_path)
-    if channel_id is not None:
-        clean_chan = sanitize_identifier(str(channel_id or ""))
-        if not clean_chan:
-            return []
-        rows = conn.execute(
-            "SELECT * FROM arena_sessions WHERE channel_id = ? AND status = 'running'"
-            " ORDER BY created_at ASC, rowid ASC;",
-            (clean_chan,),
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT * FROM arena_sessions WHERE status = 'running'"
-            " ORDER BY created_at ASC, rowid ASC;"
-        ).fetchall()
+    with _SWARM_LOCK:
+        if channel_id is not None:
+            clean_chan = sanitize_identifier(str(channel_id or ""))
+            if not clean_chan:
+                return []
+            rows = conn.execute(
+                "SELECT * FROM arena_sessions WHERE channel_id = ? AND status = 'running'"
+                " ORDER BY created_at ASC, rowid ASC;",
+                (clean_chan,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM arena_sessions WHERE status = 'running'"
+                " ORDER BY created_at ASC, rowid ASC;"
+            ).fetchall()
     return [_arena_row_dict(r) for r in rows]
 
 

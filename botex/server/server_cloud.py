@@ -469,6 +469,7 @@ async def _arena_tick_for_channel(channel_id: str) -> None:
 async def _arena_poll_loop(interval_s: float = 15.0) -> None:
     """Lightweight SQLite poll fallback while any arena session is running."""
     while True:
+        await asyncio.sleep(interval_s)
         try:
             active = await asyncio.to_thread(list_active_arena_sessions)
             for sess in active:
@@ -479,7 +480,6 @@ async def _arena_poll_loop(interval_s: float = 15.0) -> None:
             raise
         except Exception:
             logger.debug("arena poll loop iteration failed", exc_info=True)
-        await asyncio.sleep(interval_s)
 
 
 def _on_channel_message_ingest(channel_id: str, message: Dict[str, Any]) -> None:
@@ -6370,7 +6370,7 @@ async def _arena_dispatch_turn(turn_ctx: Dict[str, Any]) -> Dict[str, Any]:
         await asyncio.to_thread(_save_task_persistent, task_id, entry, "")
         await _run_task_worker(task_id, req)
     except Exception as exc:
-        logger.warning("arena turn dispatch failed: %s", mask_secrets(str(exc)))
+        logger.warning("arena turn dispatch failed: %s", type(exc).__name__)
         return {
             "ok": False,
             "status": "DISPATCH_ERROR",
