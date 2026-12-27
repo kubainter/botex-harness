@@ -100,6 +100,7 @@ from botex.config import (
     workspace_unmappable_result,
 )
 from botex.core import blackbox, work_orders
+from botex.core.arena_runner import ArenaRunner
 from botex.core.blackbox import get_blackbox_stats
 from botex.core.bot_router import (
     AUTO_DISPATCH_ALLOWED_MODES,
@@ -117,20 +118,26 @@ from botex.core.review_preflight import preflight_review_scope, review_preflight
 from botex.core.swarm_store import (
     _SWARM_LOCK,
     SWARM_SCHEMA_VERSION,
+    create_arena_session,
     create_backlog_item,
     create_channel,
     create_work_order,
     delete_backlog_item,
+    extend_arena_session,
     get_active_leases,
+    get_arena_session,
     get_backlog_item,
     get_bot,
     get_bot_brief,
     get_bot_specializations,
     get_channel,
     get_channels_brief_summary,
+    get_latest_arena_for_channel,
     get_swarm_store_conn,
     get_work_order,
+    list_active_arena_sessions,
     list_active_brief_payloads,
+    list_arena_turns,
     list_backlog_items,
     list_bots,
     list_bots_due_for_brief_review,
@@ -150,6 +157,7 @@ from botex.core.swarm_store import (
     resume_bot,
     sweep_expired_backlog_items,
     unfreeze_workspace,
+    update_arena_session,
     update_backlog_item,
     update_work_order_status,
     upsert_bot_brief,
@@ -416,6 +424,68 @@ def _broadcast_swarm_event(event_type: str, payload: Dict[str, Any]) -> None:
 def _broadcast_channel_message(channel_id: str, message: Dict[str, Any]) -> None:
     """Best-effort fan-out of a posted channel message to connected PWA WebSockets."""
     _broadcast_swarm_event("channel_message", {"channel_id": channel_id, "message": message})
+
+
+def _broadcast_arena_update(session: Dict[str, Any]) -> None:
+    """Best-effort WS fan-out of an arena session state change to PWA sockets."""
+    if not isinstance(session, dict):
+        return
+    _broadcast_swarm_event(
+        "arena_update",
+        {
+            "channel_id": str(session.get("channel_id") or ""),
+            "arena": _public_arena(session),
+        },
+    )
+
+
+def _spawn_arena_tick(channel_id: str) -> None:
+    """Non-blocking arena tick: a posted channel message may wake the runner.
+
+    Best-effort — the DB probe + stateless advance run as a detached asyncio
+    task, so callers stay synchronous and SQLite work stays off the loop.
+    """
+    clean_chan = sanitize_identifier(str(channel_id or ""))
+    if not clean_chan:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    _spawn_bg_task(_arena_tick_for_channel(clean_chan), loop=loop)
+
+
+async def _arena_tick_for_channel(channel_id: str) -> None:
+    """Advance the channel's running arena session, if any (coalesced)."""
+    try:
+        session = await asyncio.to_thread(get_latest_arena_for_channel, channel_id)
+        if session is None or str(session.get("status") or "") != "running":
+            return
+        await _get_arena_runner().advance_session(str(session.get("arena_id") or ""))
+    except Exception:
+        logger.debug("arena tick failed for channel %s", channel_id, exc_info=True)
+
+
+async def _arena_poll_loop(interval_s: float = 15.0) -> None:
+    """Lightweight SQLite poll fallback while any arena session is running."""
+    while True:
+        await asyncio.sleep(interval_s)
+        try:
+            active = await asyncio.to_thread(list_active_arena_sessions)
+            for sess in active:
+                aid = str(sess.get("arena_id") or "")
+                if aid:
+                    await _get_arena_runner().advance_session(aid)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug("arena poll loop iteration failed", exc_info=True)
+
+
+def _on_channel_message_ingest(channel_id: str, message: Dict[str, Any]) -> None:
+    """Channel-message ingress: WS fan-out + non-blocking arena wake."""
+    _broadcast_channel_message(channel_id, message)
+    _spawn_arena_tick(channel_id)
 
 
 # ---------------------------------------------------------------------------
@@ -1859,6 +1929,7 @@ async def _base_lifespan(app: FastAPI):
     if get_bots_config().get("brief_curator_enabled", True):
         brief_curator_task = asyncio.create_task(_brief_curator_loop())
     lease_sweeper_task = asyncio.create_task(_host_lease_sweeper_loop())
+    arena_poll_task = asyncio.create_task(_arena_poll_loop())
     try:
         yield
     finally:
@@ -1886,6 +1957,9 @@ async def _base_lifespan(app: FastAPI):
         lease_sweeper_task.cancel()
         with suppress(asyncio.CancelledError):
             await lease_sweeper_task
+        arena_poll_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await arena_poll_task
         try:
             from botex.providers.http_pool import close_http_pool
 
@@ -3041,7 +3115,7 @@ async def _run_task_worker(task_id: str, req: TaskCreateRequest) -> None:
                     tool_executor=edge_exec,
                     channel_id=req.channel_id,
                     channel_sender_slug=req.channel_sender_slug,
-                    on_channel_message=_broadcast_channel_message,
+                    on_channel_message=_on_channel_message_ingest,
                 )
             finally:
                 if ws_lock_ctx is not None:
@@ -6183,8 +6257,315 @@ async def post_swarm_channel_message_endpoint(
         else:
             code = status.HTTP_400_BAD_REQUEST
         raise HTTPException(status_code=code, detail=mask_secrets_recursive(res))
-    _broadcast_channel_message(clean_chan, res)
+    _on_channel_message_ingest(clean_chan, res)
     return mask_secrets_recursive(res)
+
+
+# ---------------------------------------------------------------------------
+# Channel Arena lifecycle (Plan 152 — schema v12, Hybrid D stateless runner)
+# ---------------------------------------------------------------------------
+
+
+class SwarmArenaCreateRequest(BaseModel):
+    objective: str = Field(..., min_length=1, max_length=4000)
+    participants: List[str] = Field(default_factory=list, max_length=64)
+    max_rounds: Optional[int] = Field(default=None)
+    max_turns_per_agent: Optional[int] = Field(default=None)
+    cooldown_s: Optional[float] = Field(default=None)
+    wake_mode: str = Field(default="round_robin", max_length=32)
+    budget_usd: Optional[float] = Field(default=None)
+    created_by: str = Field(default="", max_length=128)
+
+
+class SwarmArenaExtendRequest(BaseModel):
+    delta_rounds: Optional[int] = Field(default=None)
+
+
+_ARENA_RUNNER: Optional[ArenaRunner] = None
+
+
+def _get_arena_runner() -> ArenaRunner:
+    """Lazy singleton — the runner itself is stateless; all state is schema v12."""
+    global _ARENA_RUNNER
+    if _ARENA_RUNNER is None:
+        _ARENA_RUNNER = ArenaRunner(
+            dispatch_turn_fn=_arena_dispatch_turn,
+            broadcast_fn=_broadcast_arena_update,
+        )
+    return _ARENA_RUNNER
+
+
+def _public_arena(session: Dict[str, Any]) -> Dict[str, Any]:
+    """WS/REST projection of an arena session row."""
+    participants = session.get("participants")
+    return {
+        "arena_id": str(session.get("arena_id") or ""),
+        "channel_id": str(session.get("channel_id") or ""),
+        "objective": str(session.get("objective") or ""),
+        "status": str(session.get("status") or ""),
+        "current_round": int(session.get("current_round") or 0),
+        "max_rounds": int(session.get("max_rounds") or 0),
+        "max_turns_per_agent": int(session.get("max_turns_per_agent") or 0),
+        "cooldown_s": float(session.get("cooldown_s") or 0.0),
+        "wake_mode": str(session.get("wake_mode") or ""),
+        "budget_usd": float(session.get("budget_usd") or 0.0),
+        "spent_usd": float(session.get("spent_usd") or 0.0),
+        "stop_reason": str(session.get("stop_reason") or "none"),
+        "consecutive_failures": int(session.get("consecutive_failures") or 0),
+        "participants": [str(p) for p in participants] if isinstance(participants, list) else [],
+        "created_by": str(session.get("created_by") or ""),
+        "created_at": str(session.get("created_at") or ""),
+        "updated_at": str(session.get("updated_at") or ""),
+    }
+
+
+async def _arena_dispatch_turn(turn_ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """Enqueue one short stateless arena turn through the normal task worker.
+
+    The task inherits provider admission + ``_TASK_SEMAPHORE`` bounding and
+    releases its slot as soon as the one-shot turn ends — no slot is ever held
+    waiting on channel messages. The posted ``message_id`` is recovered from
+    the monotonic channel cursor afterwards.
+    """
+    sender = sanitize_identifier(str(turn_ctx.get("sender_slug") or ""))
+    chan = sanitize_identifier(str(turn_ctx.get("channel_id") or ""))
+    prompt = str(turn_ctx.get("prompt") or "")
+    if not sender or not chan or not prompt.strip():
+        return {"ok": False, "status": "INVALID_TURN", "task_id": "", "message_id": ""}
+    arena_cfg = botex_server.load_config().get("arena") or {}
+    provider = str(arena_cfg.get("provider") or os.environ.get("BOTEX_PROVIDER", "")).strip()
+    model = str(arena_cfg.get("model") or "").strip()
+    if not provider:
+        return {"ok": False, "status": "NO_PROVIDER", "task_id": "", "message_id": ""}
+    try:
+        turn_steps = max(1, min(int(arena_cfg.get("turn_max_steps") or 4), 12))
+        turn_budget = max(0.0, float(arena_cfg.get("turn_budget_usd") or 0.10))
+    except (TypeError, ValueError):
+        turn_steps, turn_budget = 4, 0.10
+    req = TaskCreateRequest(
+        task=prompt[:65536],
+        provider=provider,
+        model=model,
+        mode=str(arena_cfg.get("mode") or "readonly"),
+        max_turns=turn_steps,
+        budget_limit_usd=turn_budget,
+        channel_id=chan,
+        channel_sender_slug=sender,
+    )
+    task_id = uuid.uuid4().hex[:12]
+    entry = {
+        "task_id": task_id,
+        "task": mask_secrets(req.task),
+        "origin": "botex-arena-runner",
+        "request": mask_secrets_recursive(req.model_dump(exclude_none=True)),
+        "status": "QUEUED",
+        "created_at": time.time(),
+        "finished_at": None,
+        "result": None,
+        "result_data": None,
+        "async_task": None,
+    }
+    _TASKS[task_id] = entry
+    try:
+        await asyncio.to_thread(_save_task_persistent, task_id, entry, "")
+        await _run_task_worker(task_id, req)
+    except Exception as exc:
+        logger.warning("arena turn dispatch failed: %s", type(exc).__name__)
+        return {
+            "ok": False,
+            "status": "DISPATCH_ERROR",
+            "task_id": task_id,
+            "message_id": "",
+            "cost_usd": 0.0,
+        }
+    finally:
+        try:
+            await asyncio.to_thread(_save_task_persistent, task_id, entry, "")
+        except Exception:
+            pass
+        _TASKS.pop(task_id, None)
+    result_data = entry.get("result_data") if isinstance(entry.get("result_data"), dict) else {}
+    msgs = await asyncio.to_thread(
+        list_channel_messages,
+        chan,
+        limit=10,
+        after_seq=max(0, int(turn_ctx.get("cursor_seq") or 0)),
+    )
+    message_id = ""
+    for m in reversed(msgs):
+        if str(m.get("sender_slug") or "") == sender:
+            message_id = str(m.get("message_id") or "")
+            break
+    try:
+        cost = max(0.0, float(result_data.get("cost_usd") or 0.0))
+    except (TypeError, ValueError):
+        cost = 0.0
+    return {
+        "ok": bool(result_data.get("ok")) and bool(message_id),
+        "task_id": task_id,
+        "message_id": message_id,
+        "cost_usd": cost,
+        "status": str(result_data.get("status") or "FAILED"),
+    }
+
+
+@app.post("/api/swarm/channels/{channel_id}/arena", status_code=status.HTTP_201_CREATED)
+async def create_swarm_channel_arena_endpoint(
+    channel_id: str,
+    body: SwarmArenaCreateRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    """Create and start a running arena session on an open channel.
+
+    404 unknown channel, 409 on a closed channel or a duplicate ``running``
+    session, 400 on invalid config. The runner's first tick is spawned
+    non-blocking — turns chain off the channel-message ingress hook.
+    """
+    clean_chan = _sanitize_channel_path_id(channel_id)
+    channel = await asyncio.to_thread(get_channel, clean_chan)
+    if channel is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Channel '{clean_chan}' not found.",
+        )
+    if str(channel.get("status") or "") != "open":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"ok": False, "error": "CHANNEL_CLOSED", "channel_id": clean_chan},
+        )
+    res = await asyncio.to_thread(
+        create_arena_session,
+        clean_chan,
+        body.objective,
+        participants=body.participants,
+        max_rounds=body.max_rounds,
+        max_turns_per_agent=body.max_turns_per_agent,
+        cooldown_s=body.cooldown_s,
+        wake_mode=body.wake_mode,
+        budget_usd=body.budget_usd,
+        created_by=body.created_by or _request_origin(request),
+    )
+    if not res.get("ok"):
+        err = res.get("error")
+        if err == "ARENA_ALREADY_RUNNING":
+            code = status.HTTP_409_CONFLICT
+        elif err == "CHANNEL_NOT_FOUND":
+            code = status.HTTP_404_NOT_FOUND
+        else:
+            code = status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=mask_secrets_recursive(res))
+    _spawn_arena_tick(clean_chan)
+    _broadcast_arena_update(res)
+    return mask_secrets_recursive(res)
+
+
+@app.get("/api/swarm/channels/{channel_id}/arena")
+async def get_swarm_channel_arena_endpoint(channel_id: str) -> Dict[str, Any]:
+    """Return the channel's latest arena session plus its deterministic turn ledger."""
+    clean_chan = _sanitize_channel_path_id(channel_id)
+    channel = await asyncio.to_thread(get_channel, clean_chan)
+    if channel is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Channel '{clean_chan}' not found.",
+        )
+    session = await asyncio.to_thread(get_latest_arena_for_channel, clean_chan)
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"ok": False, "error": "ARENA_NOT_FOUND", "channel_id": clean_chan},
+        )
+    turns = await asyncio.to_thread(list_arena_turns, str(session.get("arena_id") or ""))
+    return mask_secrets_recursive(
+        {
+            "ok": True,
+            "channel_id": clean_chan,
+            "arena": _public_arena(session),
+            "turns": turns,
+            "count": len(turns),
+        }
+    )
+
+
+@app.post("/api/swarm/channels/{channel_id}/arena/cancel")
+async def cancel_swarm_channel_arena_endpoint(channel_id: str) -> Dict[str, Any]:
+    """Immediately cancel a running arena session (server-side, deterministic)."""
+    clean_chan = _sanitize_channel_path_id(channel_id)
+    channel = await asyncio.to_thread(get_channel, clean_chan)
+    if channel is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Channel '{clean_chan}' not found.",
+        )
+    session = await asyncio.to_thread(get_latest_arena_for_channel, clean_chan)
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"ok": False, "error": "ARENA_NOT_FOUND", "channel_id": clean_chan},
+        )
+    if str(session.get("status") or "") != "running":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "ok": False,
+                "error": "ARENA_NOT_RUNNING",
+                "arena_id": str(session.get("arena_id") or ""),
+                "status": str(session.get("status") or ""),
+            },
+        )
+    updated = await asyncio.to_thread(
+        update_arena_session,
+        str(session.get("arena_id") or ""),
+        status="cancelled",
+        stop_reason="operator_cancelled",
+    )
+    _broadcast_arena_update(updated if isinstance(updated, dict) else session)
+    return mask_secrets_recursive(
+        {"ok": True, "arena": _public_arena(updated if isinstance(updated, dict) else session)}
+    )
+
+
+@app.post("/api/swarm/channels/{channel_id}/arena/extend")
+async def extend_swarm_channel_arena_endpoint(
+    channel_id: str,
+    body: Optional[SwarmArenaExtendRequest] = None,
+) -> Dict[str, Any]:
+    """Extend ``max_rounds`` (default +1, hard-capped); resumes a session that
+    terminated at its round cap."""
+    clean_chan = _sanitize_channel_path_id(channel_id)
+    channel = await asyncio.to_thread(get_channel, clean_chan)
+    if channel is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Channel '{clean_chan}' not found.",
+        )
+    session = await asyncio.to_thread(get_latest_arena_for_channel, clean_chan)
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"ok": False, "error": "ARENA_NOT_FOUND", "channel_id": clean_chan},
+        )
+    res = await asyncio.to_thread(
+        extend_arena_session,
+        str(session.get("arena_id") or ""),
+        delta_rounds=(body.delta_rounds if body is not None else None),
+    )
+    if not res.get("ok"):
+        err = res.get("error")
+        code = status.HTTP_404_NOT_FOUND if err == "ARENA_NOT_FOUND" else status.HTTP_409_CONFLICT
+        raise HTTPException(status_code=code, detail=mask_secrets_recursive(res))
+    updated = await asyncio.to_thread(get_arena_session, str(session.get("arena_id") or ""))
+    if isinstance(updated, dict) and str(updated.get("status") or "") == "running":
+        _spawn_arena_tick(clean_chan)
+    _broadcast_arena_update(updated if isinstance(updated, dict) else session)
+    return mask_secrets_recursive(
+        {
+            "ok": True,
+            "arena": _public_arena(updated if isinstance(updated, dict) else session),
+            "max_rounds": res.get("max_rounds"),
+            "resumed": bool(res.get("resumed")),
+        }
+    )
 
 
 @app.post("/api/swarm/channels/{channel_id}/finalize")

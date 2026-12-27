@@ -825,3 +825,88 @@ def test_mixed_readonly_batch_preserves_order_with_channel_messages(
     assert "body-tc_1" in seen_tool_msgs[0][0][1]
     assert "batch channel message" in seen_tool_msgs[0][1][1]
     assert "body-tc_3" in seen_tool_msgs[0][2][1]
+
+
+def test_worker_channel_messages_after_seq_monotonic_cursor(tmp_path: Path) -> None:
+    """after_seq rowid cursor pages the channel without timestamp tie-skips (Plan 152)."""
+    db_path = _seed_channel(tmp_path, "arena-seq", participants=["botex-google"])
+    for idx in range(3):
+        res = channel_bridge.worker_channel_post(
+            "arena-seq",
+            f"seq msg {idx}",
+            expected_channel_id="arena-seq",
+            sender_slug="botex-google",
+            post_count=idx,
+            max_posts=3,
+            db_path=db_path,
+        )
+        assert res["ok"] is True
+    # Force equal created_at timestamps - the ISO `after` cursor would tie-skip.
+    conn = swarm_store.get_swarm_store_conn(db_path)
+    conn.execute(
+        "UPDATE channel_messages SET created_at = '2026-12-27T12:00:00+00:00'"
+        " WHERE channel_id = 'arena-seq';"
+    )
+    conn.commit()
+
+    first = channel_bridge.worker_channel_messages(
+        "arena-seq",
+        expected_channel_id="arena-seq",
+        limit=2,
+        after_seq=0,
+        db_path=db_path,
+    )
+    assert first["ok"] is True and first["count"] == 2
+    seqs = [m["seq"] for m in first["messages"]]
+    assert all(isinstance(s, int) and s > 0 for s in seqs)
+
+    tail = channel_bridge.worker_channel_messages(
+        "arena-seq",
+        expected_channel_id="arena-seq",
+        after_seq=seqs[-1],
+        db_path=db_path,
+    )
+    assert tail["ok"] is True and tail["count"] == 1
+    assert "seq msg 2" in tail["messages"][0]["content"]
+
+    # Equal timestamps must never swallow newer rows.
+    again = channel_bridge.worker_channel_messages(
+        "arena-seq",
+        expected_channel_id="arena-seq",
+        after_seq=seqs[0],
+        db_path=db_path,
+    )
+    assert again["ok"] is True and again["count"] == 2
+
+    # bool is rejected (treated as absent), not coerced to rowid 1.
+    guarded = channel_bridge.worker_channel_messages(
+        "arena-seq",
+        expected_channel_id="arena-seq",
+        after_seq=True,
+        db_path=db_path,
+    )
+    assert guarded["ok"] is True and guarded["count"] == 3
+
+    exhausted = channel_bridge.worker_channel_messages(
+        "arena-seq",
+        expected_channel_id="arena-seq",
+        after_seq=again["messages"][-1]["seq"],
+        db_path=db_path,
+    )
+    assert exhausted["ok"] is True and exhausted["count"] == 0
+
+
+def test_channel_executor_stays_local_under_edge() -> None:
+    """engine.py:3636-3641 channel-vs-Edge separation invariant holds (source check)."""
+    import inspect as _inspect
+
+    from botex.core import tool_executor as te
+
+    assert hasattr(te, "is_remote_edge_executor")
+    src = _inspect.getsource(engine)
+    # The channel executor branch must construct a fresh LocalToolExecutor when a
+    # remote Edge executor is active - channel tools never leave the local host.
+    idx = src.index("channel_executor: Optional[ToolExecutor]")
+    branch = src[idx : idx + 400]
+    assert "LocalToolExecutor()" in branch
+    assert "opt_in_channel_id" in branch

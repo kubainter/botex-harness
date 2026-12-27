@@ -54,9 +54,14 @@ def worker_channel_messages(
     expected_channel_id: Optional[str] = None,
     limit: int = 20,
     after: Optional[str] = None,
+    after_seq: Optional[int] = None,
     db_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Read messages from the worker's single assigned Swarm Channel."""
+    """Read messages from the worker's single assigned Swarm Channel.
+
+    ``after_seq`` is a monotonic rowid cursor — unlike the ``after`` ISO
+    timestamp it never skips messages sharing one ``created_at`` value.
+    """
     scoped_id, err = _validate_channel_scope(channel_id, expected_channel_id)
     if err is not None:
         return err
@@ -66,10 +71,14 @@ def worker_channel_messages(
         return {"ok": False, "error": "CHANNEL_NOT_FOUND", "channel_id": scoped_id}
 
     lim = max(1, min(int(limit or 20), MAX_CHANNEL_READ_LIMIT))
+    seq_cursor = None
+    if after_seq is not None and not isinstance(after_seq, bool):
+        seq_cursor = int(after_seq)
     raw_msgs = swarm_store.list_channel_messages(
         scoped_id,
         limit=lim,
         after=after or None,
+        after_seq=seq_cursor,
         db_path=db_path,
     )
 
@@ -90,6 +99,7 @@ def worker_channel_messages(
         )
         entry: Dict[str, Any] = {
             "message_id": str(msg.get("message_id") or ""),
+            "seq": int(msg.get("seq") or 0),
             "sender_slug": sender,
             "sender_origin": origin,
             "content": wrapped,

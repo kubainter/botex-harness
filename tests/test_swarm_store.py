@@ -37,11 +37,13 @@ def db_path(tmp_path):
 
 def test_schema_version_and_tables(db_path):
     conn = swarm_store.get_swarm_store_conn(db_path)
-    assert swarm_store.SWARM_SCHEMA_VERSION == 11
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
+    assert swarm_store.SWARM_SCHEMA_VERSION == 12
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 12
     assert conn.execute("PRAGMA journal_mode;").fetchone()[0].lower() == "wal"
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
     assert {
+        "arena_sessions",
+        "arena_turns",
         "bots_registry",
         "bot_briefs",
         "bot_turn_counters",
@@ -61,9 +63,11 @@ def test_migrate_swarm_store_idempotent(db_path):
     conn = swarm_store.get_swarm_store_conn(db_path)
     swarm_store.migrate_swarm_store(conn)
     swarm_store.migrate_swarm_store(conn)
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 12
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
     assert {
+        "arena_sessions",
+        "arena_turns",
         "bots_registry",
         "bot_briefs",
         "bot_turn_counters",
@@ -84,7 +88,7 @@ def test_migrate_swarm_store_standalone_conn(tmp_path):
     try:
         assert conn.execute("PRAGMA user_version;").fetchone()[0] == 0
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 12
     finally:
         conn.close()
 
@@ -105,11 +109,68 @@ def test_migrate_swarm_store_v10_to_v11_adds_secondary_indexes(db_path):
 
     swarm_store.migrate_swarm_store(conn)
 
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 12
     lease_indexes = {r[1] for r in conn.execute("PRAGMA index_list(host_leases);")}
     order_indexes = {r[1] for r in conn.execute("PRAGMA index_list(work_orders);")}
     assert "idx_host_leases_expires_bot" in lease_indexes
     assert "idx_work_orders_status_updated" in order_indexes
+
+
+def test_migrate_swarm_store_v11_to_v12_adds_arena_tables(db_path):
+    """v11 -> v12 adds the arena session + turn ledger tables and indexes."""
+    conn = swarm_store.get_swarm_store_conn(db_path)
+    # Rebuild a v11-shaped fixture: current schema minus the v12 objects.
+    conn.execute("DROP TABLE IF EXISTS arena_turns;")
+    conn.execute("DROP TABLE IF EXISTS arena_sessions;")
+    conn.execute("PRAGMA user_version = 11;")
+    conn.commit()
+
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
+    assert "arena_sessions" not in tables and "arena_turns" not in tables
+
+    swarm_store.migrate_swarm_store(conn)
+
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 12
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
+    assert {"arena_sessions", "arena_turns"} <= tables
+    session_cols = {r[1] for r in conn.execute("PRAGMA table_info(arena_sessions);")}
+    assert {
+        "arena_id",
+        "channel_id",
+        "objective",
+        "participants_json",
+        "status",
+        "current_round",
+        "max_rounds",
+        "max_turns_per_agent",
+        "cooldown_s",
+        "wake_mode",
+        "budget_usd",
+        "spent_usd",
+        "last_cursor_seq",
+        "stop_reason",
+        "consecutive_failures",
+        "created_by",
+        "created_at",
+        "updated_at",
+    } <= session_cols
+    turn_cols = {r[1] for r in conn.execute("PRAGMA table_info(arena_turns);")}
+    assert {
+        "turn_id",
+        "arena_id",
+        "round_idx",
+        "sender_slug",
+        "cursor_seq",
+        "task_id",
+        "status",
+        "message_id",
+        "cost_usd",
+        "created_at",
+    } <= turn_cols
+    session_indexes = {r[1] for r in conn.execute("PRAGMA index_list(arena_sessions);")}
+    turn_indexes = {r[1] for r in conn.execute("PRAGMA index_list(arena_turns);")}
+    assert "idx_arena_sessions_chan_status" in session_indexes
+    assert "idx_arena_turns_arena_round_created" in turn_indexes
 
 
 def test_migrate_swarm_store_v2_to_v3_preserves_rows(tmp_path):
@@ -134,7 +195,7 @@ def test_migrate_swarm_store_v2_to_v3_preserves_rows(tmp_path):
         conn.commit()
 
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 12
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
         assert "host_harness_inventory" in tables
         assert {"channels", "channel_messages"} <= tables
@@ -167,7 +228,7 @@ def test_migrate_swarm_store_v1_to_v2_preserves_rows(tmp_path):
         conn.commit()
 
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 12
     finally:
         conn.close()
 
@@ -181,7 +242,7 @@ def test_migrate_swarm_store_v1_to_v2_preserves_rows(tmp_path):
 
 
 def test_no_fts5_tables_in_swarm_store(db_path):
-    """Cloud Soul holds identity/lease state only — FTS5 stays in memory index.db."""
+    """Cloud Soul holds identity/lease state only â€” FTS5 stays in memory index.db."""
     conn = swarm_store.get_swarm_store_conn(db_path)
     rows = conn.execute("SELECT name, sql FROM sqlite_master WHERE type='table';").fetchall()
     offenders = [r[0] for r in rows if "fts5" in (r[1] or "").lower()]
@@ -255,7 +316,7 @@ def test_register_bot_sanitizes_slug(db_path):
 
 
 # ---------------------------------------------------------------------------
-# Bot briefs — validation, masking, fencing epoch, etag
+# Bot briefs â€” validation, masking, fencing epoch, etag
 # ---------------------------------------------------------------------------
 
 
@@ -315,7 +376,7 @@ def test_upsert_bot_brief_budget_cap(db_path):
 
 
 # ---------------------------------------------------------------------------
-# Host leases — fencing tokens & expiry
+# Host leases â€” fencing tokens & expiry
 # ---------------------------------------------------------------------------
 
 
@@ -981,7 +1042,7 @@ def test_migrate_swarm_store_v3_to_v4_preserves_rows(tmp_path):
         assert "channels" not in tables_before and "channel_messages" not in tables_before
 
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 12
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
         assert {"channels", "channel_messages"} <= tables
         idx = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index';")}
@@ -1098,6 +1159,49 @@ def test_channel_messages_post_list_and_pagination(db_path):
     assert swarm_store.list_channel_messages("bad/id", db_path=db_path) == []
 
 
+def test_list_channel_messages_after_seq_never_skips_equal_timestamps(db_path):
+    """Monotonic rowid cursor: equal ``created_at`` messages are never skipped.
+
+    The ``after`` created_at cursor can tie-skip (it orders by created_at but
+    filters on strict ``>``); ``after_seq`` orders strictly by ``rowid ASC`` —
+    the fix for the arena runner's delta cursor (Plan 152).
+    """
+    swarm_store.create_channel("chan-seq", "Seq", participants=["bot-a"], db_path=db_path)
+    conn = swarm_store.get_swarm_store_conn(db_path)
+    same_ts = "2026-12-27T12:00:00+00:00"
+    for i in range(4):
+        conn.execute(
+            "INSERT INTO channel_messages"
+            " (message_id, channel_id, sender_slug, sender_origin, content,"
+            "  untrusted, metadata_json, created_at)"
+            " VALUES (?, 'chan-seq', 'bot-a', '', ?, 1, '{}', ?);",
+            (f"cm_tie_{i}", f"tie body {i}", same_ts),
+        )
+    conn.commit()
+
+    msgs = swarm_store.list_channel_messages("chan-seq", db_path=db_path)
+    assert [m["message_id"] for m in msgs] == [f"cm_tie_{i}" for i in range(4)]
+    seqs = [m["seq"] for m in msgs]
+    assert all(isinstance(s, int) and s > 0 for s in seqs)
+    assert seqs == sorted(seqs)
+
+    # after_seq skips strictly by rowid — equal timestamps never lose rows.
+    tail = swarm_store.list_channel_messages("chan-seq", after_seq=seqs[0], db_path=db_path)
+    assert [m["message_id"] for m in tail] == ["cm_tie_1", "cm_tie_2", "cm_tie_3"]
+    tail2 = swarm_store.list_channel_messages("chan-seq", after_seq=seqs[2], db_path=db_path)
+    assert [m["message_id"] for m in tail2] == ["cm_tie_3"]
+    exhausted = swarm_store.list_channel_messages("chan-seq", after_seq=seqs[3], db_path=db_path)
+    assert exhausted == []
+
+    # Demonstrate the cursor bug after_seq fixes: the created_at cursor drops
+    # all four equal-timestamp rows.
+    assert swarm_store.list_channel_messages("chan-seq", after=same_ts, db_path=db_path) == []
+
+    # bool guard: after_seq=True is treated as absent, not as rowid > 1.
+    all_msgs = swarm_store.list_channel_messages("chan-seq", after_seq=True, db_path=db_path)
+    assert len(all_msgs) == 4
+
+
 def test_channel_message_acl_enforcement(db_path):
     swarm_store.create_channel("chan-acl", "ACL", participants=["bot-a", "bot-b"], db_path=db_path)
     ok = swarm_store.post_channel_message("chan-acl", "bot-a", "hi", db_path=db_path)
@@ -1200,7 +1304,7 @@ def test_channel_message_untrusted_wrap_and_secret_masking(db_path):
 
 
 def test_channel_messages_never_mutate_work_orders(db_path):
-    """Negative security test: channel bodies are data-only — pause/cancel/fence
+    """Negative security test: channel bodies are data-only â€” pause/cancel/fence
     text can never reach WorkOrder state transitions."""
     swarm_store.create_work_order(_mk_order("ord-iso", status="QUEUED", epoch=0), db_path=db_path)
     before = swarm_store.get_work_order("ord-iso", db_path=db_path)
@@ -1234,7 +1338,7 @@ def test_channel_messages_never_mutate_work_orders(db_path):
 
 
 # ---------------------------------------------------------------------------
-# Schema v5 — host workspaces, harness limits, work-order event log
+# Schema v5 â€” host workspaces, harness limits, work-order event log
 # ---------------------------------------------------------------------------
 
 
@@ -1269,7 +1373,7 @@ def test_migrate_swarm_store_v4_to_v5_idempotent(tmp_path):
         assert "limits_json" not in pre_cols
 
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 12
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
         assert {"host_workspaces", "work_order_events"} <= tables
         post_cols = {
@@ -1280,7 +1384,7 @@ def test_migrate_swarm_store_v4_to_v5_idempotent(tmp_path):
 
         # Idempotent: a second run must not re-ALTER or fail.
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 12
     finally:
         conn.close()
 
@@ -1303,7 +1407,7 @@ def test_migrate_swarm_store_v5_skips_existing_limits_column(tmp_path):
         )
         conn.commit()
         swarm_store.migrate_swarm_store(conn)
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 12
     finally:
         conn.close()
     swarm_store.close_swarm_store_dbs()
@@ -1339,7 +1443,7 @@ def test_upsert_and_list_host_workspaces_zero_paths(db_path):
         "ws-mask",
         "ws-long",
     ]
-    # Only contract keys survive — never root/path/mount.
+    # Only contract keys survive â€” never root/path/mount.
     assert all(set(w) == {"host_id", "workspace_id", "label", "state", "last_seen"} for w in stored)
     assert stored[0]["label"] == "main repo" and stored[0]["state"] == "enrolled"
     assert stored[1]["state"] == "candidate"  # case-folded through static map
@@ -1677,7 +1781,7 @@ def test_backlog_migration_from_v6_preserves_workspace_freezes(db_path):
     conn.execute("PRAGMA user_version = 6;")
     conn.commit()
     swarm_store.migrate_swarm_store(conn)
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 12
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';")}
     assert "workspace_freezes" in tables
     assert "bot_personal_backlog" in tables
@@ -1700,7 +1804,7 @@ def test_migrate_swarm_store_v7_to_v8_preserves_registry_rows(db_path):
     conn.commit()
 
     swarm_store.migrate_swarm_store(conn)
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 12
     cols = {r[1] for r in conn.execute("PRAGMA table_info(bots_registry);").fetchall()}
     assert "specializations_json" in cols
     row = conn.execute(
@@ -1715,7 +1819,7 @@ def test_migrate_swarm_store_v7_to_v8_preserves_registry_rows(db_path):
 
     # idempotent re-run stays pinned at 8
     swarm_store.migrate_swarm_store(conn)
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 11
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 12
 
 
 def test_bot_specializations_round_trip(db_path):

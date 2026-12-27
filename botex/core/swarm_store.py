@@ -96,9 +96,17 @@ __all__ = [
     "unfreeze_workspace",
     "record_sentinel_probe_failure",
     "check_and_record_sentinel_unfreeze",
+    "create_arena_session",
+    "get_arena_session",
+    "get_latest_arena_for_channel",
+    "list_active_arena_sessions",
+    "update_arena_session",
+    "record_arena_turn",
+    "list_arena_turns",
+    "extend_arena_session",
 ]
 
-SWARM_SCHEMA_VERSION = 11
+SWARM_SCHEMA_VERSION = 12
 
 
 # server/skills stay lazy-imported: core must not hard-depend on upper layers
@@ -331,6 +339,49 @@ CREATE INDEX IF NOT EXISTS idx_work_orders_status_updated
     ON work_orders(status, updated_at);
 """
 
+_SCHEMA_V12_SQL = """
+CREATE TABLE IF NOT EXISTS arena_sessions (
+    arena_id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    objective TEXT NOT NULL DEFAULT '',
+    participants_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'running',
+    current_round INTEGER NOT NULL DEFAULT 0,
+    max_rounds INTEGER NOT NULL DEFAULT 3,
+    max_turns_per_agent INTEGER NOT NULL DEFAULT 3,
+    cooldown_s REAL NOT NULL DEFAULT 20.0,
+    wake_mode TEXT NOT NULL DEFAULT 'round_robin',
+    budget_usd REAL NOT NULL DEFAULT 0.5,
+    spent_usd REAL NOT NULL DEFAULT 0.0,
+    last_cursor_seq INTEGER NOT NULL DEFAULT 0,
+    stop_reason TEXT NOT NULL DEFAULT 'none',
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(channel_id) REFERENCES channels(channel_id)
+);
+CREATE TABLE IF NOT EXISTS arena_turns (
+    turn_id TEXT PRIMARY KEY,
+    arena_id TEXT NOT NULL,
+    round_idx INTEGER NOT NULL DEFAULT 0,
+    sender_slug TEXT NOT NULL,
+    cursor_seq INTEGER NOT NULL DEFAULT 0,
+    task_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'dispatched',
+    message_id TEXT NOT NULL DEFAULT '',
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(arena_id) REFERENCES arena_sessions(arena_id)
+);
+CREATE INDEX IF NOT EXISTS idx_arena_sessions_chan_status
+    ON arena_sessions(channel_id, status);
+CREATE INDEX IF NOT EXISTS idx_arena_turns_arena_round_created
+    ON arena_turns(arena_id, round_idx, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_arena_turns_unique_slot
+    ON arena_turns(arena_id, round_idx, sender_slug);
+"""
+
 
 def migrate_swarm_store(conn: sqlite3.Connection) -> None:
     """Apply in-place schema migrations gated by ``PRAGMA user_version``; idempotent."""
@@ -429,6 +480,10 @@ def migrate_swarm_store(conn: sqlite3.Connection) -> None:
     if current < 11:
         conn.executescript(_SCHEMA_V11_SQL)
         conn.execute("PRAGMA user_version = 11;")
+        conn.commit()
+    if current < 12:
+        conn.executescript(_SCHEMA_V12_SQL)
+        conn.execute("PRAGMA user_version = 12;")
         conn.commit()
 
 
@@ -2230,6 +2285,7 @@ def _channel_row_dict(row: sqlite3.Row) -> dict:
 def _message_row_dict(row: sqlite3.Row) -> dict:
     item = dict(row)
     item["untrusted"] = bool(int(item.get("untrusted") or 0))
+    item["seq"] = int(item.get("seq") or 0)
     try:
         parsed = json.loads(str(item.get("metadata_json") or "{}"))
         item["metadata"] = parsed if isinstance(parsed, dict) else {}
@@ -2567,12 +2623,15 @@ def list_channel_messages(
     limit: int = 50,
     before: Optional[str] = None,
     after: Optional[str] = None,
+    after_seq: Optional[int] = None,
     db_path: Optional[Path] = None,
 ) -> list[dict]:
     """Return up to ``limit`` channel messages in chronological order.
 
     Default page is the most recent ``limit`` messages; ``before``/``after``
-    are ``created_at`` cursors for paging older/newer ranges.
+    are ``created_at`` cursors for paging older/newer ranges. ``after_seq``
+    is a monotonic ``rowid`` cursor — unlike ``after`` it can never skip
+    messages that share the same ``created_at`` timestamp.
     """
     clean_chan = sanitize_identifier(str(channel_id or ""))
     if not clean_chan:
@@ -2580,9 +2639,14 @@ def list_channel_messages(
     lim = max(1, min(_coerce_int(limit, 50), 500))
     before_ts = coerce_text(str(before or "")).strip() if before is not None else ""
     after_ts = coerce_text(str(after or "")).strip() if after is not None else ""
+    if isinstance(after_seq, bool):
+        after_seq = None
+    seq_cursor: Optional[int] = None
+    if after_seq is not None:
+        seq_cursor = max(0, _coerce_int(after_seq, 0))
     sql = (
-        "SELECT message_id, channel_id, sender_slug, sender_origin, content,"
-        " untrusted, metadata_json, created_at"
+        "SELECT rowid AS seq, message_id, channel_id, sender_slug, sender_origin,"
+        " content, untrusted, metadata_json, created_at"
         " FROM channel_messages WHERE channel_id = ?"
     )
     params: List[Any] = [clean_chan]
@@ -2592,12 +2656,18 @@ def list_channel_messages(
     if after_ts:
         sql += " AND created_at > ?"
         params.append(after_ts)
-    fetch_newest_first = not after_ts
-    sql += (
-        " ORDER BY created_at DESC, rowid DESC LIMIT ?;"
-        if fetch_newest_first
-        else " ORDER BY created_at ASC, rowid ASC LIMIT ?;"
-    )
+    if seq_cursor is not None:
+        sql += " AND rowid > ?"
+        params.append(seq_cursor)
+    if seq_cursor is not None:
+        sql += " ORDER BY rowid ASC LIMIT ?;"
+        fetch_newest_first = False
+    elif after_ts:
+        sql += " ORDER BY created_at ASC, rowid ASC LIMIT ?;"
+        fetch_newest_first = False
+    else:
+        sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?;"
+        fetch_newest_first = True
     params.append(lim)
     conn = get_swarm_store_conn(db_path)
     rows = [_message_row_dict(r) for r in conn.execute(sql, params).fetchall()]
@@ -2949,3 +3019,517 @@ def check_and_record_sentinel_unfreeze(
             ),
         )
     return {"ok": True, "status": "UNFROZEN", "unfrozen": record}
+
+
+# ============================================================================
+# Channel Arena sessions (Plan 152 — server-side autonomous runner, Hybrid D)
+# ============================================================================
+#
+# Arena rows are deterministic coordinator state only: the stateless runner in
+# ``botex/core/arena_runner.py`` replays from ``last_cursor_seq`` plus the
+# append-only ``arena_turns`` ledger after any crash. Stop conditions are
+# computed from these rows — never parsed out of untrusted channel text.
+
+
+_ARENA_DEFAULT_MAX_ROUNDS = 3
+_ARENA_MAX_ROUNDS_CEILING = 5
+_ARENA_DEFAULT_MAX_TURNS_PER_AGENT = 3
+_ARENA_MAX_TURNS_PER_AGENT = 10
+_ARENA_DEFAULT_COOLDOWN_S = 20.0
+_ARENA_MIN_COOLDOWN_S = 2.0
+_ARENA_MAX_COOLDOWN_S = 60.0
+_ARENA_DEFAULT_BUDGET_USD = 0.50
+_ARENA_MAX_OBJECTIVE_CHARS = 4000
+_ARENA_MAX_PARTICIPANTS = 64
+
+_VALID_ARENA_STATUSES: Dict[str, str] = {
+    "running": "running",
+    "completed": "completed",
+    "cancelled": "cancelled",
+    "failed": "failed",
+    "budget_exhausted": "budget_exhausted",
+}
+_VALID_ARENA_STOP_REASONS: Dict[str, str] = {
+    "none": "none",
+    "max_rounds": "max_rounds",
+    "operator_cancelled": "operator_cancelled",
+    "channel_closed": "channel_closed",
+    "budget_exhausted": "budget_exhausted",
+    "provider_failures": "provider_failures",
+    "no_eligible_speaker": "no_eligible_speaker",
+}
+_VALID_ARENA_WAKE_MODES: Dict[str, str] = {
+    "round_robin": "round_robin",
+    "mention": "mention",
+}
+_VALID_ARENA_TURN_STATUSES: Dict[str, str] = {
+    "dispatched": "dispatched",
+    "posted": "posted",
+    "failed": "failed",
+    "skipped": "skipped",
+}
+
+
+def _arena_row_dict(row: sqlite3.Row) -> dict:
+    item = dict(row)
+    item["participants"] = _parse_participants(item.get("participants_json"))
+    return item
+
+
+def _arena_turn_row_dict(row: sqlite3.Row) -> dict:
+    return dict(row)
+
+
+def create_arena_session(
+    channel_id: str,
+    objective: str,
+    *,
+    participants: Optional[List[str]] = None,
+    max_rounds: Optional[int] = None,
+    max_turns_per_agent: Optional[int] = None,
+    cooldown_s: Optional[float] = None,
+    wake_mode: str = "round_robin",
+    budget_usd: Optional[float] = None,
+    created_by: str = "",
+    db_path: Optional[Path] = None,
+) -> dict:
+    """Create a ``running`` arena session on an open channel (one per channel).
+
+    Config bounds are clamped, never silently widened: ``max_rounds`` 1..5,
+    ``max_turns_per_agent`` 1..10, ``cooldown_s`` 2..60. ``budget_usd`` must be
+    a non-negative number. A second ``running`` session on the same channel is
+    refused atomically with ``ARENA_ALREADY_RUNNING``.
+    """
+    clean_chan = sanitize_identifier(str(channel_id or ""))
+    if not clean_chan:
+        return {"ok": False, "error": "INVALID_CHANNEL_ID"}
+    clean_objective = coerce_text(mask_secrets(str(objective or ""))).strip()[
+        :_ARENA_MAX_OBJECTIVE_CHARS
+    ]
+    if not clean_objective:
+        return {"ok": False, "error": "INVALID_OBJECTIVE"}
+    clean_participants: List[str] = []
+    for entry in participants or ():
+        slug = sanitize_identifier(str(entry or ""))
+        if slug and slug not in clean_participants:
+            clean_participants.append(slug)
+        if len(clean_participants) >= _ARENA_MAX_PARTICIPANTS:
+            break
+    if not clean_participants:
+        return {"ok": False, "error": "INVALID_PARTICIPANTS"}
+    clean_rounds = max(
+        1,
+        min(_coerce_int(max_rounds, _ARENA_DEFAULT_MAX_ROUNDS), _ARENA_MAX_ROUNDS_CEILING),
+    )
+    clean_max_turns = max(
+        1,
+        min(
+            _coerce_int(max_turns_per_agent, _ARENA_DEFAULT_MAX_TURNS_PER_AGENT),
+            _ARENA_MAX_TURNS_PER_AGENT,
+        ),
+    )
+    if isinstance(cooldown_s, bool) or not isinstance(cooldown_s, (int, float)):
+        cooldown = _ARENA_DEFAULT_COOLDOWN_S
+    else:
+        cooldown = max(_ARENA_MIN_COOLDOWN_S, min(float(cooldown_s), _ARENA_MAX_COOLDOWN_S))
+    clean_wake = _VALID_ARENA_WAKE_MODES.get(str(wake_mode or "").strip().lower())
+    if clean_wake is None:
+        return {"ok": False, "error": "INVALID_WAKE_MODE"}
+    if (
+        isinstance(budget_usd, bool)
+        or not isinstance(budget_usd, (int, float))
+        or float(budget_usd) < 0.0
+    ) and budget_usd is not None:
+        return {"ok": False, "error": "INVALID_BUDGET"}
+    clean_budget = _ARENA_DEFAULT_BUDGET_USD if budget_usd is None else float(budget_usd)
+    clean_creator = sanitize_origin_claim(str(created_by or ""))
+    participants_json = json.dumps(clean_participants, ensure_ascii=False)
+    arena_id = "ar_" + uuid.uuid4().hex
+    now_iso = _utc_now_iso()
+    conn = get_swarm_store_conn(db_path)
+    with _SWARM_LOCK:
+        if conn.in_transaction:
+            conn.rollback()
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            chan = conn.execute(
+                "SELECT status FROM channels WHERE channel_id = ?;", (clean_chan,)
+            ).fetchone()
+            if chan is None:
+                conn.rollback()
+                return {"ok": False, "error": "CHANNEL_NOT_FOUND", "channel_id": clean_chan}
+            if str(chan["status"] or "open") != "open":
+                conn.rollback()
+                return {"ok": False, "error": "CHANNEL_CLOSED", "channel_id": clean_chan}
+            dup = conn.execute(
+                "SELECT arena_id FROM arena_sessions WHERE channel_id = ? AND status = 'running';",
+                (clean_chan,),
+            ).fetchone()
+            if dup is not None:
+                conn.rollback()
+                return {
+                    "ok": False,
+                    "error": "ARENA_ALREADY_RUNNING",
+                    "arena_id": str(dup["arena_id"] or ""),
+                    "channel_id": clean_chan,
+                }
+            conn.execute(
+                "INSERT INTO arena_sessions"
+                " (arena_id, channel_id, objective, participants_json, status,"
+                "  current_round, max_rounds, max_turns_per_agent, cooldown_s,"
+                "  wake_mode, budget_usd, spent_usd, last_cursor_seq, stop_reason,"
+                "  consecutive_failures, created_by, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, 'running', 0, ?, ?, ?, ?, ?, 0.0, 0,"
+                " 'none', 0, ?, ?, ?);",
+                (
+                    arena_id,
+                    clean_chan,
+                    clean_objective,
+                    participants_json,
+                    clean_rounds,
+                    clean_max_turns,
+                    cooldown,
+                    clean_wake,
+                    clean_budget,
+                    clean_creator,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            conn.commit()
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+    return {
+        "ok": True,
+        "arena_id": arena_id,
+        "channel_id": clean_chan,
+        "objective": clean_objective,
+        "participants": clean_participants,
+        "status": "running",
+        "current_round": 0,
+        "max_rounds": clean_rounds,
+        "max_turns_per_agent": clean_max_turns,
+        "cooldown_s": cooldown,
+        "wake_mode": clean_wake,
+        "budget_usd": clean_budget,
+        "spent_usd": 0.0,
+        "last_cursor_seq": 0,
+        "stop_reason": "none",
+        "consecutive_failures": 0,
+        "created_by": clean_creator,
+        "created_at": now_iso,
+        "updated_at": now_iso,
+    }
+
+
+def get_arena_session(arena_id: str, db_path: Optional[Path] = None) -> Optional[dict]:
+    """Return the arena session row (with parsed ``participants``) or None."""
+    clean_id = sanitize_identifier(str(arena_id or ""))
+    if not clean_id:
+        return None
+    conn = get_swarm_store_conn(db_path)
+    row = conn.execute("SELECT * FROM arena_sessions WHERE arena_id = ?;", (clean_id,)).fetchone()
+    return _arena_row_dict(row) if row is not None else None
+
+
+def get_latest_arena_for_channel(channel_id: str, db_path: Optional[Path] = None) -> Optional[dict]:
+    """Return the newest arena session for a channel (any status) or None."""
+    clean_chan = sanitize_identifier(str(channel_id or ""))
+    if not clean_chan:
+        return None
+    conn = get_swarm_store_conn(db_path)
+    with _SWARM_LOCK:
+        row = conn.execute(
+            "SELECT * FROM arena_sessions WHERE channel_id = ?"
+            " ORDER BY created_at DESC, rowid DESC LIMIT 1;",
+            (clean_chan,),
+        ).fetchone()
+    return _arena_row_dict(row) if row is not None else None
+
+
+def list_active_arena_sessions(
+    *,
+    channel_id: Optional[str] = None,
+    db_path: Optional[Path] = None,
+) -> list[dict]:
+    """List ``running`` arena sessions, optionally scoped to one channel."""
+    conn = get_swarm_store_conn(db_path)
+    with _SWARM_LOCK:
+        if channel_id is not None:
+            clean_chan = sanitize_identifier(str(channel_id or ""))
+            if not clean_chan:
+                return []
+            rows = conn.execute(
+                "SELECT * FROM arena_sessions WHERE channel_id = ? AND status = 'running'"
+                " ORDER BY created_at ASC, rowid ASC;",
+                (clean_chan,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM arena_sessions WHERE status = 'running'"
+                " ORDER BY created_at ASC, rowid ASC;"
+            ).fetchall()
+    return [_arena_row_dict(r) for r in rows]
+
+
+def update_arena_session(
+    arena_id: str,
+    *,
+    status: Optional[str] = None,
+    stop_reason: Optional[str] = None,
+    current_round: Optional[int] = None,
+    last_cursor_seq: Optional[int] = None,
+    spent_usd: Optional[float] = None,
+    consecutive_failures: Optional[int] = None,
+    max_rounds: Optional[int] = None,
+    db_path: Optional[Path] = None,
+) -> Optional[dict]:
+    """Update allowlisted arena session fields; returns the fresh row or None.
+
+    Enum fields are normalized through static literal maps — an unknown
+    ``status``/``stop_reason`` refuses the write (returns None).
+    """
+    clean_id = sanitize_identifier(str(arena_id or ""))
+    if not clean_id:
+        return None
+    sets: List[str] = []
+    params: List[Any] = []
+    if status is not None:
+        clean_status = _VALID_ARENA_STATUSES.get(str(status).strip().lower())
+        if clean_status is None:
+            return None
+        sets.append("status = ?")
+        params.append(clean_status)
+    if stop_reason is not None:
+        clean_reason = _VALID_ARENA_STOP_REASONS.get(str(stop_reason).strip().lower())
+        if clean_reason is None:
+            return None
+        sets.append("stop_reason = ?")
+        params.append(clean_reason)
+    if current_round is not None:
+        sets.append("current_round = ?")
+        params.append(max(0, _coerce_int(current_round, 0)))
+    if last_cursor_seq is not None:
+        sets.append("last_cursor_seq = ?")
+        params.append(max(0, _coerce_int(last_cursor_seq, 0)))
+    if spent_usd is not None:
+        if isinstance(spent_usd, bool) or not isinstance(spent_usd, (int, float)):
+            return None
+        sets.append("spent_usd = ?")
+        params.append(max(0.0, float(spent_usd)))
+    if consecutive_failures is not None:
+        sets.append("consecutive_failures = ?")
+        params.append(max(0, _coerce_int(consecutive_failures, 0)))
+    if max_rounds is not None:
+        sets.append("max_rounds = ?")
+        params.append(
+            max(
+                1,
+                min(_coerce_int(max_rounds, _ARENA_DEFAULT_MAX_ROUNDS), _ARENA_MAX_ROUNDS_CEILING),
+            )
+        )
+    if not sets:
+        return get_arena_session(clean_id, db_path=db_path)
+    sets.append("updated_at = ?")
+    params.append(_utc_now_iso())
+    params.append(clean_id)
+    conn = get_swarm_store_conn(db_path)
+    with _SWARM_LOCK, conn:
+        conn.execute(
+            f"UPDATE arena_sessions SET {', '.join(sets)} WHERE arena_id = ?;",
+            tuple(params),
+        )
+        row = conn.execute(
+            "SELECT * FROM arena_sessions WHERE arena_id = ?;", (clean_id,)
+        ).fetchone()
+    return _arena_row_dict(row) if row is not None else None
+
+
+def record_arena_turn(
+    arena_id: str,
+    round_idx: int,
+    sender_slug: str,
+    *,
+    turn_id: Optional[str] = None,
+    cursor_seq: int = 0,
+    task_id: str = "",
+    status: str = "dispatched",
+    message_id: str = "",
+    cost_usd: float = 0.0,
+    db_path: Optional[Path] = None,
+) -> dict:
+    """Append a deterministic turn-ledger row, or update it by ``turn_id``.
+
+    ``status`` is normalized through a static literal map; each committed row
+    is what crash replay consults to skip already-dispatched
+    ``(round_idx, sender_slug)`` pairs.
+    """
+    clean_arena = sanitize_identifier(str(arena_id or ""))
+    clean_sender = sanitize_identifier(str(sender_slug or ""))
+    if not clean_arena or not clean_sender:
+        return {"ok": False, "error": "INVALID_TURN"}
+    clean_status = _VALID_ARENA_TURN_STATUSES.get(str(status or "").strip().lower())
+    if clean_status is None:
+        return {"ok": False, "error": "INVALID_STATUS"}
+    clean_turn_id = sanitize_identifier(str(turn_id or "")) if turn_id else ""
+    clean_task = sanitize_identifier(str(task_id or ""))[:128]
+    clean_msg = sanitize_identifier(str(message_id or ""))[:128]
+    if isinstance(cost_usd, bool) or not isinstance(cost_usd, (int, float)):
+        cost = 0.0
+    else:
+        cost = max(0.0, float(cost_usd))
+    now_iso = _utc_now_iso()
+    conn = get_swarm_store_conn(db_path)
+    with _SWARM_LOCK, conn:
+        if clean_turn_id:
+            exists = conn.execute(
+                "SELECT turn_id FROM arena_turns WHERE turn_id = ? AND arena_id = ?;",
+                (clean_turn_id, clean_arena),
+            ).fetchone()
+            if exists is not None:
+                conn.execute(
+                    "UPDATE arena_turns SET status = ?, message_id = ?, cost_usd = ?,"
+                    " task_id = ?, cursor_seq = ? WHERE turn_id = ?;",
+                    (
+                        clean_status,
+                        clean_msg,
+                        cost,
+                        clean_task,
+                        max(0, _coerce_int(cursor_seq, 0)),
+                        clean_turn_id,
+                    ),
+                )
+                return {"ok": True, "turn_id": clean_turn_id, "updated": True}
+        new_turn_id = clean_turn_id or ("at_" + uuid.uuid4().hex)
+        conn.execute(
+            "INSERT INTO arena_turns"
+            " (turn_id, arena_id, round_idx, sender_slug, cursor_seq, task_id,"
+            "  status, message_id, cost_usd, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+            (
+                new_turn_id,
+                clean_arena,
+                max(0, _coerce_int(round_idx, 0)),
+                clean_sender,
+                max(0, _coerce_int(cursor_seq, 0)),
+                clean_task,
+                clean_status,
+                clean_msg,
+                cost,
+                now_iso,
+            ),
+        )
+    return {"ok": True, "turn_id": new_turn_id, "updated": False}
+
+
+def list_arena_turns(
+    arena_id: str,
+    *,
+    limit: int = 500,
+    db_path: Optional[Path] = None,
+) -> list[dict]:
+    """Return the append-only turn ledger for an arena, oldest round first."""
+    clean_arena = sanitize_identifier(str(arena_id or ""))
+    if not clean_arena:
+        return []
+    lim = max(1, min(_coerce_int(limit, 500), 5000))
+    conn = get_swarm_store_conn(db_path)
+    rows = conn.execute(
+        "SELECT turn_id, arena_id, round_idx, sender_slug, cursor_seq, task_id,"
+        " status, message_id, cost_usd, created_at"
+        " FROM arena_turns WHERE arena_id = ?"
+        " ORDER BY round_idx ASC, created_at ASC, rowid ASC LIMIT ?;",
+        (clean_arena, lim),
+    ).fetchall()
+    return [_arena_turn_row_dict(r) for r in rows]
+
+
+def extend_arena_session(
+    arena_id: str,
+    *,
+    delta_rounds: Optional[int] = None,
+    ceiling: int = _ARENA_MAX_ROUNDS_CEILING,
+    db_path: Optional[Path] = None,
+) -> dict:
+    """Extend ``max_rounds`` (default +1, hard-capped at ``ceiling``).
+
+    A session that already ended at ``stop_reason='max_rounds'`` is resumed to
+    ``running`` — this is the explicit operator extension path past a spent
+    round cap. Other terminal sessions refuse with ``ARENA_NOT_RUNNING``.
+    """
+    clean_id = sanitize_identifier(str(arena_id or ""))
+    if not clean_id:
+        return {"ok": False, "error": "INVALID_ARENA_ID"}
+    if isinstance(delta_rounds, bool):
+        delta_rounds = None
+    delta = max(1, min(_coerce_int(delta_rounds, 1), _ARENA_MAX_ROUNDS_CEILING))
+    cap = max(1, min(_coerce_int(ceiling, _ARENA_MAX_ROUNDS_CEILING), _ARENA_MAX_ROUNDS_CEILING))
+    now_iso = _utc_now_iso()
+    conn = get_swarm_store_conn(db_path)
+    with _SWARM_LOCK:
+        if conn.in_transaction:
+            conn.rollback()
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            row = conn.execute(
+                "SELECT max_rounds, status, stop_reason FROM arena_sessions WHERE arena_id = ?;",
+                (clean_id,),
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                return {"ok": False, "error": "ARENA_NOT_FOUND", "arena_id": clean_id}
+            cur_status = str(row["status"] or "")
+            cur_reason = str(row["stop_reason"] or "")
+            resume = False
+            if cur_status == "running":
+                resume = False
+            elif cur_status == "completed" and cur_reason == "max_rounds":
+                resume = True
+            else:
+                conn.rollback()
+                return {
+                    "ok": False,
+                    "error": "ARENA_NOT_RUNNING",
+                    "arena_id": clean_id,
+                    "status": cur_status,
+                }
+            current = max(1, _coerce_int(row["max_rounds"], _ARENA_DEFAULT_MAX_ROUNDS))
+            new_rounds = min(current + delta, cap)
+            if new_rounds <= current:
+                conn.rollback()
+                return {
+                    "ok": False,
+                    "error": "ARENA_ROUND_CAP",
+                    "arena_id": clean_id,
+                    "max_rounds": current,
+                    "ceiling": cap,
+                }
+            if resume:
+                conn.execute(
+                    "UPDATE arena_sessions SET max_rounds = ?,"
+                    " max_turns_per_agent = MAX(max_turns_per_agent, ?),"
+                    " status = 'running', stop_reason = 'none', updated_at = ?"
+                    " WHERE arena_id = ?;",
+                    (new_rounds, new_rounds, now_iso, clean_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE arena_sessions SET max_rounds = ?,"
+                    " max_turns_per_agent = MAX(max_turns_per_agent, ?),"
+                    " updated_at = ? WHERE arena_id = ?;",
+                    (new_rounds, new_rounds, now_iso, clean_id),
+                )
+            conn.commit()
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+    return {
+        "ok": True,
+        "arena_id": clean_id,
+        "max_rounds": new_rounds,
+        "ceiling": cap,
+        "resumed": resume,
+    }
