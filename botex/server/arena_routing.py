@@ -44,6 +44,29 @@ ERROR_CLASS_TRANSIENT = "transient"
 _MAX_ROUTING_SLUGS = 64
 _MAX_NAME_CHARS = 128
 
+# Operator-facing reason phrases per validation error code — static literals
+# (never formatted from untrusted input) so a dead arena is diagnosable from
+# the status API alone. Composed into ``detail`` by ``_validation_detail``.
+_VALIDATION_REASONS = {
+    "ARENA_NO_PROVIDER": "no provider resolved for this speaker",
+    "ARENA_PROVIDER_UNCONFIGURED": "provider is not configured on this server",
+    "ARENA_ZDR_BLOCKED": "model is not zero-data-retention and arena forbids non-ZDR",
+    "ARENA_PAID_PROVIDER_DISALLOWED": "model is not verified catalog-free and arena budget is free-only",
+    "ARENA_UNKNOWN_PARTICIPANT_ROUTE": "routing entries reference non-participant slugs",
+    "ARENA_VALIDATION_UNAVAILABLE": "validation subsystem unavailable",
+}
+
+
+def _validation_detail(
+    error: str, *, speaker: str = "", provider: str = "", model: str = ""
+) -> str:
+    """Compose a bounded operator-facing failure detail from static phrases."""
+    reason = _VALIDATION_REASONS.get(error, "routing validation failed")
+    route = "/".join(part for part in (provider, model or "(provider default)") if part)
+    who = f"speaker '{speaker}'" if speaker else "arena route"
+    return f"{who} {route}: {reason} ({error})"[:500]
+
+
 # Conservative config-failure markers scanned in execution results — an
 # invalid key or a mistyped model on a validated route only surfaces at
 # runtime, and both are config faults (operator wiring), not provider
@@ -278,6 +301,10 @@ def validate_arena_routing(
                     "error_class": error_class,
                     "speaker": slug,
                     "provider": provider,
+                    "model": model,
+                    "detail": _validation_detail(
+                        error, speaker=slug, provider=provider, model=model
+                    ),
                 }
             checked.append({"speaker": slug, "provider": provider, "model": model})
         if speaker is None and not targets:
@@ -298,6 +325,8 @@ def validate_arena_routing(
                     "error": error,
                     "error_class": error_class,
                     "provider": provider,
+                    "model": model,
+                    "detail": _validation_detail(error, provider=provider, model=model),
                 }
         return {"ok": True, "checked": checked}
     except Exception:
@@ -306,6 +335,34 @@ def validate_arena_routing(
             "error": "ARENA_VALIDATION_UNAVAILABLE",
             "error_class": ERROR_CLASS_TRANSIENT,
         }
+
+
+def validate_arena_resume(
+    session: Dict[str, Any],
+    *,
+    arena_cfg: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Preflight for the extend-resume path: re-validate the persisted routing
+    of a terminated arena BEFORE it flips back to ``running``.
+
+    Without this, extending an arena whose free-tier models were yanked since
+    creation resurrects it for milliseconds — the first resumed turn dies in
+    dispatch and the arena stops again (the zombie-death echo one level up).
+    Refusing here keeps the failure at the operator's fingertips, with the
+    typed detail attached, and leaves the session state untouched.
+    """
+    routing = session.get("routing") if isinstance(session.get("routing"), dict) else {}
+    participants = [str(p) for p in (session.get("participants") or [])]
+    try:
+        budget = float(session.get("budget_usd") or 0.0)
+    except (TypeError, ValueError):
+        budget = 0.0
+    return validate_arena_routing(
+        routing,
+        participants,
+        budget_usd=budget,
+        arena_cfg=arena_cfg,
+    )
 
 
 def classify_execution_failure(result_data: Dict[str, Any]) -> str:

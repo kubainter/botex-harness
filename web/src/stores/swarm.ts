@@ -24,6 +24,7 @@ import type {
   BacklogCreatePayload,
   BacklogPatchPayload,
   ArenaSessionInfo,
+  ArenaTurnInfo,
   SwarmChannelInfo,
   ChannelCreatePayload,
   ChannelMessagePayload,
@@ -328,6 +329,7 @@ export const useSwarmStore = defineStore('swarm', () => {
   const postingMessage = ref<boolean>(false)
   const finalizingChannelId = ref<string | null>(null)
   const arenaByChannel = ref<Record<string, ArenaSessionInfo | null>>({})
+  const arenaFailureByChannel = ref<Record<string, ArenaTurnInfo | null>>({})
   const arenaBusyChannelId = ref<string | null>(null)
   const channelError = ref<string | null>(null)
   const realtimeStatus = ref<ConnectionStatus>('DISCONNECTED')
@@ -357,6 +359,9 @@ export const useSwarmStore = defineStore('swarm', () => {
   )
   const selectedChannelArena = computed<ArenaSessionInfo | null>(
     () => arenaByChannel.value[selectedChannelId.value ?? ''] ?? null
+  )
+  const selectedChannelArenaFailure = computed<ArenaTurnInfo | null>(
+    () => arenaFailureByChannel.value[selectedChannelId.value ?? ''] ?? null
   )
 
   function upsertBotRow(row: BotInfo): void {
@@ -1031,6 +1036,13 @@ export const useSwarmStore = defineStore('swarm', () => {
       const res = await api.getChannelArena(channelId)
       if (res?.ok && res.arena) {
         arenaByChannel.value = { ...arenaByChannel.value, [channelId]: res.arena }
+        const failed = (res.turns ?? []).filter(
+          (turn) => turn.status === 'failed' && (turn.error_code || turn.error_detail)
+        )
+        arenaFailureByChannel.value = {
+          ...arenaFailureByChannel.value,
+          [channelId]: failed.length ? failed[failed.length - 1] : null,
+        }
       }
     } catch (e) {
       const status = (e as { status?: number } | null)?.status
@@ -1038,6 +1050,19 @@ export const useSwarmStore = defineStore('swarm', () => {
         arenaByChannel.value = { ...arenaByChannel.value, [channelId]: null }
       }
     }
+  }
+
+  // Arena action errors carry a structured payload ({error, detail}) from the
+  // typed arena endpoints — surface the operator-facing detail, not raw JSON.
+  function arenaActionError(e: unknown): string {
+    const payload = (e as { payload?: unknown } | null)?.payload
+    if (payload && typeof payload === 'object') {
+      const detail = (payload as Record<string, unknown>).detail
+      if (typeof detail === 'string' && detail) return detail
+      const code = (payload as Record<string, unknown>).error
+      if (typeof code === 'string' && code) return code
+    }
+    return errorMessage(e)
   }
 
   async function cancelChannelArena(channelId: string): Promise<ActionResult> {
@@ -1050,7 +1075,7 @@ export const useSwarmStore = defineStore('swarm', () => {
       }
       return { ok: false, message: res?.error || '' }
     } catch (e) {
-      return { ok: false, message: errorMessage(e) }
+      return { ok: false, message: arenaActionError(e) }
     } finally {
       if (arenaBusyChannelId.value === channelId) arenaBusyChannelId.value = null
     }
@@ -1066,7 +1091,7 @@ export const useSwarmStore = defineStore('swarm', () => {
       }
       return { ok: false, message: res?.error || '' }
     } catch (e) {
-      return { ok: false, message: errorMessage(e) }
+      return { ok: false, message: arenaActionError(e) }
     } finally {
       if (arenaBusyChannelId.value === channelId) arenaBusyChannelId.value = null
     }
@@ -1287,6 +1312,11 @@ export const useSwarmStore = defineStore('swarm', () => {
         const cid = event.channel_id ?? event.arena?.channel_id
         if (cid && event.arena) {
           arenaByChannel.value = { ...arenaByChannel.value, [cid]: event.arena }
+          // Failure transitions carry no turn ledger in the push payload —
+          // refetch so the failure detail (v14 error surfacing) populates.
+          if (event.arena.status === 'failed') {
+            void fetchChannelArena(cid)
+          }
         }
         break
       }
@@ -1424,6 +1454,8 @@ export const useSwarmStore = defineStore('swarm', () => {
     finalizingChannelId,
     arenaByChannel,
     arenaBusyChannelId,
+    arenaFailureByChannel,
+    selectedChannelArenaFailure,
     selectedChannelArena,
     channelError,
     realtimeStatus,

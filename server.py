@@ -2499,6 +2499,24 @@ async def swarm_arena(
             _arena_cloud_fanout(str(session.get("channel_id") or clean_chan), arena, tick=False)
             return mask_secrets_recursive({"ok": True, "arena": arena})
 
+        if str(session.get("status") or "") == "completed":
+            # Resume preflight — same guard as the REST extend endpoint:
+            # refuse BEFORE flipping a completed arena back to running when
+            # its persisted routing no longer validates (e.g. free-tier yank).
+            from botex.server.arena_routing import validate_arena_resume
+
+            preflight = await asyncio.to_thread(validate_arena_resume, session)
+            if not preflight.get("ok"):
+                return mask_secrets_recursive(
+                    {
+                        "ok": False,
+                        "error": str(preflight.get("error") or "ARENA_RESUME_INVALID"),
+                        "error_class": str(preflight.get("error_class") or ""),
+                        "detail": str(preflight.get("detail") or ""),
+                        "arena_id": arena_id,
+                        "resumed": False,
+                    }
+                )
         res = await asyncio.to_thread(
             _extend_arena_session,
             arena_id,

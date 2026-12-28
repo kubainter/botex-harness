@@ -206,6 +206,7 @@ from botex.server.arena_routing import (
     clamp_turn_budget,
     classify_execution_failure,
     resolve_speaker_route,
+    validate_arena_resume,
     validate_arena_routing,
 )
 from botex.server.pwa_gate import (
@@ -6387,6 +6388,7 @@ async def _arena_dispatch_turn(turn_ctx: Dict[str, Any]) -> Dict[str, Any]:
             "ok": False,
             "status": str(verdict.get("error") or "ARENA_NO_PROVIDER"),
             "error_class": str(verdict.get("error_class") or "transient"),
+            "detail": str(verdict.get("detail") or ""),
             "task_id": "",
             "message_id": "",
         }
@@ -6396,6 +6398,7 @@ async def _arena_dispatch_turn(turn_ctx: Dict[str, Any]) -> Dict[str, Any]:
             "ok": False,
             "status": "NO_PROVIDER",
             "error_class": "config",
+            "detail": f"speaker '{sender}': no provider resolved from routing or server config",
             "task_id": "",
             "message_id": "",
         }
@@ -6491,6 +6494,19 @@ async def _arena_dispatch_turn(turn_ctx: Dict[str, Any]) -> Dict[str, Any]:
         out["error_class"] = classify_execution_failure(
             result_data if isinstance(result_data, dict) else {}
         )
+        exec_summary = ""
+        if isinstance(result_data, dict):
+            for key in ("summary", "error", "failure_reason", "message"):
+                val = result_data.get(key)
+                if isinstance(val, str) and val.strip():
+                    exec_summary = val.strip()[:300]
+                    break
+        if not message_id and bool(result_data.get("ok")):
+            out["detail"] = "turn executed but no channel message was posted"
+        elif exec_summary:
+            out["detail"] = exec_summary
+        else:
+            out["detail"] = "turn execution failed without a provider diagnostic"
     return out
 
 
@@ -6667,6 +6683,26 @@ async def extend_swarm_channel_arena_endpoint(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"ok": False, "error": "ARENA_NOT_FOUND", "channel_id": clean_chan},
         )
+    if str(session.get("status") or "") == "completed":
+        # Resume preflight: re-validate the persisted routing BEFORE flipping
+        # the session back to running — otherwise an arena whose free-tier
+        # models were yanked since creation resurrects for milliseconds and
+        # dies on the first resumed turn (zombie-death echo, one level up).
+        preflight = await asyncio.to_thread(validate_arena_resume, session)
+        if not preflight.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=mask_secrets_recursive(
+                    {
+                        "ok": False,
+                        "error": str(preflight.get("error") or "ARENA_RESUME_INVALID"),
+                        "error_class": str(preflight.get("error_class") or ""),
+                        "detail": str(preflight.get("detail") or ""),
+                        "arena_id": str(session.get("arena_id") or ""),
+                        "resumed": False,
+                    }
+                ),
+            )
     res = await asyncio.to_thread(
         extend_arena_session,
         str(session.get("arena_id") or ""),

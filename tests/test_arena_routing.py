@@ -290,7 +290,7 @@ def test_classify_execution_failure_flakiness_is_transient():
 
 def test_schema_v13_routing_json_column_and_roundtrip(db_path):
     conn = swarm_store.get_swarm_store_conn(db_path)
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 13
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 14
     cols = {
         str(r["name"] if isinstance(r, sqlite3.Row) else r[1])
         for r in conn.execute("PRAGMA table_info(arena_sessions);").fetchall()
@@ -353,7 +353,7 @@ def test_migrate_v12_to_v13_adds_routing_column(tmp_path):
     conn.execute("PRAGMA user_version = 12;")
     conn.commit()
     swarm_store.migrate_swarm_store(conn)
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 13
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 14
     cols = {
         str(r["name"] if isinstance(r, sqlite3.Row) else r[1])
         for r in conn.execute("PRAGMA table_info(arena_sessions);").fetchall()
@@ -361,7 +361,7 @@ def test_migrate_v12_to_v13_adds_routing_column(tmp_path):
     assert "routing_json" in cols
     # Idempotent: second migration is a no-op.
     swarm_store.migrate_swarm_store(conn)
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 13
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 14
     conn.close()
 
 
@@ -769,3 +769,91 @@ def test_classify_model_not_found_is_config():
         arena_routing.classify_execution_failure({"error": "rate limit reached, retry in 30s"})
         == "transient"
     )
+
+
+# ---------------------------------------------------------------------------
+# Schema v14 error surfacing + extend preflight (arena zombie-death echo fix)
+# ---------------------------------------------------------------------------
+
+
+def test_turn_error_fields_roundtrip(db_path):
+    """v14: typed failure detail persists on the turn row so a dead arena is
+    diagnosable from the status API alone."""
+    res = swarm_store.create_channel("err-chan", "ErrChan", created_by="t", db_path=db_path)
+    assert res["ok"] is True
+    created = swarm_store.create_arena_session(
+        "err-chan", "objective", participants=["a", "b"], db_path=db_path
+    )
+    assert created["ok"] is True
+    arena_id = created["arena_id"]
+    rec = swarm_store.record_arena_turn(arena_id, 0, "a", status="dispatched", db_path=db_path)
+    assert rec["ok"] is True
+    upd = swarm_store.record_arena_turn(
+        arena_id,
+        0,
+        "a",
+        turn_id=rec["turn_id"],
+        status="failed",
+        error_code="ARENA_PAID_PROVIDER_DISALLOWED",
+        error_detail="speaker 'a' openrouter-free/google/gemma-4-31b-it:free: model is not verified catalog-free",
+        db_path=db_path,
+    )
+    assert upd["ok"] is True
+    turns = swarm_store.list_arena_turns(arena_id, db_path=db_path)
+    assert len(turns) == 1
+    assert turns[0]["error_code"] == "ARENA_PAID_PROVIDER_DISALLOWED"
+    assert "gemma-4-31b-it:free" in turns[0]["error_detail"]
+
+
+def test_migrate_v13_to_v14_adds_error_columns(db_path):
+    conn = swarm_store.get_swarm_store_conn(db_path)
+    cols = {
+        str(r["name"] if isinstance(r, sqlite3.Row) else r[1])
+        for r in conn.execute("PRAGMA table_info(arena_turns);").fetchall()
+    }
+    assert "error_code" in cols
+    assert "error_detail" in cols
+
+
+def test_validate_arena_resume_delegates_to_routing_validation(db_path):
+    """The extend preflight must evaluate the persisted routing with the
+    session budget — a yanked free model makes it refuse before resuming."""
+    res = swarm_store.create_channel("pre-chan", "PreChan", created_by="t", db_path=db_path)
+    assert res["ok"] is True
+    routing = {
+        "participants": {
+            "a": {"provider": "openrouter-free", "model": "definitely/not-a-real-model:free"},
+            "b": {"provider": "openrouter-free", "model": "also/not-real:free"},
+        }
+    }
+    created = swarm_store.create_arena_session(
+        "pre-chan",
+        "objective",
+        participants=["a", "b"],
+        budget_usd=0.0,
+        routing_json=json.dumps(routing),
+        db_path=db_path,
+    )
+    assert created["ok"] is True
+    session = swarm_store.get_arena_session(created["arena_id"], db_path=db_path)
+    verdict = arena_routing.validate_arena_resume(session)
+    assert verdict["ok"] is False
+    assert verdict["error"] == "ARENA_PAID_PROVIDER_DISALLOWED"
+    assert verdict.get("detail")
+    assert "speaker" in verdict["detail"] or "route" in verdict["detail"]
+
+
+def test_validation_detail_carries_speaker_route_and_reason():
+    """Operator-facing detail composes speaker, route, reason, and code."""
+    routing = {
+        "participants": {
+            "a": {"provider": "openrouter-free", "model": "x/y:free"},
+            "b": {"provider": "openrouter-free", "model": "x/y:free"},
+        }
+    }
+    verdict = arena_routing.validate_arena_routing(routing, ["a", "b"], budget_usd=0.0, speaker="a")
+    assert verdict["ok"] is False
+    detail = verdict.get("detail") or ""
+    assert "a" in detail
+    assert "ARENA_PAID_PROVIDER_DISALLOWED" in detail
+    assert "catalog-free" in detail

@@ -1382,6 +1382,8 @@ export interface ArenaTurnInfo {
   status: string
   message_id: string
   cost_usd: number
+  error_code?: string
+  error_detail?: string
   created_at: string
 }
 

@@ -106,7 +106,7 @@ __all__ = [
     "extend_arena_session",
 ]
 
-SWARM_SCHEMA_VERSION = 13
+SWARM_SCHEMA_VERSION = 14
 
 
 # server/skills stay lazy-imported: core must not hard-depend on upper layers
@@ -371,6 +371,8 @@ CREATE TABLE IF NOT EXISTS arena_turns (
     status TEXT NOT NULL DEFAULT 'dispatched',
     message_id TEXT NOT NULL DEFAULT '',
     cost_usd REAL NOT NULL DEFAULT 0.0,
+    error_code TEXT NOT NULL DEFAULT '',
+    error_detail TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     FOREIGN KEY(arena_id) REFERENCES arena_sessions(arena_id)
 );
@@ -495,6 +497,19 @@ def migrate_swarm_store(conn: sqlite3.Connection) -> None:
                 "ALTER TABLE arena_sessions ADD COLUMN routing_json TEXT NOT NULL DEFAULT '{}';"
             )
         conn.execute("PRAGMA user_version = 13;")
+        conn.commit()
+    if current < 14:
+        turn_cols = {
+            str(r["name"] if isinstance(r, sqlite3.Row) else r[1])
+            for r in conn.execute("PRAGMA table_info(arena_turns);").fetchall()
+        }
+        if "error_code" not in turn_cols:
+            conn.execute("ALTER TABLE arena_turns ADD COLUMN error_code TEXT NOT NULL DEFAULT '';")
+        if "error_detail" not in turn_cols:
+            conn.execute(
+                "ALTER TABLE arena_turns ADD COLUMN error_detail TEXT NOT NULL DEFAULT '';"
+            )
+        conn.execute("PRAGMA user_version = 14;")
         conn.commit()
 
 
@@ -3401,13 +3416,18 @@ def record_arena_turn(
     status: str = "dispatched",
     message_id: str = "",
     cost_usd: float = 0.0,
+    error_code: str = "",
+    error_detail: str = "",
     db_path: Optional[Path] = None,
 ) -> dict:
     """Append a deterministic turn-ledger row, or update it by ``turn_id``.
 
     ``status`` is normalized through a static literal map; each committed row
     is what crash replay consults to skip already-dispatched
-    ``(round_idx, sender_slug)`` pairs.
+    ``(round_idx, sender_slug)`` pairs. ``error_code``/``error_detail`` carry
+    the typed failure reason (schema v14) so a dead arena is diagnosable from
+    the status API alone — the detail is operator-facing, bounded, and routed
+    through the same secret-masking discipline as all persisted surfaces.
     """
     clean_arena = sanitize_identifier(str(arena_id or ""))
     clean_sender = sanitize_identifier(str(sender_slug or ""))
@@ -3419,6 +3439,8 @@ def record_arena_turn(
     clean_turn_id = sanitize_identifier(str(turn_id or "")) if turn_id else ""
     clean_task = sanitize_identifier(str(task_id or ""))[:128]
     clean_msg = sanitize_identifier(str(message_id or ""))[:128]
+    clean_err = sanitize_identifier(str(error_code or ""))[:128]
+    clean_detail = mask_secrets(str(error_detail or ""))[:500]
     if isinstance(cost_usd, bool) or not isinstance(cost_usd, (int, float)):
         cost = 0.0
     else:
@@ -3434,13 +3456,16 @@ def record_arena_turn(
             if exists is not None:
                 conn.execute(
                     "UPDATE arena_turns SET status = ?, message_id = ?, cost_usd = ?,"
-                    " task_id = ?, cursor_seq = ? WHERE turn_id = ?;",
+                    " task_id = ?, cursor_seq = ?, error_code = ?, error_detail = ?"
+                    " WHERE turn_id = ?;",
                     (
                         clean_status,
                         clean_msg,
                         cost,
                         clean_task,
                         max(0, _coerce_int(cursor_seq, 0)),
+                        clean_err,
+                        clean_detail,
                         clean_turn_id,
                     ),
                 )
@@ -3449,8 +3474,8 @@ def record_arena_turn(
         conn.execute(
             "INSERT INTO arena_turns"
             " (turn_id, arena_id, round_idx, sender_slug, cursor_seq, task_id,"
-            "  status, message_id, cost_usd, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+            "  status, message_id, cost_usd, error_code, error_detail, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
             (
                 new_turn_id,
                 clean_arena,
@@ -3461,6 +3486,8 @@ def record_arena_turn(
                 clean_status,
                 clean_msg,
                 cost,
+                clean_err,
+                clean_detail,
                 now_iso,
             ),
         )
@@ -3481,7 +3508,7 @@ def list_arena_turns(
     conn = get_swarm_store_conn(db_path)
     rows = conn.execute(
         "SELECT turn_id, arena_id, round_idx, sender_slug, cursor_seq, task_id,"
-        " status, message_id, cost_usd, created_at"
+        " status, message_id, cost_usd, error_code, error_detail, created_at"
         " FROM arena_turns WHERE arena_id = ?"
         " ORDER BY round_idx ASC, created_at ASC, rowid ASC LIMIT ?;",
         (clean_arena, lim),

@@ -489,6 +489,8 @@ class ArenaRunner:
             status="posted" if ok_turn else "failed",
             message_id=message_id,
             cost_usd=cost,
+            error_code="" if ok_turn else str(dispatch_res.get("status") or "FAILED"),
+            error_detail="" if ok_turn else str(dispatch_res.get("detail") or ""),
             db_path=self._db_path,
         )
         new_spent = spent + cost

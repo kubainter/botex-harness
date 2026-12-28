@@ -170,3 +170,63 @@ describe('ChannelsView live arena banner', () => {
     expect(swarm.arenaByChannel['arena-live']).toBeNull()
   })
 })
+
+describe('ChannelsView arena failure surfacing (v14)', () => {
+  beforeEach(() => {
+    setUiLang('en')
+    vi.restoreAllMocks()
+  })
+
+  afterEach(() => {
+    while (cleanups.length) cleanups.pop()?.()
+  })
+
+  it('renders the failed turn error detail under a failed arena banner', async () => {
+    const failedArena: ArenaSessionInfo = {
+      ...runningArena,
+      status: 'failed',
+      stop_reason: 'policy_blocked',
+      current_round: 3
+    }
+    const { host, swarm } = mountView(failedArena)
+    vi.spyOn(api, 'getChannelArena').mockResolvedValue({
+      ok: true,
+      arena: failedArena,
+      turns: [
+        {
+          turn_id: 'at_1',
+          arena_id: 'arena_123',
+          round_idx: 3,
+          sender_slug: 'architect',
+          cursor_seq: 81,
+          task_id: '',
+          status: 'failed',
+          message_id: '',
+          cost_usd: 0,
+          error_code: 'ARENA_PAID_PROVIDER_DISALLOWED',
+          error_detail:
+            "speaker 'architect' openrouter-free/google/gemma-4-31b-it:free: model is not verified catalog-free",
+          created_at: '2026-12-27T20:05:00+00:00'
+        }
+      ],
+      count: 1
+    })
+    await swarm.fetchChannelArena('arena-live')
+    await flush()
+    expect(host.textContent).toContain('architect')
+    expect(host.textContent).toContain('gemma-4-31b-it:free')
+    expect(host.textContent).toContain('catalog-free')
+  })
+
+  it('derives null failure when no failed turns carry error info', async () => {
+    const { swarm } = mountView(runningArena)
+    vi.spyOn(api, 'getChannelArena').mockResolvedValue({
+      ok: true,
+      arena: runningArena,
+      turns: [],
+      count: 0
+    })
+    await swarm.fetchChannelArena('arena-live')
+    expect(swarm.selectedChannelArenaFailure).toBeNull()
+  })
+})
