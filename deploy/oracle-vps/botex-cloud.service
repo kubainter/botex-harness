@@ -29,8 +29,9 @@ RestartSec=5
 # CPU partitioning: OCPU 0 reserved for BoteX; OCPUs 1-3 belong to Bielik.
 CPUAffinity=0
 
-# RAM budget on a 24 GiB box (Bielik ~7.2 GiB + keepalive ballast ~6 GiB).
-MemoryMax=6G
+# RAM budget on the 23 GiB / 0B-swap VPS: measured live usage ~119 MB on
+# 2026-12-28 (>30x headroom); bielik 16G + 4G here = 20G, ~3 GiB OS headroom.
+MemoryMax=4G
 
 # Hardening - BoteX writes .snapshots/, .botex/, .agent_analytics.json and
 # ~/.botex (global Memory Vault) under its working directory / user home.

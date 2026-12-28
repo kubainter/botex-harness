@@ -44,7 +44,10 @@ IOWeight=7
 # Dual-warm: 4.5B Q4_K_M (~2.7 GiB + 4k KV q8_0) + Qwen 9B (~5.3 GiB + 8k KV
 # q8_0) + runtime scratch; KV is pinned to one parallel slot per model and
 # quantized, so peak stays under the cap (file-backed pages reclaimable mmap).
-MemoryMax=12G
+# Measured dual-warm peak 11.35 GiB on 2026-12-28; host budget is 23 GiB with
+# 0B swap: bielik 16G + botex-cloud 4G = 20G, leaving ~3 GiB OS headroom.
+MemoryHigh=14G
+MemoryMax=16G
 LimitMEMLOCK=infinity
 
 NoNewPrivileges=true

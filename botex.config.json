@@ -465,7 +465,7 @@
       "ollama": {
         "model": "Bielik-4.5B-v3.0-Instruct.Q4_K_M",
         "enabled": true,
-        "timeout_s": 12
+        "timeout_s": 25
       },
       "nvidia": {
         "model": "nvidia/nemotron-3.5-lightning-30b-a3b",

@@ -167,9 +167,20 @@ jobs:
               echo "Deployment units modified - refreshing systemd units..."
               sudo cp "$DEPLOY_PATH/deploy/oracle-vps/botex-cloud.service" /etc/systemd/system/
               sudo cp "$DEPLOY_PATH/deploy/oracle-vps/bielik.service" /etc/systemd/system/
+              sudo cp "$DEPLOY_PATH/deploy/oracle-vps/botex-nightly-curator.service" /etc/systemd/system/
+              sudo cp "$DEPLOY_PATH/deploy/oracle-vps/botex-nightly-curator.timer" /etc/systemd/system/
               sudo install -m 0755 "$DEPLOY_PATH/deploy/oracle-vps/botex-maintenance.sh" /usr/local/sbin/
               sudo install -m 0755 "$DEPLOY_PATH/deploy/oracle-vps/botex-curator.sh" /usr/local/sbin/
               sudo systemctl daemon-reload
+              # Sync nightly curator timer (enable + restart the .timer only;
+              # restarting the oneshot curator unit would fire curation mid-day).
+              sudo systemctl enable --now botex-nightly-curator.timer
+              sudo systemctl restart botex-nightly-curator.timer
+              # Apply new cgroup RAM caps only when bielik.service itself changed.
+              if ! sudo -u botex git diff --quiet "$PREV_SHA" HEAD -- deploy/oracle-vps/bielik.service; then
+                  echo "bielik.service modified - restarting to apply MemoryHigh/MemoryMax caps..."
+                  sudo systemctl restart bielik.service
+              fi
           fi
 
           # Restart BoteX Cloud Gateway
