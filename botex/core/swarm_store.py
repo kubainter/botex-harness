@@ -3167,6 +3167,7 @@ def create_arena_session(
     if (
         isinstance(budget_usd, bool)
         or not isinstance(budget_usd, (int, float))
+        or not math.isfinite(float(budget_usd))
         or float(budget_usd) < 0.0
     ) and budget_usd is not None:
         return {"ok": False, "error": "INVALID_BUDGET"}
@@ -3177,7 +3178,12 @@ def create_arena_session(
         parsed_routing = _parse_routing(routing_json)
         if not parsed_routing and str(routing_json or "").strip() not in ("", "{}"):
             return {"ok": False, "error": "INVALID_ROUTING"}
-        clean_routing = json.dumps(parsed_routing, ensure_ascii=False)[:4096]
+        clean_routing = json.dumps(parsed_routing, ensure_ascii=False)
+        # Silent truncation here would corrupt the JSON (unparseable on read,
+        # so the validated routing silently degrades to `{}` at dispatch) —
+        # refuse oversized payloads instead of persisting a divergent copy.
+        if len(clean_routing) > 4096:
+            return {"ok": False, "error": "ROUTING_TOO_LARGE"}
     participants_json = json.dumps(clean_participants, ensure_ascii=False)
     arena_id = "ar_" + uuid.uuid4().hex
     now_iso = _utc_now_iso()

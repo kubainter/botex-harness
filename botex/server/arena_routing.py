@@ -21,6 +21,7 @@ Design consensus (arena `arena-runner-provider-fix-20261228`, devin+antigravity)
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from botex.core.swarm_store import sanitize_identifier
@@ -43,18 +44,28 @@ ERROR_CLASS_TRANSIENT = "transient"
 _MAX_ROUTING_SLUGS = 64
 _MAX_NAME_CHARS = 128
 
-# Conservative auth-failure markers scanned in execution results — an invalid
-# key on a validated provider only surfaces at runtime, and it is a config
-# fault (operator wiring), not provider flakiness.
+# Conservative config-failure markers scanned in execution results — an
+# invalid key or a mistyped model on a validated route only surfaces at
+# runtime, and both are config faults (operator wiring), not provider
+# flakiness. Numeric status codes match on word boundaries so a stray
+# "401" inside an unrelated number ("1401", line refs, token counts) does
+# not kill the arena on a false positive.
 _AUTH_MARKERS = (
-    "401",
-    "403",
     "unauthorized",
     "forbidden",
     "invalid api key",
     "invalid_api_key",
     "authentication",
     "auth_error",
+    "bad credentials",
+)
+_NUMERIC_AUTH_RE = re.compile(r"\b(401|403)\b")
+_MODEL_NOT_FOUND_MARKERS = (
+    "model not found",
+    "no such model",
+    "model_not_found",
+    "unknown model",
+    "is not found",
 )
 
 
@@ -300,8 +311,9 @@ def validate_arena_routing(
 def classify_execution_failure(result_data: Dict[str, Any]) -> str:
     """Best-effort error class for a failed arena-turn execution.
 
-    Auth markers in the masked result text map to ``config`` (operator wiring),
-    everything else is ``transient`` provider flakiness.
+    Auth/model-not-found markers in the masked result text map to ``config``
+    (operator wiring — retrying deterministically fails), everything else is
+    ``transient`` provider flakiness.
     """
     haystack_parts: List[str] = []
     for key in ("status", "error", "message", "summary", "failure_reason"):
@@ -310,6 +322,11 @@ def classify_execution_failure(result_data: Dict[str, Any]) -> str:
             haystack_parts.append(value.lower())
     haystack = " ".join(haystack_parts)[:2048]
     for marker in _AUTH_MARKERS:
+        if marker in haystack:
+            return ERROR_CLASS_CONFIG
+    if _NUMERIC_AUTH_RE.search(haystack):
+        return ERROR_CLASS_CONFIG
+    for marker in _MODEL_NOT_FOUND_MARKERS:
         if marker in haystack:
             return ERROR_CLASS_CONFIG
     return ERROR_CLASS_TRANSIENT

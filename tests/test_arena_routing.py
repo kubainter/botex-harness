@@ -695,3 +695,77 @@ def test_dispatch_flaky_failure_classified_transient(monkeypatch):
     out = asyncio.run(server_cloud._arena_dispatch_turn(_turn_ctx(session)))
     assert out["ok"] is False
     assert out["error_class"] == "transient"
+
+
+# ---------------------------------------------------------------------------
+# Swarm-review follow-up regression tests (PR #282 triage)
+# ---------------------------------------------------------------------------
+
+
+def test_create_arena_rejects_oversized_routing_instead_of_truncating(db_path):
+    """H1: silent truncation corrupted the JSON into a divergent persisted
+    copy; the store now refuses oversized payloads fail-fast."""
+    res = swarm_store.create_channel("arena-big", "arena-big", created_by="t", db_path=db_path)
+    assert res["ok"] is True
+    big_routing = {
+        "default": {"provider": "nvidia", "model": "nem"},
+        "participants": {
+            ("slug%02d" % i) + "x" * 40: {"provider": "p" * 128, "model": "m" * 128}
+            for i in range(12)
+        },
+    }
+    payload = json.dumps(big_routing, ensure_ascii=False)
+    assert len(payload) > 4096
+    created = swarm_store.create_arena_session(
+        "arena-big",
+        "objective",
+        participants=[("slug%02d" % i) + "x" * 40 for i in range(12)],
+        routing_json=payload,
+        db_path=db_path,
+    )
+    assert created["ok"] is False
+    assert created["error"] == "ROUTING_TOO_LARGE"
+
+
+def test_create_arena_rejects_non_finite_budget(db_path):
+    """H2 hardening: nan/inf must fail fast at the persistence boundary — they
+    used to slip past the negative check (nan comparisons are False)."""
+    res = swarm_store.create_channel("arena-nan", "arena-nan", created_by="t", db_path=db_path)
+    assert res["ok"] is True
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        created = swarm_store.create_arena_session(
+            "arena-nan",
+            "objective",
+            participants=["a", "b"],
+            budget_usd=bad,
+            db_path=db_path,
+        )
+        assert created["ok"] is False
+        assert created["error"] == "INVALID_BUDGET"
+
+
+def test_classify_numeric_markers_need_word_boundaries():
+    """H5 tightening: 'error at line 1401' is not an auth failure."""
+    assert (
+        arena_routing.classify_execution_failure({"error": "compile error at line 1401 column 2"})
+        == "transient"
+    )
+    assert arena_routing.classify_execution_failure({"error": "HTTP 401 from provider"}) == "config"
+    assert arena_routing.classify_execution_failure({"error": "status 403"}) == "config"
+
+
+def test_classify_model_not_found_is_config():
+    """A mistyped model surfaces only at runtime; it is deterministic operator
+    wiring, never provider flakiness — must not burn three transient strikes."""
+    assert (
+        arena_routing.classify_execution_failure({"error": "Error code: 404 - model not found"})
+        == "config"
+    )
+    assert (
+        arena_routing.classify_execution_failure({"message": "No such model: gpt-imaginary-9"})
+        == "config"
+    )
+    assert (
+        arena_routing.classify_execution_failure({"error": "rate limit reached, retry in 30s"})
+        == "transient"
+    )
