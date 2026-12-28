@@ -2951,7 +2951,19 @@ LOCAL_LLM_BASE_URL_CANDIDATES = (
     "http://127.0.0.1:8080/v1",
     "http://127.0.0.1:11434/v1",
 )
+LOCAL_LLM_BASE_URL_TTL_S = 60.0
+_LOCAL_LLM_CACHE_LOCK = threading.Lock()
 _LOCAL_LLM_BASE_URL_RESOLVED: Dict[Any, str] = {}
+_LOCAL_LLM_BASE_URL_TS: Dict[Any, float] = {}
+
+
+def invalidate_local_llm_base_url(prov_name: str, prov_cfg: Dict[str, Any]) -> None:
+    """Drop cached loopback URL so the next call re-probes local LLM ports."""
+    configured = str(prov_cfg.get("base_url") or "").strip().rstrip("/")
+    cache_key = (prov_name, configured)
+    with _LOCAL_LLM_CACHE_LOCK:
+        _LOCAL_LLM_BASE_URL_RESOLVED.pop(cache_key, None)
+        _LOCAL_LLM_BASE_URL_TS.pop(cache_key, None)
 
 
 def resolve_local_llm_base_url(prov_name: str, prov_cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -2965,11 +2977,17 @@ def resolve_local_llm_base_url(prov_name: str, prov_cfg: Dict[str, Any]) -> Dict
     if not is_loopback:
         return prov_cfg
     cache_key = (prov_name, configured)
-    cached = _LOCAL_LLM_BASE_URL_RESOLVED.get(cache_key)
-    if cached:
-        out = dict(prov_cfg)
-        out["base_url"] = cached
-        return out
+    now_mono = time.monotonic()
+    with _LOCAL_LLM_CACHE_LOCK:
+        cached = _LOCAL_LLM_BASE_URL_RESOLVED.get(cache_key)
+        cached_ts = _LOCAL_LLM_BASE_URL_TS.get(cache_key, 0.0)
+        if cached and (now_mono - cached_ts) < LOCAL_LLM_BASE_URL_TTL_S:
+            out = dict(prov_cfg)
+            out["base_url"] = cached
+            return out
+        if cached:
+            _LOCAL_LLM_BASE_URL_RESOLVED.pop(cache_key, None)
+            _LOCAL_LLM_BASE_URL_TS.pop(cache_key, None)
 
     from botex.providers.http_pool import get_sync_client
 
@@ -2981,7 +2999,9 @@ def resolve_local_llm_base_url(prov_name: str, prov_cfg: Dict[str, Any]) -> Dict
         try:
             resp = client.get(candidate.rstrip("/") + "/models", timeout=4.0)
             if resp.status_code < 400:
-                _LOCAL_LLM_BASE_URL_RESOLVED[cache_key] = candidate
+                with _LOCAL_LLM_CACHE_LOCK:
+                    _LOCAL_LLM_BASE_URL_RESOLVED[cache_key] = candidate
+                    _LOCAL_LLM_BASE_URL_TS[cache_key] = time.monotonic()
                 _LOCAL_LLM_LOG.info(
                     "Local LLM endpoint for '%s' resolved to %s", prov_name, candidate
                 )

@@ -848,19 +848,33 @@ def _collect_memory_reconciliation(workspace_dir: str) -> Dict[str, Any]:
     prev_sha = os.environ.get("BOTEX_DEPLOY_PREV_SHA", "").strip()
     head_sha = os.environ.get("BOTEX_DEPLOY_HEAD_SHA", "").strip()
     if not prev_sha or not head_sha:
+        pending_count = 0
+        overdue_count = 0
+        dropped_count = 0
+        try:
+            from botex.ops.memory_reconciliation import load_queue
+
+            q = load_queue(workspace_dir)
+            metrics = q.get("metrics") or {}
+            pending_count = int(metrics.get("pending_count") or 0)
+            overdue_count = int(metrics.get("overdue_count") or 0)
+            dropped_count = int(metrics.get("dropped_count") or 0)
+        except Exception as exc:
+            logger.warning("ops-sentinel skipped-window queue read failed: %s", type(exc).__name__)
         return {
             "ok": False,
             "state": "skipped",
             "skipped": "no_deploy_window",
-            "pending_count": 0,
+            "pending_count": pending_count,
             "added_count": 0,
-            "overdue_count": 0,
+            "overdue_count": overdue_count,
+            "dropped_count": dropped_count,
             "items": [],
         }
     try:
         from botex.ops.memory_reconciliation import load_queue, reconcile_deploy_memory
 
-        res = reconcile_deploy_memory(workspace_dir, prev_sha, head_sha)
+        res = reconcile_deploy_memory(workspace_dir, prev_sha, head_sha, project="botex")
         if not res.get("ok"):
             return {
                 "ok": False,
