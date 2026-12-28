@@ -103,10 +103,19 @@ from botex.core.capability_preflight import preflight_result_payload, preflight_
 from botex.core.events import EventKind, drop_emitter, get_emitter
 from botex.core.review_preflight import preflight_review_scope, review_preflight_payload
 from botex.core.swarm_store import (
+    create_arena_session as _create_arena_session,
+)
+from botex.core.swarm_store import (
     create_channel as _create_channel,
 )
 from botex.core.swarm_store import (
+    extend_arena_session as _extend_arena_session,
+)
+from botex.core.swarm_store import (
     get_active_leases as _get_active_leases,
+)
+from botex.core.swarm_store import (
+    get_arena_session as _get_arena_session,
 )
 from botex.core.swarm_store import (
     get_bot as _get_bot,
@@ -119,6 +128,12 @@ from botex.core.swarm_store import (
 )
 from botex.core.swarm_store import (
     get_channels_brief_summary as _get_channels_brief_summary,
+)
+from botex.core.swarm_store import (
+    get_latest_arena_for_channel as _get_latest_arena_for_channel,
+)
+from botex.core.swarm_store import (
+    list_arena_turns as _list_arena_turns,
 )
 from botex.core.swarm_store import (
     list_bots as _list_bots,
@@ -134,6 +149,9 @@ from botex.core.swarm_store import (
 )
 from botex.core.swarm_store import (
     record_bot_domain_turn as _record_bot_domain_turn,
+)
+from botex.core.swarm_store import (
+    update_arena_session as _update_arena_session,
 )
 from botex.core.swarm_store import (
     upsert_host_lease as _upsert_host_lease,
@@ -2334,6 +2352,152 @@ async def swarm_channel_finalize(
     if "fallback_used" not in res and "fallback" in res:
         res = {**res, "fallback_used": bool(res["fallback"])}
     return mask_secrets_recursive(res)
+
+
+_ARENA_MCP_ACTIONS = {"start": "start", "status": "status", "cancel": "cancel", "extend": "extend"}
+
+
+def _arena_num(value: Any) -> Any:
+    """bool/non-numeric input -> None so swarm_store defaults apply."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def _arena_cloud_fanout(channel_id: str, session: dict[str, Any], *, tick: bool) -> None:
+    """Best-effort Cloud arena wake + WS fan-out; silent no-op outside the Cloud process."""
+    try:
+        from botex.server import server_cloud as cloud_gateway
+    except Exception:
+        return
+    try:
+        if tick:
+            cloud_gateway._spawn_arena_tick(channel_id)
+        cloud_gateway._broadcast_arena_update(session)
+    except Exception:
+        pass
+
+
+@mcp.tool()
+async def swarm_arena(
+    action: Annotated[str, Field(description="start|status|cancel|extend.")],
+    channel_id: Annotated[str, Field(description="Channel id.")],
+    objective: Annotated[str, Field(description="Immutable objective (start).")] = "",
+    participants: Annotated[list[str], Field(description="Slugs.")] = [],  # noqa: B006  # FastMCP JSON schema default
+    max_rounds: Annotated[int, Field(description="Round cap (<=5).")] = 3,
+    max_turns_per_agent: Annotated[int, Field(description="Turns per agent cap.")] = 3,
+    cooldown_s: Annotated[float, Field(description="Turn cooldown 2..60s.")] = 20.0,
+    wake_mode: Annotated[str, Field(description="round_robin|mention.")] = "round_robin",
+    budget_usd: Annotated[float, Field(description="USD cap; 0.0 = free-only.")] = 0.0,
+    delta_rounds: Annotated[int, Field(description="Extra rounds (extend).")] = 1,
+) -> dict[str, Any]:
+    """Manage a server-side autonomous Channel Arena session (start/status/cancel/extend)."""
+    clean_action = _ARENA_MCP_ACTIONS.get(str(action or "").strip().lower())
+    if clean_action is None:
+        return {"ok": False, "error": "INVALID_ACTION"}
+    clean_chan = str(channel_id or "")
+    # budget_usd=0.0 default is deliberate: never silently default to paid spend.
+    clean_budget = (
+        0.0
+        if isinstance(budget_usd, bool) or not isinstance(budget_usd, (int, float))
+        else float(budget_usd)
+    )
+    try:
+        if clean_action == "start":
+            res = await asyncio.to_thread(
+                _create_arena_session,
+                clean_chan,
+                str(objective or ""),
+                participants=[str(p) for p in participants]
+                if isinstance(participants, list)
+                else [],
+                max_rounds=_arena_num(max_rounds),
+                max_turns_per_agent=_arena_num(max_turns_per_agent),
+                cooldown_s=_arena_num(cooldown_s),
+                wake_mode=str(wake_mode or ""),
+                budget_usd=clean_budget,
+                created_by=sanitize_origin_claim(get_mcp_client_origin("botex")) or "mcp_client",
+            )
+            if not isinstance(res, dict) or res.get("ok") is not True:
+                err = res if isinstance(res, dict) else {}
+                return mask_secrets_recursive(
+                    {
+                        "ok": False,
+                        "error": str(err.get("error") or "ARENA_START_FAILED"),
+                        "channel_id": str(err.get("channel_id") or clean_chan),
+                    }
+                )
+            _arena_cloud_fanout(str(res.get("channel_id") or clean_chan), res, tick=True)
+            return mask_secrets_recursive(res)
+
+        session = await asyncio.to_thread(_get_latest_arena_for_channel, clean_chan)
+        if session is None:
+            return {"ok": False, "error": "ARENA_NOT_FOUND", "channel_id": clean_chan}
+        arena_id = str(session.get("arena_id") or "")
+
+        if clean_action == "status":
+            turns = await asyncio.to_thread(_list_arena_turns, arena_id)
+            return mask_secrets_recursive(
+                {
+                    "ok": True,
+                    "channel_id": str(session.get("channel_id") or clean_chan),
+                    "arena": session,
+                    "turns": turns,
+                    "count": len(turns),
+                }
+            )
+
+        if clean_action == "cancel":
+            if str(session.get("status") or "") != "running":
+                return mask_secrets_recursive(
+                    {
+                        "ok": False,
+                        "error": "ARENA_NOT_RUNNING",
+                        "arena_id": arena_id,
+                        "status": str(session.get("status") or ""),
+                    }
+                )
+            updated = await asyncio.to_thread(
+                _update_arena_session,
+                arena_id,
+                status="cancelled",
+                stop_reason="operator_cancelled",
+            )
+            arena = updated if isinstance(updated, dict) else session
+            _arena_cloud_fanout(str(session.get("channel_id") or clean_chan), arena, tick=False)
+            return mask_secrets_recursive({"ok": True, "arena": arena})
+
+        res = await asyncio.to_thread(
+            _extend_arena_session,
+            arena_id,
+            delta_rounds=_arena_num(delta_rounds),
+        )
+        if not isinstance(res, dict) or res.get("ok") is not True:
+            err = res if isinstance(res, dict) else {}
+            return mask_secrets_recursive(
+                {
+                    "ok": False,
+                    "error": str(err.get("error") or "ARENA_EXTEND_FAILED"),
+                    "arena_id": arena_id,
+                }
+            )
+        updated = await asyncio.to_thread(_get_arena_session, arena_id)
+        arena = updated if isinstance(updated, dict) else session
+        _arena_cloud_fanout(
+            str(session.get("channel_id") or clean_chan),
+            arena,
+            tick=str(arena.get("status") or "") == "running",
+        )
+        return mask_secrets_recursive(
+            {
+                "ok": True,
+                "arena": arena,
+                "max_rounds": res.get("max_rounds"),
+                "resumed": bool(res.get("resumed")),
+            }
+        )
+    except Exception as exc:
+        return {"ok": False, "error": coerce_text(mask_secrets(str(exc)))}
 
 
 @mcp.tool()
