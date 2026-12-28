@@ -2391,6 +2391,10 @@ async def swarm_arena(
     wake_mode: Annotated[str, Field(description="round_robin|mention.")] = "round_robin",
     budget_usd: Annotated[float, Field(description="USD cap; 0.0 = free-only.")] = 0.0,
     delta_rounds: Annotated[int, Field(description="Extra rounds (extend).")] = 1,
+    provider: Annotated[str, Field(description="Default provider (start).")] = "",
+    model: Annotated[str, Field(description="Default model (start).")] = "",
+    allow_non_zdr: Annotated[bool, Field(description="Relax ZDR gate.")] = False,
+    routing: Annotated[dict[str, Any], Field(description="Per-slug routing.")] = {},  # noqa: B006  # FastMCP JSON schema default
 ) -> dict[str, Any]:
     """Manage a server-side autonomous Channel Arena session (start/status/cancel/extend)."""
     clean_action = _ARENA_MCP_ACTIONS.get(str(action or "").strip().lower())
@@ -2409,19 +2413,45 @@ async def swarm_arena(
     )
     try:
         if clean_action == "start":
+            from botex.server.arena_routing import build_routing_input, validate_arena_routing
+
+            routing_dict, routing_err = build_routing_input(
+                routing=routing if isinstance(routing, dict) else {},
+                provider=str(provider or ""),
+                model=str(model or ""),
+                allow_non_zdr=allow_non_zdr is True,
+            )
+            if routing_err is not None or routing_dict is None:
+                return {"ok": False, "error": routing_err or "ARENA_ROUTING_CONFLICT"}
+            clean_parts = [str(p) for p in participants] if isinstance(participants, list) else []
+            verdict = await asyncio.to_thread(
+                validate_arena_routing,
+                routing_dict,
+                clean_parts,
+                budget_usd=clean_budget,
+                arena_cfg=load_config().get("arena") or {},
+            )
+            if not verdict.get("ok"):
+                return mask_secrets_recursive(
+                    {
+                        "ok": False,
+                        "error": str(verdict.get("error") or "ARENA_NO_PROVIDER"),
+                        "error_class": str(verdict.get("error_class") or ""),
+                        "channel_id": clean_chan,
+                    }
+                )
             res = await asyncio.to_thread(
                 _create_arena_session,
                 clean_chan,
                 str(objective or ""),
-                participants=[str(p) for p in participants]
-                if isinstance(participants, list)
-                else [],
+                participants=clean_parts,
                 max_rounds=_arena_num(max_rounds),
                 max_turns_per_agent=_arena_num(max_turns_per_agent),
                 cooldown_s=_arena_num(cooldown_s),
                 wake_mode=str(wake_mode or ""),
                 budget_usd=clean_budget,
                 created_by=sanitize_origin_claim(get_mcp_client_origin("botex")) or "mcp_client",
+                routing_json=json.dumps(routing_dict, ensure_ascii=False),
             )
             if not isinstance(res, dict) or res.get("ok") is not True:
                 err = dict(res) if isinstance(res, dict) else {}

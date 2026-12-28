@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,13 @@ def _stub_cloud_fanout(monkeypatch):
     return calls
 
 
+@pytest.fixture(autouse=True)
+def _stub_free_catalog(monkeypatch):
+    """Verify every model as catalog-free — free-only validation paths stay
+    hermetic (the offline catalog cache is environment-dependent)."""
+    monkeypatch.setattr(server_config, "_catalog_cost_class", lambda p, m: "free")
+
+
 def _create_channel(channel_id: str = "arena_mcp", participants=None) -> dict:
     return asyncio.run(
         botex_server.swarm_channel_create(
@@ -52,14 +60,34 @@ def _create_channel(channel_id: str = "arena_mcp", participants=None) -> dict:
 
 
 def _start(channel_id: str = "arena_mcp", **kwargs) -> dict:
-    args = {"objective": "reach a verdict", "participants": ["bot-a", "bot-b"]}
+    # Routed-Preflight: validation requires an explicit configured provider;
+    # budget_usd=0.5 keeps the paid-allowed path catalog-independent. Tests
+    # exercising the free-only invariant override both via kwargs.
+    args = {
+        "objective": "reach a verdict",
+        "participants": ["bot-a", "bot-b"],
+        "provider": "openrouter-free",
+        "model": "test-free-model",
+        "budget_usd": 0.5,
+    }
     args.update(kwargs)
     return asyncio.run(botex_server.swarm_arena("start", channel_id, **args))
 
 
 def test_start_creates_running_session_with_free_only_budget_default(_stub_cloud_fanout):
+    # Free-only validation passes via the autouse hermetic catalog stub.
     assert _create_channel()["ok"] is True
-    res = _start()
+    # Call the tool directly with NO budget_usd — the true default path.
+    res = asyncio.run(
+        botex_server.swarm_arena(
+            "start",
+            "arena_mcp",
+            objective="reach a verdict",
+            participants=["bot-a", "bot-b"],
+            provider="openrouter-free",
+            model="test-free-model",
+        )
+    )
     assert res["ok"] is True, res
     assert res["status"] == "running"
     # Plan 153 hard invariant: never silently default to paid spend.
@@ -228,3 +256,119 @@ def test_extend_resumes_session_completed_at_round_cap():
     assert res["resumed"] is True
     assert res["arena"]["status"] == "running"
     assert res["max_rounds"] == 4
+
+
+# ---------------------------------------------------------------------------
+# Routed-Preflight MCP surface (schema v13)
+# ---------------------------------------------------------------------------
+
+
+def test_start_zero_param_rejected_no_provider():
+    assert _create_channel()["ok"] is True
+    res = asyncio.run(
+        botex_server.swarm_arena(
+            "start",
+            "arena_mcp",
+            objective="reach a verdict",
+            participants=["bot-a", "bot-b"],
+            budget_usd=0.5,
+        )
+    )
+    assert res["ok"] is False
+    assert res["error"] == "ARENA_NO_PROVIDER"
+    assert res["error_class"] == "config"
+
+
+def test_start_routing_conflict_rejected():
+    assert _create_channel()["ok"] is True
+    res = _start(
+        routing={"default": {"provider": "google"}},
+    )
+    # _start already passes provider="openrouter-free" top-level — combining
+    # it with routing.default must conflict.
+    assert res["ok"] is False
+    assert res["error"] == "ARENA_ROUTING_CONFLICT"
+
+
+def test_start_per_participant_routing_persisted():
+    assert _create_channel()["ok"] is True
+    res = asyncio.run(
+        botex_server.swarm_arena(
+            "start",
+            "arena_mcp",
+            objective="reach a verdict",
+            participants=["bot-a", "bot-b"],
+            budget_usd=0.5,
+            routing={
+                "default": {"provider": "openrouter-free"},
+                "participants": {"bot-b": {"provider": "nvidia"}},
+            },
+        )
+    )
+    assert res["ok"] is True, res
+    assert res["routing"]["default"]["provider"] == "openrouter-free"
+    assert res["routing"]["participants"]["bot-b"]["provider"] == "nvidia"
+
+
+def test_start_unknown_participant_route_rejected():
+    assert _create_channel()["ok"] is True
+    res = asyncio.run(
+        botex_server.swarm_arena(
+            "start",
+            "arena_mcp",
+            objective="reach a verdict",
+            participants=["bot-a", "bot-b"],
+            budget_usd=0.5,
+            routing={
+                "default": {"provider": "openrouter-free"},
+                "participants": {"ghost": {"provider": "nvidia"}},
+            },
+        )
+    )
+    assert res["ok"] is False
+    assert res["error"] == "ARENA_UNKNOWN_PARTICIPANT_ROUTE"
+
+
+def test_start_unconfigured_provider_rejected():
+    assert _create_channel()["ok"] is True
+    res = _start(provider="no-such-provider-xyz")
+    assert res["ok"] is False
+    assert res["error"] == "ARENA_PROVIDER_UNCONFIGURED"
+    assert res["error_class"] == "config"
+
+
+def test_start_uses_server_config_fallback_when_caller_omits_routing(monkeypatch):
+    """MCP validation must honor the same arena_cfg fallback dispatch uses —
+    a server-configured arena.provider makes zero-param starts legal."""
+    assert _create_channel()["ok"] is True
+    real_load = botex_server.load_config
+
+    def _patched():
+        cfg = dict(real_load())
+        cfg["arena"] = {"provider": "openrouter-free"}
+        return cfg
+
+    monkeypatch.setattr(botex_server, "load_config", _patched)
+    res = asyncio.run(
+        botex_server.swarm_arena(
+            "start",
+            "arena_mcp",
+            objective="reach a verdict",
+            participants=["bot-a", "bot-b"],
+            budget_usd=0.5,
+        )
+    )
+    assert res["ok"] is True, res
+    # Routing stays caller-empty; the server fallback resolves at dispatch.
+    conn = swarm_store.get_swarm_store_conn()
+    row = conn.execute(
+        "SELECT routing_json FROM arena_sessions WHERE arena_id = ?;",
+        (res["arena_id"],),
+    ).fetchone()
+    assert row is not None
+    # Canonical form keeps the ZDR gate explicit (audit trail); no caller
+    # routes are persisted when none were given.
+    persisted = json.loads(row["routing_json"])
+    assert persisted == {"allow_non_zdr": False}
+    assert "default" not in persisted
+    assert "participants" not in persisted

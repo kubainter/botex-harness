@@ -106,7 +106,7 @@ __all__ = [
     "extend_arena_session",
 ]
 
-SWARM_SCHEMA_VERSION = 12
+SWARM_SCHEMA_VERSION = 13
 
 
 # server/skills stay lazy-imported: core must not hard-depend on upper layers
@@ -484,6 +484,17 @@ def migrate_swarm_store(conn: sqlite3.Connection) -> None:
     if current < 12:
         conn.executescript(_SCHEMA_V12_SQL)
         conn.execute("PRAGMA user_version = 12;")
+        conn.commit()
+    if current < 13:
+        arena_cols = {
+            str(r["name"] if isinstance(r, sqlite3.Row) else r[1])
+            for r in conn.execute("PRAGMA table_info(arena_sessions);").fetchall()
+        }
+        if "routing_json" not in arena_cols:
+            conn.execute(
+                "ALTER TABLE arena_sessions ADD COLUMN routing_json TEXT NOT NULL DEFAULT '{}';"
+            )
+        conn.execute("PRAGMA user_version = 13;")
         conn.commit()
 
 
@@ -3057,6 +3068,8 @@ _VALID_ARENA_STOP_REASONS: Dict[str, str] = {
     "budget_exhausted": "budget_exhausted",
     "provider_failures": "provider_failures",
     "no_eligible_speaker": "no_eligible_speaker",
+    "misconfigured": "misconfigured",
+    "policy_blocked": "policy_blocked",
 }
 _VALID_ARENA_WAKE_MODES: Dict[str, str] = {
     "round_robin": "round_robin",
@@ -3070,9 +3083,21 @@ _VALID_ARENA_TURN_STATUSES: Dict[str, str] = {
 }
 
 
+def _parse_routing(raw: Any) -> dict:
+    """Parse ``routing_json`` into a plain dict; corrupt/missing -> ``{}``."""
+    if isinstance(raw, dict):
+        return dict(raw)
+    try:
+        parsed = json.loads(str(raw or "{}"))
+    except (TypeError, ValueError):
+        return {}
+    return dict(parsed) if isinstance(parsed, dict) else {}
+
+
 def _arena_row_dict(row: sqlite3.Row) -> dict:
     item = dict(row)
     item["participants"] = _parse_participants(item.get("participants_json"))
+    item["routing"] = _parse_routing(item.get("routing_json"))
     return item
 
 
@@ -3091,6 +3116,7 @@ def create_arena_session(
     wake_mode: str = "round_robin",
     budget_usd: Optional[float] = None,
     created_by: str = "",
+    routing_json: Optional[str] = None,
     db_path: Optional[Path] = None,
 ) -> dict:
     """Create a ``running`` arena session on an open channel (one per channel).
@@ -3098,7 +3124,10 @@ def create_arena_session(
     Config bounds are clamped, never silently widened: ``max_rounds`` 1..5,
     ``max_turns_per_agent`` 1..10, ``cooldown_s`` 2..60. ``budget_usd`` must be
     a non-negative number. A second ``running`` session on the same channel is
-    refused atomically with ``ARENA_ALREADY_RUNNING``.
+    refused atomically with ``ARENA_ALREADY_RUNNING``. ``routing_json`` is the
+    canonical provider/model routing payload (schema v13) — semantic validation
+    is the server layer's job; the store only enforces parseable-json-object
+    shape plus a size cap.
     """
     clean_chan = sanitize_identifier(str(channel_id or ""))
     if not clean_chan:
@@ -3138,11 +3167,23 @@ def create_arena_session(
     if (
         isinstance(budget_usd, bool)
         or not isinstance(budget_usd, (int, float))
+        or not math.isfinite(float(budget_usd))
         or float(budget_usd) < 0.0
     ) and budget_usd is not None:
         return {"ok": False, "error": "INVALID_BUDGET"}
     clean_budget = _ARENA_DEFAULT_BUDGET_USD if budget_usd is None else float(budget_usd)
     clean_creator = sanitize_origin_claim(str(created_by or ""))
+    clean_routing = "{}"
+    if routing_json is not None:
+        parsed_routing = _parse_routing(routing_json)
+        if not parsed_routing and str(routing_json or "").strip() not in ("", "{}"):
+            return {"ok": False, "error": "INVALID_ROUTING"}
+        clean_routing = json.dumps(parsed_routing, ensure_ascii=False)
+        # Silent truncation here would corrupt the JSON (unparseable on read,
+        # so the validated routing silently degrades to `{}` at dispatch) —
+        # refuse oversized payloads instead of persisting a divergent copy.
+        if len(clean_routing) > 4096:
+            return {"ok": False, "error": "ROUTING_TOO_LARGE"}
     participants_json = json.dumps(clean_participants, ensure_ascii=False)
     arena_id = "ar_" + uuid.uuid4().hex
     now_iso = _utc_now_iso()
@@ -3178,9 +3219,9 @@ def create_arena_session(
                 " (arena_id, channel_id, objective, participants_json, status,"
                 "  current_round, max_rounds, max_turns_per_agent, cooldown_s,"
                 "  wake_mode, budget_usd, spent_usd, last_cursor_seq, stop_reason,"
-                "  consecutive_failures, created_by, created_at, updated_at)"
+                "  consecutive_failures, created_by, routing_json, created_at, updated_at)"
                 " VALUES (?, ?, ?, ?, 'running', 0, ?, ?, ?, ?, ?, 0.0, 0,"
-                " 'none', 0, ?, ?, ?);",
+                " 'none', 0, ?, ?, ?, ?);",
                 (
                     arena_id,
                     clean_chan,
@@ -3192,6 +3233,7 @@ def create_arena_session(
                     clean_wake,
                     clean_budget,
                     clean_creator,
+                    clean_routing,
                     now_iso,
                     now_iso,
                 ),
@@ -3219,6 +3261,7 @@ def create_arena_session(
         "stop_reason": "none",
         "consecutive_failures": 0,
         "created_by": clean_creator,
+        "routing": json.loads(clean_routing),
         "created_at": now_iso,
         "updated_at": now_iso,
     }
