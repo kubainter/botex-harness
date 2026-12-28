@@ -1905,7 +1905,8 @@ async def find_graph_health(
     scope: Annotated[str, Field(description="local|global|all.")] = "local",
 ) -> dict[str, Any]:
     """Audit Memory Vault graph integrity (broken links, orphan notes, cycles)."""
-    return _find_graph_health(
+    return await asyncio.to_thread(
+        _find_graph_health,
         workspace_dir=resolve_workspace(workspace_dir),
         scope=scope,
     )

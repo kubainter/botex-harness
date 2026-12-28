@@ -1149,6 +1149,59 @@ def test_generic_ollama_fetch_catalog_falls_back_to_llama_server_port():
         _LOCAL_LLM_BASE_URL_RESOLVED.clear()
 
 
+def test_local_llm_base_url_cache_invalidation_and_ttl():
+    """Local LLM endpoint cache clears on explicit invalidation and TTL expiry."""
+    from botex.providers.providers import (
+        LOCAL_LLM_BASE_URL_TTL_S,
+        _LOCAL_LLM_BASE_URL_RESOLVED,
+        _LOCAL_LLM_BASE_URL_TS,
+        invalidate_local_llm_base_url,
+        resolve_local_llm_base_url,
+    )
+
+    _LOCAL_LLM_BASE_URL_RESOLVED.clear()
+    _LOCAL_LLM_BASE_URL_TS.clear()
+
+    calls: list[str] = []
+
+    class _Resp:
+        status_code = 200
+
+    class _Client:
+        def get(self, url, timeout=None):
+            calls.append(url)
+            if url.startswith("http://127.0.0.1:8080/v1/models"):
+                return _Resp()
+            raise OSError("refused")
+
+    cfg = {"base_url": "http://127.0.0.1:11434/v1"}
+    try:
+        with patch("botex.providers.http_pool.get_sync_client", return_value=_Client()):
+            r1 = resolve_local_llm_base_url("ollama", cfg)
+            assert r1["base_url"] == "http://127.0.0.1:8080/v1"
+            first_count = len(calls)
+
+            # Warm cache: no extra HTTP probe.
+            r2 = resolve_local_llm_base_url("ollama", cfg)
+            assert r2["base_url"] == "http://127.0.0.1:8080/v1"
+            assert len(calls) == first_count
+
+            # Explicit invalidation forces re-probe.
+            invalidate_local_llm_base_url("ollama", cfg)
+            resolve_local_llm_base_url("ollama", cfg)
+            assert len(calls) > first_count
+            after_inv = len(calls)
+
+            # Expired TTL forces re-probe.
+            key = ("ollama", "http://127.0.0.1:11434/v1")
+            _LOCAL_LLM_BASE_URL_TS[key] -= LOCAL_LLM_BASE_URL_TTL_S + 1.0
+            resolve_local_llm_base_url("ollama", cfg)
+            assert len(calls) > after_inv
+    finally:
+        _LOCAL_LLM_BASE_URL_RESOLVED.clear()
+        _LOCAL_LLM_BASE_URL_TS.clear()
+
+
 def test_resolve_model_for_openai_client_fails_open_on_list_error():
     """/models failure must return the requested id unchanged (fail-open) —
     a wobbly local server must never block task start."""

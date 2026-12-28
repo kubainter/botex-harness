@@ -50,6 +50,7 @@ def _write_memory(
     status: str = "active",
     tags: list[str] | None = None,
     origin: str = "",
+    project: str = "",
     mtime: float | None = None,
 ) -> Path:
     mem_dir = ws / ".botex" / "memory"
@@ -65,6 +66,8 @@ def _write_memory(
     ]
     if origin:
         lines.append(f"origin: {origin}")
+    if project:
+        lines.append(f"project: {project}")
     lines.extend(["---", "", body, ""])
     p = mem_dir / f"{memory_id}.md"
     p.write_text("\n".join(lines), encoding="utf-8")
@@ -374,3 +377,142 @@ def test_refresh_queue_progress_tracks_status_change_and_edit_once(
         )["metrics"]["queue_processed_per_day"][t1.date().isoformat()]
         == 2
     )
+
+
+def test_project_isolation_and_empty_project_requires_tag_path(tmp_path: Path, monkeypatch) -> None:
+    _isolate_local_only(monkeypatch, tmp_path)
+    _write_memory(
+        tmp_path,
+        "mem_other_proj",
+        title="Other project note",
+        body="Mentions botex/server/chat.py explicitly.",
+        project="witcher3",
+    )
+    _write_memory(
+        tmp_path,
+        "mem_botex_proj",
+        title="Botex note",
+        body="Mentions botex/server/chat.py explicitly.",
+        project="botex",
+    )
+    _write_memory(
+        tmp_path,
+        "mem_empty_no_tag",
+        title="Unassigned no tag",
+        body="Mentions botex/server/chat.py without path tag.",
+    )
+    _write_memory(
+        tmp_path,
+        "mem_empty_tagged",
+        title="Unassigned tagged",
+        body="General server quirk.",
+        tags=["path:botex/server"],
+    )
+
+    entries = mr.scan_memory_implications(str(tmp_path), ["botex/server/chat.py"], project="botex")
+    assert {e["memory_id"] for e in entries} == {"mem_botex_proj", "mem_empty_tagged"}
+
+
+def test_decision_and_context_require_explicit_tag_path(tmp_path: Path, monkeypatch) -> None:
+    _isolate_local_only(monkeypatch, tmp_path)
+    _write_memory(
+        tmp_path,
+        "mem_dec_tagged",
+        title="Decision with path tag",
+        body="Keep strict check.",
+        kind="decision",
+        tags=["path:botex/server/chat.py"],
+    )
+    _write_memory(
+        tmp_path,
+        "mem_dec_untagged",
+        title="Decision without path tag",
+        body="Mentions botex/server/chat.py in prose only.",
+        kind="decision",
+    )
+    _write_memory(
+        tmp_path,
+        "mem_ctx_tagged",
+        title="Context with path tag",
+        body="Context note.",
+        kind="context",
+        tags=["path:botex/server"],
+    )
+    _write_memory(
+        tmp_path,
+        "mem_ctx_untagged",
+        title="Context without path tag",
+        body="Mentions botex/server/chat.py in prose only.",
+        kind="context",
+    )
+
+    entries = mr.scan_memory_implications(str(tmp_path), ["botex/server/chat.py"])
+    assert {e["memory_id"] for e in entries} == {"mem_dec_tagged", "mem_ctx_tagged"}
+
+
+def test_generic_basename_suppressed_and_unrelated_test_does_not_escalate(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _isolate_local_only(monkeypatch, tmp_path)
+    _write_memory(
+        tmp_path,
+        "mem_generic",
+        title="Config quirk",
+        body="Check config.py defaults.",
+    )
+    _write_memory(
+        tmp_path,
+        "mem_specific",
+        title="Specific chat quirk",
+        body="botex/server/chat.py returned 413 once.",
+    )
+
+    entries = mr.scan_memory_implications(
+        str(tmp_path),
+        ["botex/server/config.py", "botex/server/chat.py", "tests/test_unrelated_module.py"],
+    )
+    by_id = {e["memory_id"]: e for e in entries}
+    assert "mem_generic" not in by_id
+    assert by_id["mem_specific"]["classification"] == "needs_review"
+
+
+def test_dedup_pending_across_deploy_windows_preserves_due_at(tmp_path: Path, monkeypatch) -> None:
+    _isolate_local_only(monkeypatch, tmp_path)
+    _write_memory(
+        tmp_path,
+        "mem_repeat",
+        title="Repeated hit",
+        body="Issue in botex/server/chat.py and botex/server/ws.py",
+    )
+
+    t0 = datetime(2026, 12, 14, 18, 0, tzinfo=timezone.utc)
+    t1 = t0 + timedelta(hours=24)
+
+    monkeypatch.setattr(
+        mr, "collect_semantic_changed_files", lambda ws, b, h: ["botex/server/chat.py"]
+    )
+    r1 = mr.reconcile_deploy_memory(str(tmp_path), "aaa1111", "bbb2222", now=t0)
+    assert r1["entries_added"] == 1
+
+    monkeypatch.setattr(
+        mr,
+        "collect_semantic_changed_files",
+        lambda ws, b, h: ["botex/server/ws.py", "tests/test_ws.py"],
+    )
+    r2 = mr.reconcile_deploy_memory(str(tmp_path), "bbb2222", "ccc3333", now=t1)
+    assert r2["entries_added"] == 0
+    assert r2["entries_updated"] == 1
+    assert r2["pending_count"] == 1
+
+    q = mr.load_queue(str(tmp_path))
+    assert len(q["entries"]) == 1
+    entry = q["entries"][0]
+    assert entry["created_at"] == t0.isoformat()
+    assert entry["due_at"] == (t0 + timedelta(hours=72)).isoformat()
+    assert entry["last_seen_at"] == t1.isoformat()
+    assert entry["classification"] == "probably_stale"
+    assert "test_evidence" in entry["reason_codes"]
+    assert set(entry["evidence_files"]) == {
+        "botex/server/chat.py",
+        "botex/server/ws.py",
+    }

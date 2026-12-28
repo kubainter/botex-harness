@@ -303,6 +303,55 @@ def test_run_ops_sentinel_no_deploy_window_skips_reconciliation(
     assert "memory_reconciliation: pending=0 added=0 overdue=0 state=skipped" in md
 
 
+def test_run_ops_sentinel_skipped_window_surfaces_persisted_queue_counts(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv("BOTEX_DEPLOY_PREV_SHA", raising=False)
+    monkeypatch.delenv("BOTEX_DEPLOY_HEAD_SHA", raising=False)
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_deploy_drift",
+        lambda ws: {"ok": True, "in_sync": True, "head": "abc1234", "origin_main": "abc1234"},
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_providers_and_recent_errors",
+        lambda cfg=None: {
+            "configured_providers": ["groq"],
+            "missing_auth_providers": [],
+            "window_hours": 12.0,
+            "recent_runs": 0,
+            "recent_errors_by_provider": {},
+            "recent_failure_kinds": {},
+        },
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_journal_errors",
+        lambda: {"available": False, "error_count": 0, "samples": []},
+    )
+    monkeypatch.setattr(
+        "botex.ops.memory_reconciliation.load_queue",
+        lambda ws: {
+            "metrics": {"pending_count": 42, "overdue_count": 7, "dropped_count": 3},
+            "entries": [],
+        },
+    )
+    db_path = tmp_path / "swarm.db"
+    res = run_ops_sentinel(
+        workspace_dir=str(tmp_path),
+        db_path=db_path,
+        save_to_vault=False,
+        refresh_brief=True,
+    )
+    assert res["memory_reconciliation"]["state"] == "skipped"
+    assert res["memory_reconciliation"]["pending_count"] == 42
+    assert res["memory_reconciliation"]["overdue_count"] == 7
+    assert res["memory_reconciliation"]["dropped_count"] == 3
+    md = build_sentinel_status_markdown(res)
+    assert "memory_reconciliation: pending=42 added=0 overdue=7 state=skipped" in md
+    brief = get_bot_brief(OPS_SENTINEL_SLUG, db_path=db_path)
+    assert brief is not None
+    assert "pending=42 added=0 overdue=7 state=skipped" in brief["content"]
+
+
 def test_run_ops_sentinel_reports_compact_reconciliation_and_no_body(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -329,7 +378,7 @@ def test_run_ops_sentinel_reports_compact_reconciliation_and_no_body(
     )
     monkeypatch.setattr(
         "botex.ops.memory_reconciliation.reconcile_deploy_memory",
-        lambda ws, b, h: {
+        lambda ws, b, h, project="": {
             "ok": True,
             "entries_added": 2,
             "entries_updated": 0,

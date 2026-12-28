@@ -748,6 +748,19 @@ async def _tier1_flow_impl(
         request_cfg = tcfg
         if verdict is None:
             if not await asyncio.to_thread(_probe_tcp, native_base, OLLAMA_TCP_PROBE_TIMEOUT_S):
+                try:
+                    from botex.providers.providers import invalidate_local_llm_base_url
+
+                    raw_cfg_url = (
+                        (os.environ.get("OLLAMA_HOST") or DEFAULT_OLLAMA_URL).strip().rstrip("/")
+                    )
+                    if "://" not in raw_cfg_url:
+                        raw_cfg_url = f"http://{raw_cfg_url}"
+                    if not raw_cfg_url.endswith("/v1"):
+                        raw_cfg_url = f"{raw_cfg_url}/v1"
+                    invalidate_local_llm_base_url("ollama", {"base_url": raw_cfg_url})
+                except Exception as exc:
+                    logger.debug("local LLM cache invalidation failed: %s", type(exc).__name__)
                 _mark_tier_down(name)
                 rec(ST_UNAVAILABLE)
                 return None

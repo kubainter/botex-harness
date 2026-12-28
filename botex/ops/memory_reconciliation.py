@@ -47,6 +47,21 @@ _PRIORITY_ORDER: Dict[str, int] = {
 _PROTECTED_TAGS = frozenset({"frozen", "human-curated", "operator", "curator"})
 _PROTECTED_ORIGINS = frozenset({"human", "human-curated", "operator", "curator"})
 _ACTIVE_STATUSES = frozenset({"active", "candidate"})
+_SCANNABLE_KINDS = frozenset({"lesson", "decision", "context"})
+_GENERIC_BASENAMES = frozenset(
+    {
+        "index.ts",
+        "index.js",
+        "index.py",
+        "utils.py",
+        "config.py",
+        "types.ts",
+        "server.py",
+        "readme.md",
+        "main.py",
+        "__init__.py",
+    }
+)
 
 _NOISE_PREFIXES = (
     ".botex/",
@@ -240,6 +255,9 @@ def _match_memory_to_files(
     haystack_low: str,
     tags_low: List[str],
     changed_files: List[str],
+    *,
+    allow_basename: bool = True,
+    tag_path_only: bool = False,
 ) -> Tuple[List[str], List[str]]:
     """Return (evidence_files, reason_codes) for direct path/basename/tag matches."""
     path_prefixes = [
@@ -254,16 +272,17 @@ def _match_memory_to_files(
         rel_low = _norm_path(rel).lower()
         matched = False
 
-        if rel_low in haystack_low:
-            matched = True
-            reasons.add("path_match")
-        else:
-            basename = rel_low.rsplit("/", 1)[-1]
-            if len(basename) >= 5:
-                pat = r"(?<![\w.-])" + re.escape(basename) + r"(?![\w.-])"
-                if re.search(pat, haystack_low):
-                    matched = True
-                    reasons.add("basename_match")
+        if not tag_path_only:
+            if rel_low in haystack_low:
+                matched = True
+                reasons.add("path_match")
+            elif allow_basename:
+                basename = rel_low.rsplit("/", 1)[-1]
+                if len(basename) >= 5 and basename not in _GENERIC_BASENAMES:
+                    pat = r"(?<![\w.-])" + re.escape(basename) + r"(?![\w.-])"
+                    if re.search(pat, haystack_low):
+                        matched = True
+                        reasons.add("basename_match")
 
         for prefix in path_prefixes:
             if prefix and (rel_low == prefix or rel_low.startswith(prefix + "/")):
@@ -277,6 +296,32 @@ def _match_memory_to_files(
     return evidence, sorted(reasons)
 
 
+def _has_paired_test_evidence(evidence_files: List[str], changed_files: List[str]) -> bool:
+    """True when matched evidence includes impl+test or a test sharing an impl module stem."""
+    ev_impl = [p for p in evidence_files if not _is_test_path(p)]
+    ev_test = [p for p in evidence_files if _is_test_path(p)]
+    if ev_impl and ev_test:
+        return True
+    if not ev_impl:
+        return False
+    test_stems = [Path(_norm_path(p)).stem.lower() for p in changed_files if _is_test_path(p)]
+    if not test_stems:
+        return False
+    for impl in ev_impl:
+        stem = Path(_norm_path(impl)).stem.lower()
+        if not stem:
+            continue
+        for t_stem in test_stems:
+            if (
+                t_stem == f"test_{stem}"
+                or t_stem.startswith(f"test_{stem}_")
+                or t_stem == f"{stem}_test"
+                or t_stem.endswith(f"_{stem}_test")
+            ):
+                return True
+    return False
+
+
 def _stable_queue_id(memory_id: str, base_sha: str, head_sha: str) -> str:
     digest = hashlib.sha256(f"{memory_id}|{base_sha}|{head_sha}".encode("utf-8")).hexdigest()
     return f"mq_{digest[:12]}"
@@ -286,9 +331,10 @@ def scan_memory_implications(
     workspace_dir: str,
     changed_files: list[str],
     *,
+    project: str = "",
     now: Optional[datetime] = None,
 ) -> list[dict]:
-    """Scan active/candidate lessons for direct matches against changed_files."""
+    """Scan active/candidate notes for direct matches against changed_files."""
     clean_files = sorted(
         {_norm_path(p) for p in (changed_files or []) if str(p).strip() and not _is_noise_path(p)}
     )
@@ -298,10 +344,9 @@ def scan_memory_implications(
     ref_now = _utc_now(now)
     created_at = ref_now.isoformat()
     due_at = (ref_now + timedelta(hours=QUEUE_SLA_HOURS)).isoformat()
-
-    has_impl = any(not _is_test_path(p) for p in clean_files)
-    has_test = any(_is_test_path(p) for p in clean_files)
-    has_impl_and_test = has_impl and has_test
+    target_project = _memory._normalize_project_slug(project) if str(project or "").strip() else ""
+    if target_project == "_unassigned":
+        target_project = ""
 
     entries: List[Dict[str, Any]] = []
     seen_paths: set[str] = set()
@@ -337,7 +382,7 @@ def scan_memory_implications(
                 continue
 
             kind = str(meta.get("kind") or "").strip().lower()
-            if kind != "lesson":
+            if kind not in _SCANNABLE_KINDS:
                 continue
 
             status = str(meta.get("status") or "active").strip().lower()
@@ -353,20 +398,47 @@ def scan_memory_implications(
             if any(t in _PROTECTED_TAGS for t in tags_low):
                 continue
 
+            scope_bindings = _extract_scope_bindings(tags)
+            tag_path_only = kind in {"decision", "context"}
+            if target_project:
+                raw_note_proj = meta.get("project")
+                note_proj = (
+                    _memory._normalize_project_slug(str(raw_note_proj))
+                    if str(raw_note_proj or "").strip()
+                    else ""
+                )
+                if note_proj == "_unassigned":
+                    note_proj = ""
+                ws_bind = (
+                    _memory._normalize_project_slug(scope_bindings["workspace"])
+                    if scope_bindings["workspace"]
+                    else ""
+                )
+                edge_bind = scope_bindings["edge"].strip().lower()
+                explicit_binding = ws_bind == target_project or (
+                    bool(edge_bind) and target_project in edge_bind
+                )
+                if note_proj and note_proj != target_project and not explicit_binding:
+                    continue
+                if not note_proj and not explicit_binding:
+                    tag_path_only = True
+
             haystack = f"{title}\n{body or ''}"
             evidence_files, reason_codes = _match_memory_to_files(
                 haystack.lower(),
                 tags_low,
                 clean_files,
+                allow_basename=not tag_path_only,
+                tag_path_only=tag_path_only,
             )
             if not evidence_files:
                 continue
 
             is_broad = bool(_BROAD_CLAIM_RE.search(haystack))
-            scope_bindings = _extract_scope_bindings(tags)
             scope_str = str(scope or "local")
+            direct_match = ("path_match" in reason_codes) or ("tag_path_match" in reason_codes)
 
-            if has_impl_and_test:
+            if direct_match and _has_paired_test_evidence(evidence_files, clean_files):
                 classification = "probably_stale"
                 if "test_evidence" not in reason_codes:
                     reason_codes.append("test_evidence")
@@ -391,6 +463,7 @@ def scan_memory_implications(
                     "status": "pending",
                     "owner": QUEUE_OWNER,
                     "created_at": created_at,
+                    "last_seen_at": created_at,
                     "due_at": due_at,
                     "processed_at": None,
                 }
@@ -610,6 +683,7 @@ def reconcile_deploy_memory(
     base_sha: str = "",
     head_sha: str = "",
     *,
+    project: str = "",
     now: Optional[datetime] = None,
 ) -> dict:
     """Run deterministic post-deploy memory reconciliation and update the queue."""
@@ -646,7 +720,9 @@ def reconcile_deploy_memory(
         }
 
     try:
-        candidates = scan_memory_implications(workspace_dir, changed_files, now=ref_now)
+        candidates = scan_memory_implications(
+            workspace_dir, changed_files, project=project, now=ref_now
+        )
     except Exception as exc:
         return {
             "ok": False,
@@ -656,34 +732,52 @@ def reconcile_deploy_memory(
             "error": mask_secrets(str(exc))[:220],
         }
 
-    by_id: Dict[str, Dict[str, Any]] = {
-        str(e.get("queue_id")): e for e in queue.get("entries") or [] if e.get("queue_id")
+    # Deduplicate active pending rows strictly by memory_id so SLA clocks
+    # (created_at / due_at) cannot reset or duplicate across deploy windows.
+    pending_by_mid: Dict[str, Dict[str, Any]] = {
+        str(e.get("memory_id")): e
+        for e in queue.get("entries") or []
+        if e.get("status") == "pending" and e.get("memory_id")
     }
     added = 0
     updated = 0
     base = str(base_sha).strip()
     head = str(head_sha).strip()
+    now_iso = ref_now.isoformat()
 
     for cand in candidates:
-        qid = _stable_queue_id(str(cand["memory_id"]), base, head)
-        cand["queue_id"] = qid
-        existing = by_id.get(qid)
+        mid = str(cand["memory_id"])
+        existing = pending_by_mid.get(mid)
         if existing is None:
+            cand["queue_id"] = _stable_queue_id(mid, base, head)
+            cand["last_seen_at"] = now_iso
             queue["entries"].append(cand)
-            by_id[qid] = cand
+            pending_by_mid[mid] = cand
             added += 1
-        elif existing.get("status") == "pending":
+        else:
+            old_cls = str(existing.get("classification") or "needs_review")
+            new_cls = str(cand["classification"])
+            best_cls = (
+                new_cls
+                if _PRIORITY_ORDER.get(new_cls, 9) < _PRIORITY_ORDER.get(old_cls, 9)
+                else old_cls
+            )
+            merged_evidence = sorted(
+                set(existing.get("evidence_files") or []).union(cand["evidence_files"])
+            )
+            merged_reasons = sorted(
+                set(existing.get("reason_codes") or []).union(cand["reason_codes"])
+            )
             existing.update(
                 {
                     "title": cand["title"],
-                    "classification": cand["classification"],
-                    "reason_codes": cand["reason_codes"],
-                    "evidence_files": cand["evidence_files"],
+                    "classification": best_cls,
+                    "reason_codes": merged_reasons,
+                    "evidence_files": merged_evidence,
                     "memory_tags": cand["memory_tags"],
                     "memory_scope": cand["memory_scope"],
                     "scope_bindings": cand["scope_bindings"],
-                    "created_at": cand["created_at"],
-                    "due_at": cand["due_at"],
+                    "last_seen_at": now_iso,
                 }
             )
             updated += 1
