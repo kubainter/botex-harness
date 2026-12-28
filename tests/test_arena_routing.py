@@ -858,6 +858,7 @@ def test_validation_detail_carries_speaker_route_and_reason():
     assert "ARENA_PAID_PROVIDER_DISALLOWED" in detail
     assert "catalog-free" in detail
 
+
 def test_validation_detail_strips_control_characters():
     """Review PR283 H1: a crafted provider/model name must not smuggle ANSI
     escapes or newline log-forgery into the persisted operator-facing detail."""
@@ -871,4 +872,3 @@ def test_validation_detail_strips_control_characters():
     detail = verdict.get("detail") or ""
     assert "\x1b" not in detail and "\n" not in detail
     assert "bad[31m-provider" in detail
-
