@@ -164,3 +164,50 @@ def test_explicit_paid_budget_is_respected():
     res = _start(budget_usd=0.25)
     assert res["ok"] is True
     assert float(res["budget_usd"]) == 0.25
+
+
+def test_start_on_closed_channel_returns_channel_closed():
+    assert _create_channel()["ok"] is True
+    conn = swarm_store.get_swarm_store_conn()
+    conn.execute("UPDATE channels SET status = 'closed' WHERE channel_id = 'arena_mcp';")
+    conn.commit()
+
+    res = _start()
+    assert res["ok"] is False
+    assert res["error"] == "CHANNEL_CLOSED"
+
+
+def test_negative_budget_rejected_as_invalid_budget():
+    assert _create_channel()["ok"] is True
+    res = _start(budget_usd=-5.0)
+    assert res["ok"] is False
+    assert res["error"] == "INVALID_BUDGET"
+
+
+def test_duplicate_start_failure_preserves_arena_id():
+    assert _create_channel()["ok"] is True
+    first = _start()
+    assert first["ok"] is True
+    dup = _start()
+    assert dup["ok"] is False
+    assert dup["error"] == "ARENA_ALREADY_RUNNING"
+    assert dup.get("arena_id") == first["arena_id"]
+
+
+def test_extend_resumes_session_completed_at_round_cap():
+    assert _create_channel()["ok"] is True
+    started = _start()
+    assert started["ok"] is True
+    conn = swarm_store.get_swarm_store_conn()
+    conn.execute(
+        "UPDATE arena_sessions SET status = 'completed', stop_reason = 'max_rounds'"
+        " WHERE arena_id = ?;",
+        (started["arena_id"],),
+    )
+    conn.commit()
+
+    res = asyncio.run(botex_server.swarm_arena("extend", "arena_mcp", delta_rounds=1))
+    assert res["ok"] is True
+    assert res["resumed"] is True
+    assert res["arena"]["status"] == "running"
+    assert res["max_rounds"] == 4

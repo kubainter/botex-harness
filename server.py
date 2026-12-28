@@ -2419,14 +2419,11 @@ async def swarm_arena(
                 created_by=sanitize_origin_claim(get_mcp_client_origin("botex")) or "mcp_client",
             )
             if not isinstance(res, dict) or res.get("ok") is not True:
-                err = res if isinstance(res, dict) else {}
-                return mask_secrets_recursive(
-                    {
-                        "ok": False,
-                        "error": str(err.get("error") or "ARENA_START_FAILED"),
-                        "channel_id": str(err.get("channel_id") or clean_chan),
-                    }
-                )
+                err = dict(res) if isinstance(res, dict) else {}
+                err["ok"] = False
+                err.setdefault("error", "ARENA_START_FAILED")
+                err.setdefault("channel_id", clean_chan)
+                return mask_secrets_recursive(err)
             _arena_cloud_fanout(str(res.get("channel_id") or clean_chan), res, tick=True)
             return mask_secrets_recursive(res)
 
