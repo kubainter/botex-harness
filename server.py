@@ -14,6 +14,7 @@ import atexit
 import copy
 import json
 import logging
+import math
 import os
 import sys
 import threading
@@ -2358,8 +2359,8 @@ _ARENA_MCP_ACTIONS = {"start": "start", "status": "status", "cancel": "cancel", 
 
 
 def _arena_num(value: Any) -> Any:
-    """bool/non-numeric input -> None so swarm_store defaults apply."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    """bool/non-finite/non-numeric input -> None so swarm_store defaults apply."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None
     return value
 
@@ -2397,9 +2398,13 @@ async def swarm_arena(
         return {"ok": False, "error": "INVALID_ACTION"}
     clean_chan = str(channel_id or "")
     # budget_usd=0.0 default is deliberate: never silently default to paid spend.
+    # Non-finite input (nan/inf) fails closed to free-only: nan comparisons never
+    # trip budget enforcement downstream, and inf would uncap paid spend.
     clean_budget = (
         0.0
-        if isinstance(budget_usd, bool) or not isinstance(budget_usd, (int, float))
+        if isinstance(budget_usd, bool)
+        or not isinstance(budget_usd, (int, float))
+        or not math.isfinite(budget_usd)
         else float(budget_usd)
     )
     try:

@@ -166,6 +166,23 @@ def test_explicit_paid_budget_is_respected():
     assert float(res["budget_usd"]) == 0.25
 
 
+def test_non_finite_budget_fails_closed_to_free_only():
+    assert _create_channel()["ok"] is True
+    # nan never trips downstream budget comparisons; inf uncaps paid spend —
+    # all non-finite input must fail closed to free-only before reaching the store.
+    res = _start(budget_usd=float("nan"))
+    assert res["ok"] is True, res
+    assert float(res["budget_usd"]) == 0.0
+
+
+def test_non_finite_numeric_args_fall_back_to_defaults():
+    assert _create_channel()["ok"] is True
+    res = _start(max_rounds=float("nan"), cooldown_s=float("inf"))
+    assert res["ok"] is True, res
+    assert res["max_rounds"] == 3
+    assert 2.0 <= res["cooldown_s"] <= 60.0
+
+
 def test_start_on_closed_channel_returns_channel_closed():
     assert _create_channel()["ok"] is True
     conn = swarm_store.get_swarm_store_conn()
