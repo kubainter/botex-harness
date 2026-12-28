@@ -237,3 +237,141 @@ def test_set_local_config_restricts_permissions_on_posix(tmp_path, monkeypatch):
     with _patch.object(server_config.os, "chmod") as mock_chmod:
         server_config.set_local_config("ui.language", "pl")
     mock_chmod.assert_called_once_with(target, 0o600)
+
+
+def _write_openrouter_catalog(cache_path: Path, models: dict, fetched_at: float) -> None:
+    import time
+
+    payload = {
+        "catalogs": {
+            "https://openrouter.ai/api/v1": {
+                "fetched_at": fetched_at if fetched_at else time.time(),
+                "catalog": models,
+            }
+        }
+    }
+    cache_path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _patch_openrouter_free_provider(monkeypatch, tmp_path: Path, fetched_at: float = 0.0):
+    """Point the catalog cache at a tmp file and pin a minimal openrouter-free provider."""
+    import copy
+
+    import botex.server.config as server_config
+
+    cache = tmp_path / "catalog.json"
+    _write_openrouter_catalog(
+        cache,
+        {
+            "live/kept:free": {
+                "id": "live/kept:free",
+                "pricing": {"prompt": "0", "completion": "0"},
+            },
+            "openrouter/free": {
+                "id": "openrouter/free",
+                "pricing": {"prompt": "0", "completion": "0"},
+            },
+        },
+        fetched_at,
+    )
+    monkeypatch.setattr(server_config, "catalog_cache_file", lambda: cache)
+    base = copy.deepcopy(server_config.load_config())
+    base["providers"] = {
+        "openrouter-free": {
+            "base_url": "https://openrouter.ai/api/v1",
+            "models": {"default": "live/kept:free"},
+            "model_fallbacks": {
+                "default": ["dead/absent:free", "live/kept:free", "openrouter/free"]
+            },
+        }
+    }
+    monkeypatch.setattr(server_config, "load_config", lambda reload=False: base)
+    return server_config
+
+
+def test_openrouter_free_zero_price_slug_not_mangled(monkeypatch, tmp_path):
+    """A $0 non-:free slug known to the cached catalog keeps its exact id."""
+    import time
+
+    import botex.server.config as server_config
+
+    cache = tmp_path / "catalog.json"
+    cache.write_text(
+        json.dumps(
+            {
+                "catalogs": {
+                    "https://openrouter.ai/api/v1": {
+                        "fetched_at": time.time(),
+                        "catalog": {
+                            "vendor/zero-price-model": {
+                                "id": "vendor/zero-price-model",
+                                "pricing": {"prompt": "0", "completion": "0"},
+                            }
+                        },
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(server_config, "catalog_cache_file", lambda: cache)
+
+    assert (
+        server_config.resolve_model("vendor/zero-price-model", provider="openrouter-free")
+        == "vendor/zero-price-model"
+    )
+    # Unknown/bare slugs still get :free normalization under openrouter-free.
+    assert (
+        server_config.resolve_model("vendor/unknown-model", provider="openrouter-free")
+        == "vendor/unknown-model:free"
+    )
+    # The meta-router slug is never suffixed.
+    assert (
+        server_config.resolve_model("openrouter/free", provider="openrouter-free")
+        == "openrouter/free"
+    )
+
+
+def test_openrouter_free_prunes_catalog_absent_fallbacks(monkeypatch, tmp_path):
+    """Fresh catalog: absent configured fallbacks are skipped; router tail kept."""
+    server_config = _patch_openrouter_free_provider(monkeypatch, tmp_path)
+
+    cands = server_config.resolve_model_candidates("", "default", "openrouter-free")
+    assert cands == ["live/kept:free", "openrouter/free"]
+
+
+def test_openrouter_free_stale_catalog_keeps_fallbacks(monkeypatch, tmp_path):
+    """A stale catalog must not prune configured fallbacks (fail static)."""
+    import time
+
+    server_config = _patch_openrouter_free_provider(
+        monkeypatch, tmp_path, fetched_at=time.time() - 20000.0
+    )
+
+    cands = server_config.resolve_model_candidates("", "default", "openrouter-free")
+    assert cands == ["live/kept:free", "dead/absent:free", "openrouter/free"]
+
+
+def test_openrouter_free_missing_catalog_keeps_fallbacks(monkeypatch, tmp_path):
+    """A missing catalog cache must not prune configured fallbacks (fail static)."""
+    import copy
+
+    import botex.server.config as server_config
+
+    monkeypatch.setattr(
+        server_config, "catalog_cache_file", lambda: tmp_path / "does-not-exist.json"
+    )
+    base = copy.deepcopy(server_config.load_config())
+    base["providers"] = {
+        "openrouter-free": {
+            "base_url": "https://openrouter.ai/api/v1",
+            "models": {"default": "live/kept:free"},
+            "model_fallbacks": {
+                "default": ["dead/absent:free", "live/kept:free", "openrouter/free"]
+            },
+        }
+    }
+    monkeypatch.setattr(server_config, "load_config", lambda reload=False: base)
+
+    cands = server_config.resolve_model_candidates("", "default", "openrouter-free")
+    assert cands == ["live/kept:free", "dead/absent:free", "openrouter/free"]

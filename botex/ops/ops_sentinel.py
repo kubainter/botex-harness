@@ -510,6 +510,55 @@ def check_swarm_hygiene(db_path: Optional[Path] = None) -> Dict[str, Any]:
     }
 
 
+def check_catalog_drift(report_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Best-effort, zero-network read of the Night-Pulse catalog drift report.
+
+    Parses ``.botex/catalog_drift.json`` when present and returns the count of
+    configured model entries absent from the live catalog. Never raises and
+    never touches the network; a missing/unreadable report yields
+    ``{"available": False, "drifted": 0}``.
+    """
+    out: Dict[str, Any] = {"available": False, "drifted": 0, "generated_at": 0.0}
+    try:
+        if report_path is None:
+            try:
+                from botex.ops import maintenance as _maintenance
+
+                report_path = _maintenance.catalog_drift_report_path()
+            except Exception:
+                report_path = Path(".botex") / "catalog_drift.json"
+        path = Path(report_path)
+        if not path.exists():
+            return out
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return out
+        drifted = 0
+        drift_entries = data.get("drift")
+        if isinstance(drift_entries, list):
+            drifted = sum(
+                1
+                for e in drift_entries
+                if isinstance(e, dict) and e.get("present_in_catalog") is False
+            )
+        else:
+            summary = data.get("summary")
+            if isinstance(summary, dict):
+                try:
+                    drifted = int(summary.get("drifted") or 0)
+                except (TypeError, ValueError):
+                    drifted = 0
+        try:
+            out["generated_at"] = float(data.get("generated_at") or 0.0)
+        except (TypeError, ValueError):
+            out["generated_at"] = 0.0
+        out["available"] = True
+        out["drifted"] = max(0, drifted)
+    except Exception:
+        pass
+    return out
+
+
 _JOURNAL_ERROR_MARKERS = (
     "Traceback (most recent call last):",
     "ValidationError",
@@ -951,6 +1000,16 @@ def build_sentinel_status_markdown(report: Dict[str, Any]) -> str:
     else:
         lines.append("- Recent API/timeout errors: `0`")
 
+    catalog_drift = report.get("catalog_drift") or {}
+    try:
+        drifted_models = int(catalog_drift.get("drifted") or 0)
+    except (TypeError, ValueError):
+        drifted_models = 0
+    if drifted_models > 0:
+        lines.append(
+            f"- Catalog drift (configured models absent upstream): `drift={drifted_models}`"
+        )
+
     attr = prov.get("attribution")
     if isinstance(attr, dict) and int(attr.get("runs") or 0) > 0:
         lines.extend(
@@ -1043,6 +1102,7 @@ def run_ops_sentinel(
     providers = check_providers_and_recent_errors(cfg=cfg)
     swarm = check_swarm_hygiene(db_path=db_path)
     journal = check_journal_errors()
+    catalog_drift = check_catalog_drift()
     try:
         memory_reconciliation = _collect_memory_reconciliation(workspace_dir)
     except Exception as exc:
@@ -1081,6 +1141,7 @@ def run_ops_sentinel(
         "providers": providers,
         "swarm": swarm,
         "journal": journal,
+        "catalog_drift": catalog_drift,
         "memory_reconciliation": memory_reconciliation,
         "registered": bool(reg.get("ok")),
     }
@@ -1131,11 +1192,17 @@ def run_ops_sentinel(
                 )
 
     if refresh_brief:
+        try:
+            drifted_models = int((catalog_drift or {}).get("drifted") or 0)
+        except (TypeError, ValueError):
+            drifted_models = 0
+        drift_seg = f"drifted_models={drifted_models}; " if drifted_models > 0 else ""
         brief_text = (
             f"Ops Sentinel ({overall_status} @ {now.strftime('%Y-%m-%d %H:%M UTC')}). "
             f"HEAD={drift.get('head') or '?'} (in_sync={drift.get('in_sync')}); "
             f"providers_ok={len(providers.get('configured_providers') or [])}; "
             f"recent_12h_errors={sum((providers.get('recent_errors_by_provider') or {}).values())}; "
+            f"{drift_seg}"
             f"journal_errors={journal.get('error_count', 0)}; "
             f"chat_errors={journal.get('chat_error_count', 0)}; "
             f"http_4xx={journal.get('http_4xx_count', 0)}; "

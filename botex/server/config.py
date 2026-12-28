@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
@@ -162,21 +163,24 @@ DEFAULTS: Dict[str, Any] = {
             "profile_denylists": {},
             "models": {
                 "default": "nvidia/nemotron-3-ultra-550b-a55b:free",
-                "coding": "cohere/north-mini-code:free",
+                "coding": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
                 "fast": "google/gemma-4-31b-it:free",
             },
             "model_fallbacks": {
                 "default": [
                     "nvidia/nemotron-3.5-lightning:free",
-                    "qwen/qwen3.8-27b:free",
+                    "nvidia/nemotron-3.5-super-vl:free",
+                    "openrouter/free",
                 ],
                 "coding": [
-                    "poolside/laguna-s-2.1:free",
-                    "qwen/qwen3.8-27b:free",
+                    "nvidia/nemotron-3.5-super-vl:free",
+                    "liquid/lfm-3-1.7b:free",
+                    "openrouter/free",
                 ],
                 "fast": [
                     "nvidia/nemotron-3.5-lightning:free",
-                    "liquid/lfm-2.5-2.6b:free",
+                    "liquid/lfm-3-1.7b:free",
+                    "openrouter/free",
                 ],
             },
             # Free tier gets more patience: longer waits across more retries.
@@ -1187,7 +1191,12 @@ def _normalize_model_for_provider(model: str, provider_name: str, explicit_provi
         return model
     m = model.strip()
     if provider_name == "openrouter-free":
-        if "/" in m and not m.lower().endswith(":free") and m.lower() != "openrouter/free":
+        lower_m = m.lower()
+        if "/" in m and not lower_m.endswith(":free") and lower_m != "openrouter/free":
+            # A slug the cached catalog already prices at $0 (no :free
+            # suffix) must not be mangled into a nonexistent "<slug>:free".
+            if _catalog_cost_class(provider_name, m) == "free":
+                return m
             return f"{m}:free"
     elif provider_name == "nvidia":
         if m.lower().endswith(":free"):
@@ -1277,7 +1286,8 @@ def _filter_policy_safe_fallbacks(
         cand_str = str(cand or "").strip()
         if not cand_str:
             continue
-        if require_free and not cand_str.lower().endswith(":free"):
+        cand_lower = cand_str.lower()
+        if require_free and not cand_lower.endswith(":free") and cand_lower != "openrouter/free":
             logger.warning(
                 "Dropping non-free fallback candidate %r for provider %s",
                 cand_str,
@@ -1337,6 +1347,18 @@ def resolve_model_candidates(
             provider_cfg=pcfg,
             allow_non_zdr=allow_non_zdr,
         )
+        if _pname == "openrouter-free" and safe_fallbacks:
+            live_ids = _fresh_catalog_model_ids(_pname)
+            if live_ids is not None:
+                kept = [
+                    c
+                    for c in safe_fallbacks
+                    if c.strip().lower() == "openrouter/free" or c.strip().lower() in live_ids
+                ]
+                # Never drop the last remaining candidate: when a fresh
+                # catalog disproves every configured fallback, keep the
+                # final one rather than collapsing to primary-only.
+                safe_fallbacks = kept or safe_fallbacks[-1:]
         raw_candidates = list(dict.fromkeys([primary] + safe_fallbacks))
 
     if denylist_filter is None:
@@ -1456,6 +1478,52 @@ def _catalog_cost_class(provider_name: str, model_id: str) -> Optional[str]:
     ):
         return "paid"
     return None
+
+
+# Freshness window for pruning configured fallbacks against the cached live
+# catalog — matches the short TTL used for openrouter(-free) catalog entries.
+_FRESH_CATALOG_PRUNE_TTL_S = 4.0 * 3600.0
+
+
+def _fresh_catalog_model_ids(provider_name: str) -> Optional[set]:
+    """Lowercased model ids from a *fresh* cached catalog for ``provider_name``.
+
+    Returns ``None`` when the cache file/entry is missing, stale, or empty —
+    callers must fail static (keep configured candidates) in that case.
+    Never triggers a network fetch.
+    """
+    base = _provider_catalog_base(provider_name)
+    if not base:
+        return None
+    try:
+        payload = json.loads(Path(catalog_cache_file()).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    catalogs = payload.get("catalogs") if isinstance(payload, dict) else None
+    if not isinstance(catalogs, dict):
+        return None
+    entry: Any = None
+    for key, cand in catalogs.items():
+        if isinstance(cand, dict) and str(key).rstrip("/") == base:
+            entry = cand
+            break
+    if not isinstance(entry, dict):
+        return None
+    try:
+        fetched_at = float(entry.get("fetched_at") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if fetched_at <= 0.0 or (time.time() - fetched_at) > _FRESH_CATALOG_PRUNE_TTL_S:
+        return None
+    inner = entry.get("catalog") or entry.get("models")
+    if not isinstance(inner, dict) or not inner:
+        return None
+    ids = {
+        str(mid).strip().removeprefix("models/").lower()
+        for mid in inner.keys()
+        if isinstance(mid, str) and str(mid).strip()
+    }
+    return ids or None
 
 
 def resolve_pinned_fallback_candidates(

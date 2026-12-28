@@ -1142,8 +1142,11 @@ class OpenRouterProvider(BaseProvider):
         # so meta-routers (openrouter/auto, pareto-code) and upstream provider
         # fallbacks cannot silently route to expensive frontier models.
         # If allow_expensive_model is True (explicit operator consent), max_price is bypassed.
-        is_free_tier = self.name.strip().lower() == "openrouter-free" or (
-            bool(model) and model.strip().lower().endswith(":free")
+        model_slug = model.strip().lower() if model else ""
+        is_free_tier = (
+            self.name.strip().lower() == "openrouter-free"
+            or model_slug.endswith(":free")
+            or model_slug == "openrouter/free"
         )
         allow_expensive = bool(self.config.get("allow_expensive_model", False))
         if not is_free_tier and not allow_expensive and "max_price" not in prov_prefs:

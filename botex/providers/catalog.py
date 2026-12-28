@@ -649,7 +649,7 @@ _KNOWN_DISPLAY_NAMES: Dict[str, str] = {
     "Bielik-4.5B-v3.0-Instruct.Q4_K_M": "Bielik 4.5B Instruct (Lokalny, czat)",
     "Bielik-4.5B-v3.0-Instruct.Q8_0": "Bielik 4.5B Instruct (Lokalny, czat)",
     "Qwen3.5-9B-OBLITERATED.i1-Q4_K_M": "Qwen 3.5 9B Obliterated (Lokalny)",
-    "liquid/lfm-2.5-2.6b:free": "Liquid LFM 2.5:free",
+    "liquid/lfm-3-1.7b:free": "Liquid LFM 3 1.7B:free",
     "deepseek/deepseek-r1": "DeepSeek R1",
     "deepseek/deepseek-v3.2": "DeepSeek V3.2",
     "deepseek/deepseek-v4-flash-0731": "DeepSeek V4 Flash",
@@ -663,8 +663,8 @@ _KNOWN_DISPLAY_NAMES: Dict[str, str] = {
     "qwen/qwen3-coder-flash": "Qwen 3 Coder Flash",
     "qwen/qwen3-coder-480b-a35b-instruct": "Qwen 3 Coder 480B",
     "nvidia/nemotron-3.5-lightning:free": "Nemotron 3.5 Lightning:free",
-    "cohere/north-mini-code:free": "Cohere North Mini Code:free",
-    "poolside/laguna-s-2.1:free": "Poolside Laguna S 2.1:free",
+    "nvidia/nemotron-3.5-super-vl:free": "Nemotron 3.5 Super VL:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": "Nemotron 3 Nano Omni 30B:free",
     "openai/gpt-4o-mini": "GPT-4o Mini",
     "anthropic/claude-3.7-sonnet": "Claude 3.7 Sonnet",
     "anthropic/claude-3.5-sonnet": "Claude 3.5 Sonnet",
@@ -973,9 +973,9 @@ def get_consolidated_models(
     # Ensure canonical fallback models exist even if cache file is empty in offline/test environments
     _fallback_seeds = [
         ModelMetadata(
-            id="liquid/lfm-2.5-2.6b:free",
-            name="Liquid LFM 2.5:free",
-            context_length=32768,
+            id="liquid/lfm-3-1.7b:free",
+            name="Liquid LFM 3 1.7B:free",
+            context_length=262144,
             prompt_price_per_m=0.0,
             completion_price_per_m=0.0,
             supports_tools=True,

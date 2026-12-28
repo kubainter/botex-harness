@@ -51,6 +51,7 @@ def test_siblings_free_pinned_only_free(monkeypatch):
     assert out == [
         "nvidia/nemotron-3.5-lightning:free",
         "nvidia/nemotron-3.5-super-vl:free",
+        "openrouter/free",
     ]
 
 
@@ -77,7 +78,7 @@ def test_siblings_paid_pinned_allows_free_and_paid(monkeypatch):
 
     _patch_catalog_class(monkeypatch, _cls)
     out = srv_config.resolve_pinned_fallback_candidates(PROVIDER, "default", PINNED)
-    assert out == ["nvidia/nemotron-3.5-lightning:free"]
+    assert out == ["nvidia/nemotron-3.5-lightning:free", "openrouter/free"]
 
 
 def test_siblings_unknown_pinned_class_fails_closed(monkeypatch):
