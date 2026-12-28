@@ -3187,14 +3187,17 @@ def gather_recall_context(
         )
         budget = min(max(budget, 500), 16000)
 
+        topic_norm = str(topic).strip() if topic else None
+        exclude_receipts = (topic_norm or "").lower() not in ("task-receipt", "auto-handoff")
         res = search_memory(
             workspace_dir=workspace_dir,
             query=str(query or ""),
-            tag=str(topic).strip() if topic else None,
+            tag=topic_norm,
             scope=norm_scope,
             project=project,
             caller_workspace=caller_workspace,
             allow_restricted=allow_restricted,
+            exclude_receipts=exclude_receipts,
         )
         if not res.get("ok"):
             return res

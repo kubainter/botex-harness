@@ -1528,8 +1528,17 @@ async def search_memory(
     until: Annotated[str, Field(description="ISO-8601 upper bound.")] = "",
     min_confidence: Optional[float] = None,
     project: str = "",
+    status: Annotated[
+        str, Field(description="active|candidate|superseded|deprecated|all.")
+    ] = "active",
+    exclude_receipts: bool = True,
 ) -> dict[str, Any]:
-    """Search Memory Vault metadata by keyword, tag, kind, or time range (prefer `recall_memory` first)."""
+    """Search Memory Vault metadata (excludes task-receipts by default unless tag=task-receipt|auto-handoff; prefer `recall_memory` first)."""
+    eff_exclude = (
+        False
+        if str(tag or "").strip().lower() in ("task-receipt", "auto-handoff")
+        else exclude_receipts
+    )
     res = _search_memory(
         workspace_dir=resolve_workspace(workspace_dir),
         query=query,
@@ -1540,7 +1549,9 @@ async def search_memory(
         until=until or None,
         min_confidence=min_confidence,
         project=project or None,
+        status=status if str(status or "").strip() else "active",
         caller_workspace=workspace_dir,
+        exclude_receipts=eff_exclude,
     )
     if isinstance(res, dict) and isinstance(res.get("memories"), list):
         res = dict(res)
