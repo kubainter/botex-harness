@@ -201,6 +201,13 @@ from botex.security import (
     sanitize_origin_claim,
 )
 from botex.server._scrub import mask_secrets_recursive, mask_stream_chunk
+from botex.server.arena_routing import (
+    build_routing_input,
+    clamp_turn_budget,
+    classify_execution_failure,
+    resolve_speaker_route,
+    validate_arena_routing,
+)
 from botex.server.pwa_gate import (
     GATE_COOKIE,
     GATE_PAGE_HTML,
@@ -6275,6 +6282,10 @@ class SwarmArenaCreateRequest(BaseModel):
     wake_mode: str = Field(default="round_robin", max_length=32)
     budget_usd: Optional[float] = Field(default=None)
     created_by: str = Field(default="", max_length=128)
+    provider: str = Field(default="", max_length=128)
+    model: str = Field(default="", max_length=128)
+    allow_non_zdr: bool = Field(default=False)
+    routing: Optional[Dict[str, Any]] = Field(default=None)
 
 
 class SwarmArenaExtendRequest(BaseModel):
@@ -6322,26 +6333,92 @@ def _public_arena(session: Dict[str, Any]) -> Dict[str, Any]:
 async def _arena_dispatch_turn(turn_ctx: Dict[str, Any]) -> Dict[str, Any]:
     """Enqueue one short stateless arena turn through the normal task worker.
 
-    The task inherits provider admission + ``_TASK_SEMAPHORE`` bounding and
-    releases its slot as soon as the one-shot turn ends — no slot is ever held
-    waiting on channel messages. The posted ``message_id`` is recovered from
-    the monotonic channel cursor afterwards.
+    Routed-Preflight: the speaker's ``(provider, model)`` resolves from the
+    session's schema-v13 routing payload (participant override > routing
+    default > server arena config — never ``BOTEX_PROVIDER``), validation is
+    re-evaluated fail-closed on every dispatch (mid-arena free-tier yanks halt
+    the arena), and validation/config/policy faults carry ``error_class`` so
+    the runner stops them on the first strike instead of burning three
+    instant-fail turns. The task inherits provider admission +
+    ``_TASK_SEMAPHORE`` bounding and releases its slot as soon as the one-shot
+    turn ends — no slot is ever held waiting on channel messages. The posted
+    ``message_id`` is recovered from the monotonic channel cursor afterwards.
     """
     sender = sanitize_identifier(str(turn_ctx.get("sender_slug") or ""))
     chan = sanitize_identifier(str(turn_ctx.get("channel_id") or ""))
     prompt = str(turn_ctx.get("prompt") or "")
     if not sender or not chan or not prompt.strip():
-        return {"ok": False, "status": "INVALID_TURN", "task_id": "", "message_id": ""}
+        return {
+            "ok": False,
+            "status": "INVALID_TURN",
+            "error_class": "config",
+            "task_id": "",
+            "message_id": "",
+        }
     arena_cfg = botex_server.load_config().get("arena") or {}
-    provider = str(arena_cfg.get("provider") or os.environ.get("BOTEX_PROVIDER", "")).strip()
-    model = str(arena_cfg.get("model") or "").strip()
+    session = None
+    arena_id = sanitize_identifier(str(turn_ctx.get("arena_id") or ""))
+    if arena_id:
+        try:
+            session = await asyncio.to_thread(get_arena_session, arena_id)
+        except Exception:
+            session = None
+    if session is None:
+        return {
+            "ok": False,
+            "status": "ARENA_NOT_FOUND",
+            "error_class": "transient",
+            "task_id": "",
+            "message_id": "",
+        }
+    routing = session.get("routing") if isinstance(session.get("routing"), dict) else {}
+    session_budget = float(session.get("budget_usd") or 0.0)
+    session_spent = float(session.get("spent_usd") or 0.0)
+
+    verdict = validate_arena_routing(
+        routing,
+        [str(p) for p in (session.get("participants") or [])],
+        budget_usd=session_budget,
+        arena_cfg=arena_cfg,
+        speaker=sender,
+    )
+    if not verdict.get("ok"):
+        return {
+            "ok": False,
+            "status": str(verdict.get("error") or "ARENA_NO_PROVIDER"),
+            "error_class": str(verdict.get("error_class") or "transient"),
+            "task_id": "",
+            "message_id": "",
+        }
+    provider, model = resolve_speaker_route(routing, sender, arena_cfg)
     if not provider:
-        return {"ok": False, "status": "NO_PROVIDER", "task_id": "", "message_id": ""}
+        return {
+            "ok": False,
+            "status": "NO_PROVIDER",
+            "error_class": "config",
+            "task_id": "",
+            "message_id": "",
+        }
     try:
         turn_steps = max(1, min(int(arena_cfg.get("turn_max_steps") or 4), 12))
-        turn_budget = max(0.0, float(arena_cfg.get("turn_budget_usd") or 0.10))
     except (TypeError, ValueError):
-        turn_steps, turn_budget = 4, 0.10
+        turn_steps = 4
+    turn_budget = clamp_turn_budget(
+        session_budget_usd=session_budget,
+        session_spent_usd=session_spent,
+        cfg_turn_budget_usd=arena_cfg.get("turn_budget_usd") or 0.10,
+    )
+    if turn_budget is None:
+        # Runner-level budget checks finish the arena on the next advance;
+        # this branch only fires on a spent/budget race and must not burn a
+        # consecutive-failure strike.
+        return {
+            "ok": False,
+            "status": "BUDGET_EXHAUSTED",
+            "error_class": "transient",
+            "task_id": "",
+            "message_id": "",
+        }
     req = TaskCreateRequest(
         task=prompt[:65536],
         provider=provider,
@@ -6349,6 +6426,7 @@ async def _arena_dispatch_turn(turn_ctx: Dict[str, Any]) -> Dict[str, Any]:
         mode=str(arena_cfg.get("mode") or "readonly"),
         max_turns=turn_steps,
         budget_limit_usd=turn_budget,
+        allow_non_zdr=routing.get("allow_non_zdr") is True,
         channel_id=chan,
         channel_sender_slug=sender,
     )
@@ -6374,6 +6452,7 @@ async def _arena_dispatch_turn(turn_ctx: Dict[str, Any]) -> Dict[str, Any]:
         return {
             "ok": False,
             "status": "DISPATCH_ERROR",
+            "error_class": "transient",
             "task_id": task_id,
             "message_id": "",
             "cost_usd": 0.0,
@@ -6400,13 +6479,19 @@ async def _arena_dispatch_turn(turn_ctx: Dict[str, Any]) -> Dict[str, Any]:
         cost = max(0.0, float(result_data.get("cost_usd") or 0.0))
     except (TypeError, ValueError):
         cost = 0.0
-    return {
-        "ok": bool(result_data.get("ok")) and bool(message_id),
+    ok_turn = bool(result_data.get("ok")) and bool(message_id)
+    out: Dict[str, Any] = {
+        "ok": ok_turn,
         "task_id": task_id,
         "message_id": message_id,
         "cost_usd": cost,
         "status": str(result_data.get("status") or "FAILED"),
     }
+    if not ok_turn:
+        out["error_class"] = classify_execution_failure(
+            result_data if isinstance(result_data, dict) else {}
+        )
+    return out
 
 
 @app.post("/api/swarm/channels/{channel_id}/arena", status_code=status.HTTP_201_CREATED)
@@ -6433,6 +6518,42 @@ async def create_swarm_channel_arena_endpoint(
             status_code=status.HTTP_409_CONFLICT,
             detail={"ok": False, "error": "CHANNEL_CLOSED", "channel_id": clean_chan},
         )
+    routing, routing_err = build_routing_input(
+        routing=body.routing,
+        provider=body.provider,
+        model=body.model,
+        allow_non_zdr=body.allow_non_zdr,
+    )
+    if routing_err is not None or routing is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"ok": False, "error": routing_err or "ARENA_ROUTING_CONFLICT"},
+        )
+    arena_cfg = botex_server.load_config().get("arena") or {}
+    clean_participants = [str(p) for p in (body.participants or [])]
+    if body.budget_usd is None:
+        eff_budget = 0.5  # mirrors _ARENA_DEFAULT_BUDGET_USD in swarm_store
+    elif not math.isfinite(float(body.budget_usd)) or float(body.budget_usd) < 0.0:
+        eff_budget = 0.0
+    else:
+        eff_budget = float(body.budget_usd)
+    verdict = await asyncio.to_thread(
+        validate_arena_routing,
+        routing,
+        clean_participants,
+        budget_usd=eff_budget,
+        arena_cfg=arena_cfg,
+    )
+    if not verdict.get("ok"):
+        # Validation-execution faults (transient) are infrastructure, not bad
+        # input — 503; validated routing/policy violations are the caller's
+        # problem — 400.
+        code = (
+            status.HTTP_503_SERVICE_UNAVAILABLE
+            if str(verdict.get("error_class") or "") == "transient"
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=code, detail=mask_secrets_recursive(verdict))
     res = await asyncio.to_thread(
         create_arena_session,
         clean_chan,
@@ -6444,6 +6565,7 @@ async def create_swarm_channel_arena_endpoint(
         wake_mode=body.wake_mode,
         budget_usd=body.budget_usd,
         created_by=body.created_by or _request_origin(request),
+        routing_json=json.dumps(routing, ensure_ascii=False),
     )
     if not res.get("ok"):
         err = res.get("error")

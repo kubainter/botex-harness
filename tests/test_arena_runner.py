@@ -521,7 +521,11 @@ def test_arena_rest_lifecycle(api_client, monkeypatch):
     r = client.post(
         "/api/swarm/channels/arena-r/arena",
         headers=hdrs,
-        json={"objective": "debate X", "participants": ["bot-a", "bot-b"]},
+        json={
+            "objective": "debate X",
+            "participants": ["bot-a", "bot-b"],
+            "provider": "openrouter-free",
+        },
     )
     assert r.status_code == 201, r.text
     body = r.json()
@@ -534,7 +538,7 @@ def test_arena_rest_lifecycle(api_client, monkeypatch):
     r_dup = client.post(
         "/api/swarm/channels/arena-r/arena",
         headers=hdrs,
-        json={"objective": "again", "participants": ["bot-a"]},
+        json={"objective": "again", "participants": ["bot-a"], "provider": "openrouter-free"},
     )
     assert r_dup.status_code == 409
 
@@ -674,3 +678,108 @@ def test_broadcast_arena_update_emits_arena_update_envelope(monkeypatch):
     assert sent[0][1]["channel_id"] == "arena-w"
     assert sent[0][1]["arena"]["arena_id"] == "ar_1"
     assert sent[0][1]["arena"]["status"] == "running"
+
+
+# ---------------------------------------------------------------------------
+# Routed-Preflight REST surface (schema v13)
+# ---------------------------------------------------------------------------
+
+
+def _mk_arena_channel(client, hdrs, cid="arena-rp"):
+    r = client.post(
+        "/api/swarm/channels",
+        headers=hdrs,
+        json={"channel_id": cid, "name": "RP Room", "participants": ["bot-a", "bot-b"]},
+    )
+    assert r.status_code == 201, r.text
+    return cid
+
+
+def test_arena_rest_zero_param_start_rejected_no_provider(api_client, monkeypatch):
+    client, _db, hdrs = api_client
+    monkeypatch.setattr(server_cloud, "_spawn_arena_tick", lambda cid: None)
+    cid = _mk_arena_channel(client, hdrs, "arena-rp-zero")
+    r = client.post(
+        f"/api/swarm/channels/{cid}/arena",
+        headers=hdrs,
+        json={"objective": "debate", "participants": ["bot-a"]},
+    )
+    assert r.status_code == 400, r.text
+    detail = r.json()["detail"]
+    assert detail["error"] == "ARENA_NO_PROVIDER"
+    assert detail["error_class"] == "config"
+
+
+def test_arena_rest_routing_conflict_rejected(api_client, monkeypatch):
+    client, _db, hdrs = api_client
+    monkeypatch.setattr(server_cloud, "_spawn_arena_tick", lambda cid: None)
+    cid = _mk_arena_channel(client, hdrs, "arena-rp-conflict")
+    r = client.post(
+        f"/api/swarm/channels/{cid}/arena",
+        headers=hdrs,
+        json={
+            "objective": "debate",
+            "participants": ["bot-a"],
+            "provider": "nvidia",
+            "routing": {"default": {"provider": "google"}},
+        },
+    )
+    assert r.status_code == 400, r.text
+    assert r.json()["detail"]["error"] == "ARENA_ROUTING_CONFLICT"
+
+
+def test_arena_rest_free_only_unknown_model_rejected(api_client, monkeypatch):
+    client, _db, hdrs = api_client
+    monkeypatch.setattr(server_cloud, "_spawn_arena_tick", lambda cid: None)
+    cid = _mk_arena_channel(client, hdrs, "arena-rp-free")
+    r = client.post(
+        f"/api/swarm/channels/{cid}/arena",
+        headers=hdrs,
+        json={
+            "objective": "debate",
+            "participants": ["bot-a"],
+            "provider": "openrouter-free",
+            "model": "not-in-any-catalog-xyz",
+            "budget_usd": 0.0,
+        },
+    )
+    assert r.status_code == 400, r.text
+    detail = r.json()["detail"]
+    assert detail["error"] == "ARENA_PAID_PROVIDER_DISALLOWED"
+    assert detail["error_class"] == "policy"
+
+
+def test_arena_rest_valid_routing_start_carries_routing(api_client, monkeypatch):
+    client, _db, hdrs = api_client
+    monkeypatch.setattr(server_cloud, "_spawn_arena_tick", lambda cid: None)
+    cid = _mk_arena_channel(client, hdrs, "arena-rp-ok")
+    r = client.post(
+        f"/api/swarm/channels/{cid}/arena",
+        headers=hdrs,
+        json={
+            "objective": "debate",
+            "participants": ["bot-a", "bot-b"],
+            "budget_usd": 0.5,
+            "routing": {
+                "default": {"provider": "openrouter-free"},
+                "participants": {"bot-b": {"provider": "nvidia"}},
+            },
+        },
+    )
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["ok"] is True
+    assert body["routing"]["default"]["provider"] == "openrouter-free"
+    assert body["routing"]["participants"]["bot-b"]["provider"] == "nvidia"
+    # Immutable once created: unknown participant overrides refuse the write.
+    r_bad = client.post(
+        "/api/swarm/channels/arena-rp-ok/arena",
+        headers=hdrs,
+        json={
+            "objective": "again",
+            "participants": ["bot-a"],
+            "provider": "openrouter-free",
+            "routing": {"participants": {"ghost": {"provider": "nvidia"}}},
+        },
+    )
+    assert r_bad.status_code in (400, 409)

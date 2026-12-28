@@ -411,9 +411,13 @@ class ArenaRunner:
                 "arena_id": arena_id,
             }
 
-        # Consume the delta cursor BEFORE the LLM await: a crash here replays
-        # with the turn row already recorded, so (round, sender) is never
-        # dispatched twice — and no DB lock is held across the await.
+        # Record the turn row BEFORE the LLM await: a crash here replays with
+        # (round, sender) already recorded, so the pair is never dispatched
+        # twice — and no DB lock is held across the await. The session cursor
+        # is NOT advanced yet: it only moves after a posted turn, so a failed
+        # dispatch never drops delta messages permanently (the next turn
+        # re-reads them); a crash mid-dispatch degrades to duplicated context,
+        # which is the correct side of the duplication/loss tradeoff.
         turn_res = await to_thread(
             swarm_store.record_arena_turn,
             arena_id,
@@ -431,12 +435,6 @@ class ArenaRunner:
                 "arena_id": arena_id,
             }
         turn_id = str(turn_res.get("turn_id") or "")
-        await to_thread(
-            swarm_store.update_arena_session,
-            arena_id,
-            last_cursor_seq=new_cursor,
-            db_path=self._db_path,
-        )
         prompt = build_arena_turn_prompt(
             session,
             speaker_slug=speaker,
@@ -446,7 +444,7 @@ class ArenaRunner:
         )
         dispatch_res: Dict[str, Any]
         if self._dispatch is None:
-            dispatch_res = {"ok": False, "status": "NO_DISPATCH"}
+            dispatch_res = {"ok": False, "status": "NO_DISPATCH", "error_class": "config"}
         else:
             try:
                 dispatch_res = dict(
@@ -469,6 +467,13 @@ class ArenaRunner:
         ok_turn = bool(dispatch_res.get("ok"))
         message_id = str(dispatch_res.get("message_id") or "")
         task_id = str(dispatch_res.get("task_id") or "")
+        # Typed failure classes (Routed-Preflight consensus): config/policy
+        # faults are deterministic — retrying them is pure burn, so they stop
+        # the arena on the first strike with an accurate stop reason. Only
+        # transient provider flakiness counts toward consecutive_failures.
+        error_class = str(dispatch_res.get("error_class") or "").strip().lower()
+        if not ok_turn and error_class not in ("config", "policy"):
+            error_class = "transient"
         try:
             cost = max(0.0, float(dispatch_res.get("cost_usd") or 0.0))
         except (TypeError, ValueError):
@@ -487,17 +492,26 @@ class ArenaRunner:
             db_path=self._db_path,
         )
         new_spent = spent + cost
-        failures = 0 if ok_turn else int(session.get("consecutive_failures") or 0) + 1
+        one_strike = not ok_turn and error_class in ("config", "policy")
+        failures = (
+            0
+            if ok_turn
+            else int(session.get("consecutive_failures") or 0) + (0 if one_strike else 1)
+        )
         upd = await to_thread(
             swarm_store.update_arena_session,
             arena_id,
             spent_usd=new_spent,
             consecutive_failures=failures,
+            last_cursor_seq=new_cursor if ok_turn else None,
             db_path=self._db_path,
         )
         if upd is not None:
             session = upd
         # Post-turn terminal checks — stop immediately, never burn another step.
+        if one_strike:
+            reason = "misconfigured" if error_class == "config" else "policy_blocked"
+            return await self._finish(session, "failed", reason)
         if failures >= ARENA_MAX_CONSECUTIVE_FAILURES:
             return await self._finish(session, "failed", "provider_failures")
         if (budget > 0.0 and new_spent >= budget) or (budget == 0.0 and new_spent > 0.0):
