@@ -372,3 +372,61 @@ def test_start_uses_server_config_fallback_when_caller_omits_routing(monkeypatch
     assert persisted == {"allow_non_zdr": False}
     assert "default" not in persisted
     assert "participants" not in persisted
+
+
+def _force_complete_at_cap(channel_id: str = "arena_mcp") -> str:
+    """Force the channel's arena into completed@max_rounds — the exact state
+    the extend-resume path exists for."""
+    session = swarm_store.get_latest_arena_for_channel(channel_id)
+    arena_id = str(session["arena_id"])
+    updated = swarm_store.update_arena_session(
+        arena_id, status="completed", stop_reason="max_rounds"
+    )
+    assert updated is not None
+    return arena_id
+
+
+def test_extend_resume_preflight_refuses_when_model_yanked(monkeypatch):
+    """Regression for the production incident: free-tier yank after completion
+    must refuse the resume with typed detail — not resurrect the arena for a
+    milliseconds zombie-death on the first resumed turn."""
+    assert _create_channel()["ok"] is True
+    assert _start(budget_usd=0.0)["ok"] is True
+    arena_id = _force_complete_at_cap()
+
+    # Simulate the mid-arena free-tier yank: catalog no longer verifies free.
+    monkeypatch.setattr(server_config, "_catalog_cost_class", lambda p, m: None)
+
+    res = asyncio.run(botex_server.swarm_arena("extend", "arena_mcp"))
+    assert res["ok"] is False
+    assert res["error"] == "ARENA_PAID_PROVIDER_DISALLOWED"
+    assert res.get("detail")
+    assert res.get("resumed") is False
+    # Critical: session state untouched — still completed, not resurrected.
+    session = swarm_store.get_arena_session(arena_id)
+    assert session["status"] == "completed"
+    assert session["stop_reason"] == "max_rounds"
+
+
+def test_extend_resume_preflight_passes_when_catalog_still_free():
+    assert _create_channel()["ok"] is True
+    assert _start()["ok"] is True
+    arena_id = _force_complete_at_cap()
+
+    res = asyncio.run(botex_server.swarm_arena("extend", "arena_mcp"))
+    assert res["ok"] is True
+    assert res.get("resumed") is True
+    session = swarm_store.get_arena_session(arena_id)
+    assert session["status"] == "running"
+    assert session["max_rounds"] == 4
+
+
+def test_extend_preflight_uses_session_budget_not_free_only():
+    """A paid-budget arena must not be preflight-refused over cost class —
+    the free-only check only applies when budget_usd == 0.0."""
+    assert _create_channel()["ok"] is True
+    assert _start(budget_usd=0.5)["ok"] is True
+    _force_complete_at_cap()
+
+    res = asyncio.run(botex_server.swarm_arena("extend", "arena_mcp"))
+    assert res["ok"] is True

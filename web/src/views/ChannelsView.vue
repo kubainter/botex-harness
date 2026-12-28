@@ -293,6 +293,13 @@
               </div>
             </div>
             <div
+              v-if="arenaFailureDetail"
+              role="alert"
+              class="text-xs font-mono text-rose-200/90 break-words"
+            >
+              {{ arenaFailureDetail }}
+            </div>
+            <div
               v-if="arenaError"
               role="alert"
               class="text-xs font-mono text-rose-200 flex items-center justify-between gap-2"
@@ -1031,6 +1038,15 @@ async function submitCreate(): Promise<void> {
 }
 
 const selectedArena = computed(() => swarm.selectedChannelArena)
+const selectedArenaFailure = computed(() => swarm.selectedChannelArenaFailure)
+const arenaFailureDetail = computed(() => {
+  const arena = selectedArena.value
+  if (!arena || arena.status === 'running' || arena.status === 'completed') return ''
+  const failure = selectedArenaFailure.value
+  if (!failure || (!failure.error_detail && !failure.error_code)) return ''
+  const who = failure.sender_slug ? `${failure.sender_slug}: ` : ''
+  return `${who}${failure.error_detail || failure.error_code}`
+})
 const arenaError = ref<string | null>(null)
 const arenaAction = ref<'cancel' | 'extend' | null>(null)
 const isArenaBusy = computed(

@@ -26,7 +26,7 @@ targeted + integration tests.
 | Module | File | Imported By (modules) | Direct Tests |
 |---|---|---:|---:|
 | `botex.tools.security` | `botex/tools/security.py` | 59 | 12 |
-| `botex.server.config` | `botex/server/config.py` | 35 | 40 |
+| `botex.server.config` | `botex/server/config.py` | 35 | 41 |
 | `botex.memory` | `botex/memory/__init__.py` | 15 | 31 |
 | `botex.memory.memory` | `botex/memory/memory.py` | 12 | 9 |
 | `botex.providers.analytics` | `botex/providers/analytics.py` | 12 | 11 |
@@ -167,9 +167,9 @@ targeted + integration tests.
 |---|---|---|
 | `botex/server/__init__.py` | — | `test_arena_routing.py`, `test_arena_runner.py`, `test_brief_curator.py`, `test_catalog_drift_integration.py`, +31 more |
 | `botex/server/_scrub.py` | `mask_secrets_recursive`, `mask_stream_chunk` | `test_server_scrub.py` |
-| `botex/server/arena_routing.py` | `normalize_route_entry`, `normalize_routing`, `build_routing_input`, `resolve_speaker_route`, `validate_arena_routing`, `classify_execution_failure`, `+1 more` | `test_arena_routing.py` |
+| `botex/server/arena_routing.py` | `normalize_route_entry`, `normalize_routing`, `build_routing_input`, `resolve_speaker_route`, `validate_arena_routing`, `validate_arena_resume`, `+2 more` | `test_arena_routing.py` |
 | `botex/server/chat.py` | `ChatMessage`, `ChatSession`, `ChatManager`, `build_chat_system_prompt`, `detect_system_prompt_leak`, `should_auto_compact_session`, `+7 more` | `test_chat.py`, `test_chat_compaction.py`, `test_chat_error_observability.py`, `test_chat_security.py`, +6 more |
-| `botex/server/config.py` | `WorkspaceOutOfBounds`, `is_cross_host_windows_path`, `get_mcp_client_origin`, `load_config`, `set_local_config`, `normalize_provider_name`, `+29 more` | `test_analytics.py`, `test_arena_routing.py`, `test_botex.py`, `test_brief_curator.py`, +36 more |
+| `botex/server/config.py` | `WorkspaceOutOfBounds`, `is_cross_host_windows_path`, `get_mcp_client_origin`, `load_config`, `set_local_config`, `normalize_provider_name`, `+29 more` | `test_analytics.py`, `test_arena_routing.py`, `test_arena_runner.py`, `test_botex.py`, +37 more |
 | `botex/server/i18n.py` | `detect_language`, `init_language`, `set_language`, `get_language`, `t` | `test_server_i18n.py` |
 | `botex/server/plugins.py` | `PluginError`, `PluginValidationError`, `PluginExecutionError`, `PluginExecutionTimeout`, `PluginPermissionError`, `BoteXPluginDefinition`, `+5 more` | `test_approval.py`, `test_plugins_creator.py` |
 | `botex/server/pwa_gate.py` | `issue_gate_cookie`, `verify_gate_cookie`, `gate_cookie_from_headers` | `test_pwa_gate.py` |
