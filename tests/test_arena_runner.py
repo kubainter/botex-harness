@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 import botex  # noqa: F401  # ensures the legacy alias finder is installed
 from botex.core import arena_runner, swarm_store
+from botex.server import config as server_config
 from botex.server import server_cloud
 from botex.server.server_cloud import app
 
@@ -783,3 +784,73 @@ def test_arena_rest_valid_routing_start_carries_routing(api_client, monkeypatch)
         },
     )
     assert r_bad.status_code in (400, 409)
+
+
+def _rest_start_free_only(client, hdrs, channel="arena-pf"):
+    client.post(
+        "/api/swarm/channels",
+        headers=hdrs,
+        json={
+            "channel_id": channel,
+            "name": "Preflight",
+            "participants": ["bot-a", "bot-b"],
+        },
+    )
+    r = client.post(
+        f"/api/swarm/channels/{channel}/arena",
+        headers=hdrs,
+        json={
+            "objective": "debate",
+            "participants": ["bot-a", "bot-b"],
+            "provider": "openrouter-free",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+            "budget_usd": 0.0,
+        },
+    )
+    assert r.status_code == 201, r.text
+    return r.json()["arena_id"]
+
+
+def _rest_force_completed(db_file, arena_id):
+    updated = swarm_store.update_arena_session(
+        arena_id, status="completed", stop_reason="max_rounds", db_path=db_file
+    )
+    assert updated is not None
+
+
+def test_rest_extend_preflight_refuses_when_model_yanked(api_client, monkeypatch):
+    """Regression for the production incident surface (PWA -> REST): a free-tier
+    yank after completion must refuse the resume with typed detail and leave
+    the session completed — never resurrect it for a zombie-death."""
+    client, db_file, hdrs = api_client
+    monkeypatch.setattr(server_cloud, "_spawn_arena_tick", lambda cid: None)
+    monkeypatch.setattr(server_config, "_catalog_cost_class", lambda p, m: "free")
+    arena_id = _rest_start_free_only(client, hdrs)
+    _rest_force_completed(db_file, arena_id)
+
+    # Mid-arena free-tier yank: the catalog no longer verifies the model free.
+    monkeypatch.setattr(server_config, "_catalog_cost_class", lambda p, m: None)
+    r = client.post("/api/swarm/channels/arena-pf/arena/extend", headers=hdrs, json={})
+    assert r.status_code == 409
+    payload = r.json()["detail"]
+    assert payload["error"] == "ARENA_PAID_PROVIDER_DISALLOWED"
+    assert payload.get("detail")
+    assert payload.get("resumed") is False
+
+    session = swarm_store.get_arena_session(arena_id, db_path=db_file)
+    assert session["status"] == "completed"
+    assert session["stop_reason"] == "max_rounds"
+
+
+def test_rest_extend_preflight_passes_and_resumes(api_client, monkeypatch):
+    client, db_file, hdrs = api_client
+    monkeypatch.setattr(server_cloud, "_spawn_arena_tick", lambda cid: None)
+    monkeypatch.setattr(server_config, "_catalog_cost_class", lambda p, m: "free")
+    arena_id = _rest_start_free_only(client, hdrs)
+    _rest_force_completed(db_file, arena_id)
+
+    r = client.post("/api/swarm/channels/arena-pf/arena/extend", headers=hdrs, json={})
+    assert r.status_code == 200, r.text
+    assert r.json()["arena"]["status"] == "running"
+    assert r.json()["max_rounds"] == 4
+    assert r.json().get("resumed") is True
