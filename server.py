@@ -2499,7 +2499,7 @@ async def swarm_arena(
             _arena_cloud_fanout(str(session.get("channel_id") or clean_chan), arena, tick=False)
             return mask_secrets_recursive({"ok": True, "arena": arena})
 
-        if str(session.get("status") or "") == "completed":
+        if str(session.get("status") or "").strip().lower() == "completed":
             # Resume preflight — same guard as the REST extend endpoint:
             # refuse BEFORE flipping a completed arena back to running when
             # its persisted routing no longer validates (e.g. free-tier yank).

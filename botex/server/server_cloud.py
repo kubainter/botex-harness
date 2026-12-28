@@ -6499,7 +6499,10 @@ async def _arena_dispatch_turn(turn_ctx: Dict[str, Any]) -> Dict[str, Any]:
             for key in ("summary", "error", "failure_reason", "message"):
                 val = result_data.get(key)
                 if isinstance(val, str) and val.strip():
-                    exec_summary = val.strip()[:300]
+                    # Mask at composition, not only at the persistence
+                    # boundary — provider diagnostics are untrusted text and
+                    # the detail leaves this function on every consumer path.
+                    exec_summary = mask_secrets(val.strip())[:300]
                     break
         if not message_id and bool(result_data.get("ok")):
             out["detail"] = "turn executed but no channel message was posted"
@@ -6683,7 +6686,7 @@ async def extend_swarm_channel_arena_endpoint(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"ok": False, "error": "ARENA_NOT_FOUND", "channel_id": clean_chan},
         )
-    if str(session.get("status") or "") == "completed":
+    if str(session.get("status") or "").strip().lower() == "completed":
         # Resume preflight: re-validate the persisted routing BEFORE flipping
         # the session back to running — otherwise an arena whose free-tier
         # models were yanked since creation resurrects for milliseconds and

@@ -857,3 +857,18 @@ def test_validation_detail_carries_speaker_route_and_reason():
     assert "a" in detail
     assert "ARENA_PAID_PROVIDER_DISALLOWED" in detail
     assert "catalog-free" in detail
+
+def test_validation_detail_strips_control_characters():
+    """Review PR283 H1: a crafted provider/model name must not smuggle ANSI
+    escapes or newline log-forgery into the persisted operator-facing detail."""
+    verdict = arena_routing.validate_arena_routing(
+        {"participants": {"a": {"provider": "bad\x1b[31m-provider", "model": "x/y\nforged:free"}}},
+        ["a"],
+        budget_usd=0.0,
+        speaker="a",
+    )
+    assert verdict["ok"] is False
+    detail = verdict.get("detail") or ""
+    assert "\x1b" not in detail and "\n" not in detail
+    assert "bad[31m-provider" in detail
+

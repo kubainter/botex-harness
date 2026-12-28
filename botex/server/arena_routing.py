@@ -57,11 +57,21 @@ _VALIDATION_REASONS = {
 }
 
 
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
 def _validation_detail(
     error: str, *, speaker: str = "", provider: str = "", model: str = ""
 ) -> str:
-    """Compose a bounded operator-facing failure detail from static phrases."""
+    """Compose a bounded operator-facing failure detail from static phrases.
+
+    Control characters are stripped from every interpolated component — the
+    detail is persisted and rendered operator-facing, so a crafted provider
+    or model name must not smuggle ANSI sequences or newline log-forgery.
+    """
     reason = _VALIDATION_REASONS.get(error, "routing validation failed")
+    clean_parts = [_CONTROL_CHARS.sub("", p) for p in (speaker, provider, model)]
+    speaker, provider, model = clean_parts
     route = "/".join(part for part in (provider, model or "(provider default)") if part)
     who = f"speaker '{speaker}'" if speaker else "arena route"
     return f"{who} {route}: {reason} ({error})"[:500]
