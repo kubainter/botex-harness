@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { api, ApiError } from '../api/client'
 import { wsManager } from '../api/ws'
 import { useSwarmStore } from '../stores/swarm'
-import type { ChannelMessageInfo, WorkOrderEvent, WorkOrderInfo, WorkspaceFreeze } from '../api/types'
+import type { ChannelMessageInfo, SwarmChannelInfo, WorkOrderEvent, WorkOrderInfo, WorkspaceFreeze } from '../api/types'
 import type { FakeWsManager } from './support/fakeWs'
 
 // The fake is loaded inside the factory: vi.mock is hoisted above every import.
@@ -41,6 +41,19 @@ function msg(message_id: string, created_at: string): ChannelMessageInfo {
     untrusted: true,
     metadata: {},
     created_at
+  }
+}
+
+function chan(channel_id: string, created_at: string, updated_at?: string): SwarmChannelInfo {
+  return {
+    channel_id,
+    name: channel_id,
+    topic: 'test',
+    participants: ['worker'],
+    acl_mode: 'participants',
+    created_by: 'test',
+    created_at,
+    updated_at: updated_at ?? created_at
   }
 }
 
@@ -304,6 +317,31 @@ describe('useSwarmStore · channel messages', () => {
       message: msg('m1', '2026-12-10T08:00:01Z')
     })
     expect(store.messagesByChannel.c9).toBeUndefined()
+  })
+})
+
+describe('useSwarmStore · channel list ordering', () => {
+  it('sorts channels by latest activity first, falling back to creation time', () => {
+    const store = useSwarmStore()
+    store.channels = [
+      chan('c-old', '2026-12-01T08:00:00Z'),
+      chan('c-new', '2026-12-10T08:00:00Z'),
+      chan('c-mid-active', '2026-12-05T08:00:00Z', '2026-12-12T08:00:00Z')
+    ]
+    expect(store.sortedChannels.map((c) => c.channel_id)).toEqual(['c-mid-active', 'c-new', 'c-old'])
+  })
+
+  it('reorders when a realtime message bumps channel activity', () => {
+    const store = useSwarmStore()
+    store.channels = [chan('c1', '2026-12-10T08:00:00Z'), chan('c2', '2026-12-11T08:00:00Z')]
+    expect(store.sortedChannels[0].channel_id).toBe('c2')
+    store.messagesByChannel = { c1: [] }
+    store.applyRealtimeEvent({
+      type: 'channel_message',
+      channel_id: 'c1',
+      message: msg('m1', '2026-12-12T08:00:00Z')
+    })
+    expect(store.sortedChannels[0].channel_id).toBe('c1')
   })
 })
 

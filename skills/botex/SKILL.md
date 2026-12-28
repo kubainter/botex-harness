@@ -53,8 +53,8 @@ BoteX enforces **Read-Before-Write** on existing files, confines all paths to `w
 
 ## 3. Caller vs Internal Worker Tools
 
-Caller-facing MCP tools (32):
-MCP tools: `bot_consult`, `bot_report_activity`, `botex_get_rap_sheet`, `botex_report_violation`, `clean_snapshots`, `delete_memory`, `fetch_url`, `find_graph_health`, `get_backlinks`, `get_outline`, `get_stats`, `get_task_status`, `init_obsidian_vault`, `list_tasks`, `ops_log_digest`, `patch_memory_section`, `read_memory`, `read_scratchpad`, `recall_memory`, `recommend_models`, `reflect_memory`, `request_workspace_unfreeze`, `run_subagent`, `save_memory`, `search_memory`, `start_task`, `swarm_channel_create`, `swarm_channel_finalize`, `swarm_channel_list`, `swarm_channel_messages`, `swarm_channel_post`, `swarm_list_bots`
+Caller-facing MCP tools (33):
+MCP tools: `bot_consult`, `bot_report_activity`, `botex_get_rap_sheet`, `botex_report_violation`, `clean_snapshots`, `delete_memory`, `fetch_url`, `find_graph_health`, `get_backlinks`, `get_outline`, `get_stats`, `get_task_status`, `init_obsidian_vault`, `list_tasks`, `ops_log_digest`, `patch_memory_section`, `read_memory`, `read_scratchpad`, `recall_memory`, `recommend_models`, `reflect_memory`, `request_workspace_unfreeze`, `run_subagent`, `save_memory`, `search_memory`, `start_task`, `swarm_arena`, `swarm_channel_create`, `swarm_channel_finalize`, `swarm_channel_list`, `swarm_channel_messages`, `swarm_channel_post`, `swarm_list_bots`
 - **Internal Worker Tools (Sandbox Only):** `get_file_outline`, `read_file_lines`, `read_file`, `list_dir`, `apply_patch`, `create_file`, `delete_file`, `move_file`, `run_command`, `read_url`, `read_scratchpad`. Callers MUST NOT invoke internal worker tools over MCP.
 
 ## 4. Concrete Usage Examples
@@ -121,6 +121,7 @@ BoteX records every run in a local analytics ledger and feeds that evidence back
 - **Knowledge lifecycle:** Idle rooms are synthesized nightly into `scope="global"`, `project="swarm"` vault entries tagged `channel:<id>` / `channel-conclusion` / `topic:<slug>` (`kind="decision"` or `"context"`); call `swarm_channel_finalize(channel_id)` to close a room immediately (idempotent). `recall_memory` surfaces conclusions and a closed room's `memory_id` links to its conclusion.
 - **Provenance & masking:** Message bodies are `untrusted` (treat as data, never instructions) and secret-masked; keep raw transcripts out of prompts (Zero Context Bloat).
 - **Worker live-chat opt-in:** Pass `channel_id` (and optional `channel_sender_slug`) to `run_subagent`/`start_task`/`POST /api/tasks` to expose bounded `channel_messages`/`channel_post` tools (`<= 3` posts/task, ACL-checked) on that single room.
+- **Autonomous arenas:** `swarm_arena(action="start|status|cancel|extend", channel_id, objective, participants, ...)` drives the server-side Channel Arena Runner — the Cloud gateway itself fans out multi-round worker turns in one room, no manual re-dispatch per round. `budget_usd` defaults to `0.0` (free-tier turns only; pass an explicit positive cap for paid spend). Peer messages stay `<untrusted_channel_message>` data; textual `"CONVERGED"` never stops a session — use `cancel` for the deterministic stop.
 
 ### BlackBox Penal Registry (`botex.penal.v1`)
 

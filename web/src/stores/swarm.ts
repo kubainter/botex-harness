@@ -343,6 +343,15 @@ export const useSwarmStore = defineStore('swarm', () => {
   const selectedChannel = computed<SwarmChannelInfo | null>(
     () => channels.value.find((c) => c.channel_id === selectedChannelId.value) ?? null
   )
+
+  // Presentation ordering: most recently active channel first (updated_at is
+  // bumped server-side and client-side on new messages; falls back to created_at).
+  const sortedChannels = computed<SwarmChannelInfo[]>(() =>
+    [...channels.value].sort((a, b) => {
+      const act = (b.updated_at || b.created_at).localeCompare(a.updated_at || a.created_at)
+      return act || b.created_at.localeCompare(a.created_at) || a.channel_id.localeCompare(b.channel_id)
+    })
+  )
   const selectedChannelMessages = computed<ChannelMessageInfo[]>(
     () => messagesByChannel.value[selectedChannelId.value ?? ''] ?? []
   )
@@ -948,9 +957,6 @@ export const useSwarmStore = defineStore('swarm', () => {
     const idx = channels.value.findIndex((c) => c.channel_id === row.channel_id)
     if (idx >= 0) channels.value[idx] = { ...channels.value[idx], ...row }
     else channels.value.push(row)
-    channels.value.sort(
-      (a, b) => a.created_at.localeCompare(b.created_at) || a.channel_id.localeCompare(b.channel_id)
-    )
   }
 
   function dedupeMessagesSorted(list: ChannelMessageInfo[]): ChannelMessageInfo[] {
@@ -1406,6 +1412,7 @@ export const useSwarmStore = defineStore('swarm', () => {
     mergeOrderEvents,
     // channels & realtime
     channels,
+    sortedChannels,
     selectedChannelId,
     selectedChannel,
     selectedChannelMessages,

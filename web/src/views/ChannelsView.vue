@@ -65,7 +65,7 @@
         </div>
 
         <ul v-if="swarm.channels.length" class="flex-1 min-h-0 overflow-y-auto divide-y divide-botex-800">
-          <li v-for="ch in swarm.channels" :key="ch.channel_id">
+          <li v-for="ch in swarm.sortedChannels" :key="ch.channel_id">
             <button
               type="button"
               :aria-current="swarm.selectedChannelId === ch.channel_id ? 'true' : undefined"
