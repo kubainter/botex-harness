@@ -732,7 +732,7 @@ DEFAULTS: Dict[str, Any] = {
             "ollama": {
                 "model": "Bielik-4.5B-v3.0-Instruct.Q4_K_M",
                 "enabled": True,
-                "timeout_s": 12.0,
+                "timeout_s": 25.0,
             },
             "nvidia": {
                 "model": "nvidia/nemotron-3.5-lightning-30b-a3b",

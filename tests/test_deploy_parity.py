@@ -17,10 +17,16 @@ import re
 from typing import Dict, List, Set, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MODELS_PRESET = REPO_ROOT / "deploy" / "oracle-vps" / "models-preset.ini"
-INSTALL_SH = REPO_ROOT / "deploy" / "oracle-vps" / "install.sh"
-LLAMA_REBUILD_SH = REPO_ROOT / "deploy" / "oracle-vps" / "llama-rebuild.sh"
-BIELIK_BENCH_SH = REPO_ROOT / "deploy" / "oracle-vps" / "bielik-bench.sh"
+DEPLOY_DIR = REPO_ROOT / "deploy" / "oracle-vps"
+MODELS_PRESET = DEPLOY_DIR / "models-preset.ini"
+INSTALL_SH = DEPLOY_DIR / "install.sh"
+LLAMA_REBUILD_SH = DEPLOY_DIR / "llama-rebuild.sh"
+BIELIK_BENCH_SH = DEPLOY_DIR / "bielik-bench.sh"
+BIELIK_SERVICE = DEPLOY_DIR / "bielik.service"
+BOTEX_CLOUD_SERVICE = DEPLOY_DIR / "botex-cloud.service"
+NIGHTLY_CURATOR_TIMER = DEPLOY_DIR / "botex-nightly-curator.timer"
+BOTEX_CURATOR_SH = DEPLOY_DIR / "botex-curator.sh"
+DEPLOY_YML = REPO_ROOT / ".github" / "workflows" / "deploy.yml"
 
 _PROVISIONED_GGUF_RE = re.compile(r"\$BIELIK_DIR/models/([A-Za-z0-9][A-Za-z0-9._-]*\.gguf)")
 _REQUIRED_CMAKE_FLAGS = (
@@ -177,3 +183,53 @@ def test_bielik_bench_embedded_python_is_valid_and_supports_model_arg() -> None:
     ast.parse(py_source, filename="bielik-bench.sh")
     assert '"model"' in py_source
     assert 'os.environ.get("MODEL"' in py_source
+
+
+def test_systemd_ram_caps_and_lf_endings() -> None:
+    bielik_raw = BIELIK_SERVICE.read_bytes()
+    assert b"\r\n" not in bielik_raw, "bielik.service must use LF line endings, not CRLF"
+    bielik_text = bielik_raw.decode("utf-8")
+    assert "MemoryHigh=14G" in bielik_text
+    assert "MemoryMax=16G" in bielik_text
+    assert "MemoryMax=12G" not in bielik_text
+
+    cloud_raw = BOTEX_CLOUD_SERVICE.read_bytes()
+    assert b"\r\n" not in cloud_raw, "botex-cloud.service must use LF line endings, not CRLF"
+    cloud_text = cloud_raw.decode("utf-8")
+    assert "MemoryMax=4G" in cloud_text
+    assert "MemoryMax=6G" not in cloud_text
+
+
+def test_nightly_curator_timer_schedule_and_lf_endings() -> None:
+    raw = NIGHTLY_CURATOR_TIMER.read_bytes()
+    assert b"\r\n" not in raw, "botex-nightly-curator.timer must use LF line endings, not CRLF"
+    text = raw.decode("utf-8")
+    assert "OnCalendar=*-*-* 00:00:00" in text
+    assert "RandomizedDelaySec=180" in text
+    assert "Persistent=true" in text
+
+
+def test_botex_curator_script_window_model_defer_and_warmup() -> None:
+    raw = BOTEX_CURATOR_SH.read_bytes()
+    assert b"\r\n" not in raw, "botex-curator.sh must use LF line endings, not CRLF"
+    text = raw.decode("utf-8")
+    assert "--window-end 07:00" in text
+    assert "--window-end 05:30" not in text
+    assert 'CURATOR_LOCAL_MODEL="${CURATOR_LOCAL_MODEL:-Bielik-4.5B-v3.0-Instruct.Q4_K_M}"' in text
+    assert "export CURATOR_LOCAL_MODEL" in text
+    # Bounded busy-task defer: 15m sleeps, capped retries, 05:00 hard cutoff.
+    assert "sleep 900" in text
+    assert "-ge 500" in text
+    # Best-effort 1-token warm-up against the llama.cpp OpenAI endpoint.
+    assert "127.0.0.1:8080/v1/chat/completions" in text
+    assert "max_tokens" in text
+    assert "Local model warm-up skipped" in text
+
+
+def test_deploy_yml_syncs_curator_units_without_service_restart() -> None:
+    text = DEPLOY_YML.read_text(encoding="utf-8")
+    assert "botex-nightly-curator.service" in text
+    assert "botex-nightly-curator.timer" in text
+    assert "enable --now botex-nightly-curator.timer" in text
+    assert "restart botex-nightly-curator.timer" in text
+    assert "restart botex-nightly-curator.service" not in text
