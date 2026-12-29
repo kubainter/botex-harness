@@ -200,14 +200,18 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .view-fade-enter-active,
   .view-fade-leave-active {
-    transition: none;
+    transition: opacity 0.08s ease;
   }
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  .view-fade-enter-from,
+  .view-fade-leave-to {
+    transform: none;
+  }
+  .animate-fadeIn {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+  html {
     scroll-behavior: auto !important;
   }
 }
