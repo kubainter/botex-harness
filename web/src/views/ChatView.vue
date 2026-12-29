@@ -16,7 +16,7 @@
         <button
           type="button"
           class="shrink-0 min-h-[44px] min-w-[44px] lg:min-h-[32px] lg:min-w-[32px] rounded hover:bg-botex-900/60 transition"
-          :aria-label="t('chat.error.dismiss')"
+          :aria-label="t('common.close')"
           @click="dismissSessionNotice"
         >
           ×
