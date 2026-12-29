@@ -49,7 +49,8 @@ export default defineConfig({
         globIgnores: ['**/SigmaViewport-*.js'],
         runtimeCaching: [
           {
-            urlPattern: /\/assets\/SigmaViewport-[\w-]+\.js$/,
+            urlPattern: ({ sameOrigin, url }) =>
+              sameOrigin && /\/assets\/SigmaViewport-[\w-]+\.js$/.test(url.pathname),
             handler: 'CacheFirst',
             options: {
               cacheName: 'memory-graph-assets',

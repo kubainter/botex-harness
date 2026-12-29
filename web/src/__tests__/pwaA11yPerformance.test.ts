@@ -30,6 +30,7 @@ describe('PWA fast-follow accessibility and performance guards', () => {
     expect(source).toContain("globPatterns: ['**/*.{js,css,html,woff2}']")
     expect(source).toContain("globIgnores: ['**/SigmaViewport-*.js']")
     expect(source).toContain('runtimeCaching')
+    expect(source).toContain('sameOrigin')
     expect(source).toContain('memory-graph-assets')
     expect(source).toContain("'CacheFirst'")
   })
