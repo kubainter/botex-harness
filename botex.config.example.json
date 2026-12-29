@@ -145,7 +145,7 @@
       "account_id": "",
       "models": {
         "default": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-        "coding": "@cf/qwen/qwen2.5-coder-32b-instruct",
+        "coding": "@cf/qwen/qwen3.8-27b",
         "fast": "@cf/zai-org/glm-4.7-flash"
       },
       "model_fallbacks": {
@@ -155,7 +155,6 @@
           "@cf/openai/gpt-oss-120b"
         ],
         "coding": [
-          "@cf/qwen/qwen3.8-27b",
           "@cf/openai/gpt-oss-120b",
           "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
         ],

@@ -390,16 +390,13 @@ DEFAULTS: Dict[str, Any] = {
                 # still lists them, so keep them out of agent profiles.
                 "@cf/meta/llama-3.1-8b-instruct-fp8",
                 "@cf/qwen/qwen3-30b-a3b-fp8",
+                "@cf/qwen/qwen2.5-coder-32b-instruct",
             ],
             "profile_denylists": {},
             "capabilities": {
                 "@cf/meta/llama-3.3-70b-instruct-fp8-fast": {
                     "supports_tools": True,
                     "context_length": 131072,
-                },
-                "@cf/qwen/qwen2.5-coder-32b-instruct": {
-                    "supports_tools": True,
-                    "context_length": 32768,
                 },
                 "@cf/qwen/qwen3.8-27b": {
                     "supports_tools": True,
@@ -420,7 +417,7 @@ DEFAULTS: Dict[str, Any] = {
             },
             "models": {
                 "default": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-                "coding": "@cf/qwen/qwen2.5-coder-32b-instruct",
+                "coding": "@cf/qwen/qwen3.8-27b",
                 "fast": "@cf/zai-org/glm-4.7-flash",
             },
             "model_fallbacks": {
@@ -430,7 +427,6 @@ DEFAULTS: Dict[str, Any] = {
                     "@cf/openai/gpt-oss-120b",
                 ],
                 "coding": [
-                    "@cf/qwen/qwen3.8-27b",
                     "@cf/openai/gpt-oss-120b",
                     "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
                 ],

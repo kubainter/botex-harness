@@ -49,18 +49,37 @@ except (ImportError, ValueError):
 # asserting ``choices[0].message.tool_calls[0].function.name`` — never treat
 # ``GET /models`` HTTP 200 as proof that a model is callable or supports tools.
 _ACTIVE_NVIDIA_MODELS: set[str] = {
-    "google/diffusiongemma-26b-a4b-it",
-    "meta/llama-3.2-11b-vision-instruct",
-    "meta/muse-glimmer-30b",
+    "google/gemma-3-12b-it",
+    "minimaxai/minimax-m3.1-flash",
+    "moonshotai/kimi-k3.1-pro",
     "nvidia/ising-calibration-1.5-31b",
     "nvidia/llama-3.1-nemotron-safety-guard-8b-v3",
-    "nvidia/nemotron-3.5-content-safety",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     "nvidia/nemotron-3.5-lightning-30b-a3b",
     "nvidia/nemotron-3.5-super-vl-120b-a12b",
-    "nvidia/nemotron-parse-2.0",
     "nvidia/riva-translate-4b-instruct-v2",
+    "poolside/laguna-xs-2.1",
     "stepfun-ai/step-5-preview",
+    "z-ai/glm-5.3-flash",
 }
+
+_NON_CHAT_MODEL_TYPES: frozenset[str] = frozenset(
+    {
+        "embed",
+        "embedding",
+        "embeddings",
+        "rerank",
+        "translation",
+        "guard",
+        "safety",
+        "parse",
+        "asr",
+        "tts",
+        "image",
+        "video",
+        "clip",
+    }
+)
 
 CACHE_FILE_DEFAULT: Path = PROJECT_ROOT / ".model_pricing.json"
 DEFAULT_TTL_HOURS: float = 24.0
@@ -436,6 +455,14 @@ class ModelCatalog:
         for raw in raw_list:
             if not isinstance(raw, dict):
                 continue
+            if raw.get("active") is False:
+                continue
+            raw_model_type = raw.get("model_type")
+            if (
+                isinstance(raw_model_type, str)
+                and raw_model_type.strip().lower() in _NON_CHAT_MODEL_TYPES
+            ):
+                continue
             slug = raw.get("id")
             if not slug or not isinstance(slug, str):
                 continue
@@ -452,11 +479,14 @@ class ModelCatalog:
         clean_raw = _sanitize_raw_payload(raw) if isinstance(raw, (dict, list)) else raw
 
         caps = self.provider.get_model_capabilities(slug)
-        raw_ctx = (
-            caps.get("context_length") if "context_length" in caps else raw.get("context_length")
-        )
+        if "context_length" in caps:
+            raw_ctx = caps.get("context_length")
+        elif raw.get("context_length") is not None:
+            raw_ctx = raw.get("context_length")
+        else:
+            raw_ctx = raw.get("context_window")
         try:
-            ctx = int(float(raw_ctx or 0))
+            ctx = 0 if raw_ctx is None or isinstance(raw_ctx, bool) else max(0, int(float(raw_ctx)))
         except (ValueError, TypeError, OverflowError):
             ctx = 0
 
@@ -535,11 +565,15 @@ class ModelCatalog:
         elif "tools" in caps:
             supports_tools = bool(caps["tools"])
         else:
+            raw_supports_tools = raw.get("supports_tools")
             supported_params = raw.get("supported_parameters")
-            if supported_params is None:
-                supports_tools = None
+            supported_features = raw.get("supported_features")
+            if isinstance(raw_supports_tools, bool):
+                supports_tools = raw_supports_tools
             elif isinstance(supported_params, (list, tuple, set)):
                 supports_tools = "tools" in supported_params
+            elif isinstance(supported_features, (list, tuple, set)):
+                supports_tools = "tools" in supported_features
             else:
                 supports_tools = None
 
@@ -1049,8 +1083,8 @@ def get_consolidated_models(
 
     if "nvidia" in norm_providers:
         nv_seed = ModelMetadata(
-            id="meta/llama-3.2-11b-vision-instruct",
-            name="Llama 3.2 11B Vision Instruct (NIM)",
+            id="nvidia/nemotron-3.5-lightning-30b-a3b",
+            name="Nemotron 3.5 Lightning 30B (NIM)",
             context_length=131072,
             prompt_price_per_m=0.0,
             completion_price_per_m=0.0,
@@ -1141,11 +1175,10 @@ def get_consolidated_models(
 FREE_TIER_FAILOVER_CHAIN: Tuple[Dict[str, str], ...] = (
     {"provider": "nvidia", "model": "nvidia/nemotron-3.5-super-vl-120b-a12b"},
     {"provider": "nvidia", "model": "nvidia/nemotron-3.5-lightning-30b-a3b"},
-    {"provider": "openrouter-free", "model": "deepseek/deepseek-r1:free"},
-    {"provider": "openrouter-free", "model": "qwen/qwen-2.5-coder-32b-instruct:free"},
-    {"provider": "openrouter-free", "model": "meta-llama/llama-3.3-70b-instruct:free"},
-    {"provider": "openrouter-free", "model": "google/gemini-2.0-flash-thinking-exp:free"},
-    {"provider": "openrouter-free", "model": "google/gemini-2.0-flash-exp:free"},
+    {"provider": "openrouter-free", "model": "nvidia/nemotron-3-ultra-550b-a55b:free"},
+    {"provider": "openrouter-free", "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"},
+    {"provider": "openrouter-free", "model": "nvidia/nemotron-3.5-lightning:free"},
+    {"provider": "openrouter-free", "model": "openrouter/free"},
 )
 
 
