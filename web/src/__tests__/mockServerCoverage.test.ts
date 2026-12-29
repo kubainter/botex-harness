@@ -238,6 +238,27 @@ describe('mock server populated API surface', () => {
     const overlap = older.data.messages.some((m: any) => page.data.messages.some((x: any) => x.message_id === m.message_id))
     expect(overlap).toBe(false)
 
+    const denied = await post('/api/swarm/channels/coord-deploy/messages', {
+      sender_slug: 'intruder',
+      content: 'coverage denied message',
+    })
+    expect(denied.status).toBe(403)
+    expect(denied.data.detail.error).toBe('ACL_DENIED')
+    const invalidSender = await post('/api/swarm/channels/coord-deploy/messages', {
+      sender_slug: 'bad"sender',
+      content: 'coverage invalid sender',
+      operator_override: true,
+    })
+    expect(invalidSender.status).toBe(400)
+    expect(invalidSender.data.detail.error).toBe('INVALID_SENDER')
+    const oversized = await post('/api/swarm/channels/coord-deploy/messages', {
+      sender_slug: 'operator',
+      content: 'x'.repeat(8001),
+      operator_override: true,
+    })
+    expect(oversized.status).toBe(400)
+    expect(oversized.data.detail.error).toBe('MESSAGE_TOO_LARGE')
+
     const posted = await post('/api/swarm/channels/coord-deploy/messages', {
       sender_slug: 'operator',
       content: 'coverage probe message',
@@ -524,22 +545,46 @@ describe('mock server populated API surface', () => {
     })
     expect(dispatch.status).toBe(200)
     expect(dispatch.data.order.status).toBe('RUNNING')
+    const redispatch = await post('/api/swarm/orders/wo-coverage-order/dispatch', {
+      host_id: 'desktop-dev-win',
+      workspace_id: 'ws_harness',
+      harness_id: 'devin',
+    })
+    expect(redispatch.status).toBe(409)
+    expect(redispatch.data.detail.reason).toBe('illegal_transition')
     const paused = await post('/api/swarm/orders/wo-coverage-order/pause', { reason: 'coverage' })
     expect(paused.status).toBe(200)
     expect(paused.data.order.status).toBe('PAUSED')
+    const repaused = await post('/api/swarm/orders/wo-coverage-order/pause', {})
+    expect(repaused.status).toBe(409)
+    expect(repaused.data.detail.reason).toBe('illegal_transition')
     const resumed = await post('/api/swarm/orders/wo-coverage-order/resume', {})
     expect(resumed.status).toBe(200)
     expect(resumed.data.order.status).toBe('RUNNING')
 
     const detail = await api('/api/swarm/orders/wo-coverage-order')
     const epoch = detail.data.order.epoch
+    const missingEpochFence = await post('/api/swarm/orders/wo-coverage-order/fence', { reason: 'missing epoch' })
+    expect(missingEpochFence.status).toBe(400)
+    const invalidFenceStatus = await post('/api/swarm/orders/wo-coverage-order/fence', { expected_epoch: epoch, status: 'DONE' })
+    expect(invalidFenceStatus.status).toBe(400)
     const staleFence = await post('/api/swarm/orders/wo-coverage-order/fence', { expected_epoch: epoch + 1 })
     expect(staleFence.status).toBe(409)
     expect(staleFence.data.detail.error).toBe('EPOCH_MISMATCH')
     const fenced = await post('/api/swarm/orders/wo-coverage-order/fence', { expected_epoch: epoch, reason: 'coverage fence' })
     expect(fenced.status).toBe(200)
     expect(fenced.data.status).toBe('FENCED')
-    const cancelled = await post('/api/swarm/orders/wo-coverage-order/cancel', {})
+    const cancelTerminal = await post('/api/swarm/orders/wo-coverage-order/cancel', {})
+    expect(cancelTerminal.status).toBe(409)
+    expect(cancelTerminal.data.detail.reason).toBe('order_terminal')
+
+    const cancelOrder = await post('/api/swarm/orders', {
+      order_id: 'wo-coverage-cancel',
+      bot_slug: 'coverage-bot',
+      payload: { workspace_id: 'ws_harness', goal: 'Coverage cancel lifecycle' },
+    })
+    expect(cancelOrder.status).toBe(201)
+    const cancelled = await post('/api/swarm/orders/wo-coverage-cancel/cancel', {})
     expect(cancelled.status).toBe(200)
     expect(cancelled.data.order.status).toBe('CANCELLED')
 
@@ -623,6 +668,10 @@ describe('mock server populated API surface', () => {
     expect(vision.data.status).toBe('DEFECT_DETECTED')
     expect(vision.data.finding).toContain('overflow')
 
+    const malformed = await api('/api/swarm/channels', { method: 'POST', body: '{' })
+    expect(malformed.status).toBe(400)
+    expect((await api('/api/health')).status).toBe(200)
+
     const gate = await rawPost('/api/auth/gate', {})
     expect(gate.status).toBe(200)
     expect(String(gate.headers['set-cookie'] || '')).toContain('botex_gate=')
@@ -682,6 +731,7 @@ describe('mock server populated API surface', () => {
       const ws = new WebSocket(wsUrl)
       const types: string[] = []
       ws.addEventListener('open', () => {
+        ws.send('{')
         ws.send(JSON.stringify({ type: 'auth', token: 'botex-audit-token' }))
         ws.send(JSON.stringify({ type: 'message', message: 'coverage websocket turn', session_id: 'sess_swarm_02' }))
       })

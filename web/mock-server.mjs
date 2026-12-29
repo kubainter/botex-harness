@@ -1009,6 +1009,65 @@ function memoryCanvasPayload(memoryId) {
 // Router
 // ---------------------------------------------------------------------------
 
+const SAFE_IDENTIFIER_RE = /^[A-Za-z0-9_-]{1,128}$/
+const VALID_FENCE_STATUSES = new Set(['FENCED', 'HANDOFF', 'STUCK', 'BLOCKED'])
+const ORDER_TERMINAL_STATUSES = new Set(['DONE', 'FAILED', 'BLOCKED', 'NEEDS_HUMAN', 'FENCED', 'CANCELLED'])
+const ORDER_NONTERMINAL_STATUSES = ['QUEUED', 'RUNNING', 'STUCK', 'TRIAGED', 'HANDOFF', 'VERIFYING', 'PAUSED']
+const ORDER_MACHINE_EDGES = new Set([
+  'QUEUED->RUNNING', 'QUEUED->STUCK', 'QUEUED->BLOCKED', 'QUEUED->NEEDS_HUMAN',
+  'RUNNING->STUCK', 'RUNNING->PAUSED', 'PAUSED->RUNNING', 'RUNNING->VERIFYING',
+  'RUNNING->FAILED', 'RUNNING->BLOCKED', 'RUNNING->NEEDS_HUMAN',
+  'STUCK->TRIAGED', 'STUCK->BLOCKED', 'STUCK->NEEDS_HUMAN',
+  'TRIAGED->HANDOFF', 'TRIAGED->RUNNING', 'TRIAGED->BLOCKED', 'TRIAGED->NEEDS_HUMAN',
+  'HANDOFF->RUNNING', 'HANDOFF->STUCK', 'HANDOFF->VERIFYING', 'HANDOFF->BLOCKED', 'HANDOFF->NEEDS_HUMAN',
+  'VERIFYING->DONE', 'VERIFYING->STUCK', 'VERIFYING->FAILED', 'VERIFYING->BLOCKED', 'VERIFYING->NEEDS_HUMAN',
+  ...ORDER_NONTERMINAL_STATUSES.flatMap((status) => [`${status}->FENCED`, `${status}->CANCELLED`]),
+])
+
+function canOrderTransition(current, target) {
+  if (!current || !target || ORDER_TERMINAL_STATUSES.has(current)) return false
+  return ORDER_MACHINE_EDGES.has(`${current}->${target}`)
+}
+
+function orderTransitionFailure(current, target) {
+  if (ORDER_TERMINAL_STATUSES.has(current)) return { reason: 'order_terminal', status: current }
+  if (!canOrderTransition(current, target)) return { reason: 'illegal_transition', status: current, from: current, to: target }
+  return null
+}
+
+function sanitizeMockIdentifier(value) {
+  const clean = String(value || '').trim()
+  return SAFE_IDENTIFIER_RE.test(clean) ? clean : ''
+}
+
+function sanitizeOriginClaim(value) {
+  const normalized = String(value || '').normalize('NFKC').trim()
+  if (!normalized) return ''
+  const [rawAgent = '', rawHost = ''] = normalized.split('@')
+  const rawHead = rawAgent.trim().toLowerCase()
+  if (rawHead === 'steward' || rawHead.startsWith('steward:') || rawHead.startsWith('steward-') || rawHead.startsWith('steward_') || rawHead.startsWith('steward.')) return ''
+  const agent = rawAgent.replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 32)
+  const host = rawHost.replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 32)
+  const lower = agent.toLowerCase()
+  if (!agent || ['human', 'human-curated', 'operator', 'curator'].includes(lower)) return ''
+  if (lower === 'steward' || lower.startsWith('steward-') || lower.startsWith('steward_') || lower.startsWith('steward.')) return ''
+  return host ? `${agent}@${host}` : agent
+}
+
+function escapeXmlAttr(value) {
+  return String(value || '').replace(/"/g, '&quot;')
+}
+
+function wrapUntrustedChannelMessage(content, sender, channelId, origin) {
+  const attrs = [
+    ['sender', sender],
+    ['channel', channelId],
+    ['origin', origin],
+  ].filter(([, value]) => value).map(([key, value]) => `${key}="${escapeXmlAttr(value)}"`).join(' ')
+  const safeContent = String(content).replace(/<\/\s*untrusted_channel_message\s*>/gi, '<\\/untrusted_channel_message>')
+  return `<untrusted_channel_message${attrs ? ' ' + attrs : ''}>\n${safeContent}\n</untrusted_channel_message>`
+}
+
 const json = (res, code, body, headers = {}) => {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', ...headers })
   res.end(JSON.stringify(body))
@@ -1390,18 +1449,39 @@ function route(method, pathname, query, body, res, headers = {}) {
       const ts = new Date().toISOString()
       if (action === 'dispatch') {
         if (!body.host_id || !body.workspace_id || !body.harness_id) return json(res, 400, { detail: { ok: false, error: 'DISPATCH_TARGET_INCOMPLETE' } })
+        const failure = orderTransitionFailure(o.status, 'RUNNING')
+        if (failure) return json(res, 409, { detail: { ok: false, order_id: id, ...failure } })
         Object.assign(o, { host_id: body.host_id, workspace_id: body.workspace_id, harness_id: body.harness_id, status: 'RUNNING', epoch: o.epoch + 1, verification_pending: false, updated_at: ts })
       } else if (action === 'fence') {
-        if (body.expected_epoch !== undefined && Number(body.expected_epoch) !== o.epoch) {
-          return json(res, 409, { detail: { ok: false, error: 'EPOCH_MISMATCH', current_epoch: o.epoch, expected_epoch: Number(body.expected_epoch) } })
+        const hasLocalEpoch = body.local_epoch !== undefined && body.local_epoch !== null
+        const hasExpectedEpoch = body.expected_epoch !== undefined && body.expected_epoch !== null
+        if (hasLocalEpoch && hasExpectedEpoch && Number(body.local_epoch) !== Number(body.expected_epoch)) {
+          return json(res, 400, { detail: 'Conflicting local_epoch and expected_epoch values.' })
         }
-        Object.assign(o, { status: body.status || 'FENCED', epoch: o.epoch + 1, status_reason: body.reason || 'fenced from cockpit', updated_at: ts })
+        if (!hasLocalEpoch && !hasExpectedEpoch) {
+          return json(res, 400, { detail: 'local_epoch or expected_epoch is required.' })
+        }
+        const reqEpoch = Number(hasLocalEpoch ? body.local_epoch : body.expected_epoch)
+        if (!Number.isInteger(reqEpoch) || reqEpoch < 0) {
+          return json(res, 400, { detail: 'local_epoch or expected_epoch is required.' })
+        }
+        if (reqEpoch !== o.epoch) {
+          return json(res, 409, { detail: { ok: false, error: 'EPOCH_MISMATCH', current_epoch: o.epoch, expected_epoch: reqEpoch } })
+        }
+        const fenceStatus = String(body.status || 'FENCED').trim().toUpperCase()
+        if (!VALID_FENCE_STATUSES.has(fenceStatus)) {
+          return json(res, 400, { detail: 'Invalid fence status.' })
+        }
+        Object.assign(o, { status: fenceStatus, epoch: o.epoch + 1, status_reason: body.reason || 'fenced from cockpit', updated_at: ts })
         return json(res, 200, { ok: true, order_id: id, epoch: o.epoch, status: o.status })
       } else {
-        if (action === 'pause' && o.status !== 'RUNNING') return json(res, 409, { detail: { ok: false, error: 'ORDER_NOT_RUNNING', status: o.status } })
-        if (action === 'resume' && o.status !== 'PAUSED') return json(res, 409, { detail: { ok: false, error: 'ORDER_NOT_PAUSED', status: o.status } })
-        if (action === 'cancel' && ['DONE', 'FAILED', 'CANCELLED'].includes(o.status)) return json(res, 409, { detail: { ok: false, error: 'ORDER_TERMINAL', status: o.status } })
-        Object.assign(o, { status: { pause: 'PAUSED', resume: 'RUNNING', cancel: 'CANCELLED' }[action], epoch: o.epoch + 1, updated_at: ts })
+        const targetStatus = { pause: 'PAUSED', resume: 'RUNNING', cancel: 'CANCELLED' }[action]
+        if (body.fencing_epoch !== undefined && body.fencing_epoch !== null && Number(body.fencing_epoch) !== o.epoch) {
+          return json(res, 409, { detail: { ok: false, error: 'EPOCH_MISMATCH', order_id: id, current_epoch: o.epoch } })
+        }
+        const failure = orderTransitionFailure(o.status, targetStatus)
+        if (failure) return json(res, 409, { detail: { ok: false, order_id: id, ...failure } })
+        Object.assign(o, { status: targetStatus, epoch: o.epoch + 1, updated_at: ts })
       }
       return json(res, 200, { ok: true, order: { ...o } })
     }
@@ -1454,27 +1534,43 @@ function route(method, pathname, query, body, res, headers = {}) {
       return json(res, 200, { ok: true, channel_id: channelId, messages: rows, count: rows.length })
     }
     if (method === 'POST') {
-      const sender = String(body.sender_slug || '').trim()
+      const sender = sanitizeMockIdentifier(body.sender_slug)
       const content = String(body.content || '')
       if (!sender) return json(res, 400, { detail: { ok: false, error: 'INVALID_SENDER' } })
       if (!content.trim()) return json(res, 400, { detail: { ok: false, error: 'EMPTY_CONTENT' } })
+      if (content.length > 8000) return json(res, 400, { detail: { ok: false, error: 'MESSAGE_TOO_LARGE' } })
+      let metadata = {}
+      if (body.metadata !== undefined) {
+        if (!body.metadata || typeof body.metadata !== 'object' || Array.isArray(body.metadata)) {
+          return json(res, 400, { detail: { ok: false, error: 'INVALID_METADATA' } })
+        }
+        try {
+          if (JSON.stringify(body.metadata).length > 4000) {
+            return json(res, 400, { detail: { ok: false, error: 'INVALID_METADATA' } })
+          }
+        } catch {
+          return json(res, 400, { detail: { ok: false, error: 'INVALID_METADATA' } })
+        }
+        metadata = body.metadata
+      }
       const participants = channel.participants || []
       const bypassAcl = body.operator_override === true
       if (!bypassAcl && channel.acl_mode === 'participants' && participants.length && !participants.includes(sender)) {
         return json(res, 403, { detail: { ok: false, error: 'ACL_DENIED', channel_id: channelId } })
       }
       const untrusted = body.untrusted !== false
+      const senderOrigin = sanitizeOriginClaim(body.sender_origin)
       const storedContent = untrusted
-        ? `<untrusted_channel_message sender="${sender}" channel="${channelId}" origin="${String(body.sender_origin || '')}">\n${content}\n</untrusted_channel_message>`
+        ? wrapUntrustedChannelMessage(content, sender, channelId, senderOrigin)
         : content
       const msg = {
         message_id: 'cm_' + randomUUID().replaceAll('-', '').slice(0, 20),
         channel_id: channelId,
         sender_slug: sender,
-        sender_origin: String(body.sender_origin || ''),
+        sender_origin: senderOrigin,
         content: storedContent,
         untrusted,
-        metadata: body.metadata && typeof body.metadata === 'object' ? body.metadata : {},
+        metadata,
         created_at: new Date().toISOString(),
       }
       all.push(msg)
@@ -2030,7 +2126,7 @@ function channelMessage(messageId, channelId, senderSlug, content, msAgo, extra 
     sender_slug: senderSlug,
     sender_origin: senderOrigin,
     content: untrusted
-      ? `<untrusted_channel_message sender="${senderSlug}" channel="${channelId}" origin="${senderOrigin}">\n${content}\n</untrusted_channel_message>`
+      ? wrapUntrustedChannelMessage(content, senderSlug, channelId, senderOrigin)
       : content,
     untrusted,
     metadata: extra.metadata || {},
@@ -2536,7 +2632,12 @@ function emitRealtime(body) {
           channel_id: channelId,
           sender_slug: String(body.sender_slug || 'sentinel'),
           sender_origin: 'mock-emit',
-          content: String(body.content || 'Realtime channel fixture message with long token ' + LONG_UNBROKEN_TOKEN),
+          content: wrapUntrustedChannelMessage(
+            String(body.content || 'Realtime channel fixture message with long token ' + LONG_UNBROKEN_TOKEN),
+            String(body.sender_slug || 'sentinel'),
+            channelId,
+            'mock-emit'
+          ),
           untrusted: true,
           metadata: {},
           created_at: new Date().toISOString(),
@@ -2560,8 +2661,11 @@ function emitRealtime(body) {
     const channelId = String(body.channel_id || 'coord-deploy')
     const existing = CHANNEL_ARENAS[channelId]
     if (!existing) return { ok: false, error: 'unknown_arena' }
-    if (body.arena && typeof body.arena === 'object') Object.assign(existing.arena, body.arena)
-    else {
+    if (body.arena && typeof body.arena === 'object') {
+      for (const [key, value] of Object.entries(body.arena)) {
+        if (key !== '__proto__') existing.arena[key] = value
+      }
+    } else {
       if (body.status) existing.arena.status = String(body.status)
       if (body.stop_reason) existing.arena.stop_reason = String(body.stop_reason)
     }
