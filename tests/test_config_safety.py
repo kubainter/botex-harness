@@ -375,3 +375,43 @@ def test_openrouter_free_missing_catalog_keeps_fallbacks(monkeypatch, tmp_path):
 
     cands = server_config.resolve_model_candidates("", "default", "openrouter-free")
     assert cands == ["live/kept:free", "dead/absent:free", "openrouter/free"]
+
+
+def test_config_has_no_retired_cf_nvidia_openrouter_slugs():
+    """Retired upstream slugs stay out of active model and fallback config."""
+    from botex.server.config import DEFAULTS
+
+    retired = {
+        "@cf/qwen/qwen2.5-coder-32b-instruct",
+        "mistralai/mistral-large-4-1t-a52b",
+        "moonshotai/kimi-k2",
+    }
+    committed = json.loads((REPO_ROOT / "botex.config.json").read_text(encoding="utf-8"))
+
+    def active_slugs(providers: dict) -> list[str]:
+        slugs: list[str] = []
+        for section in providers.values():
+            if not isinstance(section, dict):
+                continue
+            models = section.get("models")
+            if isinstance(models, dict):
+                slugs.extend(str(v) for v in models.values())
+            fallbacks = section.get("model_fallbacks")
+            if not isinstance(fallbacks, dict):
+                continue
+            for chain in fallbacks.values():
+                if isinstance(chain, str):
+                    slugs.append(chain)
+                elif isinstance(chain, list):
+                    slugs.extend(str(v) for v in chain)
+        return slugs
+
+    for label, providers in (
+        ("botex.config.json", committed["providers"]),
+        ("DEFAULTS", DEFAULTS["providers"]),
+    ):
+        slugs = active_slugs(providers)
+        for dead in retired:
+            assert dead not in slugs, f"{label} still configures retired slug {dead}"
+
+    assert "@cf/qwen/qwen2.5-coder-32b-instruct" in DEFAULTS["providers"]["cloudflare"]["denylist"]

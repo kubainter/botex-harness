@@ -20,7 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from botex.catalog import CACHE_FILE_DEFAULT, ModelCatalog, ModelMetadata
+from botex.catalog import CACHE_FILE_DEFAULT, FREE_TIER_FAILOVER_CHAIN, ModelCatalog, ModelMetadata
 from botex.providers import BaseProvider
 
 
@@ -1213,3 +1213,152 @@ def test_openrouter_free_fallback_seeds_have_no_dead_slugs(isolated_cache_path):
     for dead in _DEAD_OPENROUTER_FREE_SLUGS:
         assert dead not in ids
     assert "liquid/lfm-3-1.7b:free" in ids
+
+
+# ---------------------------------------------------------------------------
+# Plan 162: provider wire-shape parsing, inactive filtering, and drift cleanup
+# ---------------------------------------------------------------------------
+
+
+def test_parse_raw_entry_nvidia_context_window_and_supports_tools(isolated_cache_path: Path):
+    """NVIDIA wire fields populate context length and tool capability."""
+    mock_provider = MagicMock(spec=BaseProvider)
+    mock_provider.name = "nvidia"
+    mock_provider.base_url = "https://integrate.api.nvidia.com/v1"
+    mock_provider.config = {}
+    mock_provider.get_model_capabilities.return_value = {}
+    catalog = ModelCatalog(
+        provider_name="nvidia",
+        provider=mock_provider,
+        cache_file=isolated_cache_path,
+    )
+
+    meta = catalog._parse_raw_entry(
+        {
+            "id": "moonshotai/kimi-k3.1-pro",
+            "context_window": 1048576,
+            "supports_tools": True,
+        },
+        deny_patterns=[],
+    )
+    assert meta.context_length == 1048576
+    assert meta.supports_tools is True
+
+    bool_ctx = catalog._parse_raw_entry(
+        {"id": "nvidia/bool-context", "context_window": True},
+        deny_patterns=[],
+    )
+    assert bool_ctx.context_length == 0
+
+
+def test_parse_raw_entry_groq_supported_features_tools(isolated_cache_path: Path):
+    """Groq supported_features maps tool support without OpenRouter fields."""
+    mock_provider = MagicMock(spec=BaseProvider)
+    mock_provider.name = "groq"
+    mock_provider.base_url = "https://api.groq.com/openai/v1"
+    mock_provider.config = {}
+    mock_provider.get_model_capabilities.return_value = {}
+    catalog = ModelCatalog(
+        provider_name="groq",
+        provider=mock_provider,
+        cache_file=isolated_cache_path,
+    )
+
+    tools_meta = catalog._parse_raw_entry(
+        {"id": "groq/tool-model", "supported_features": ["tools"]},
+        deny_patterns=[],
+    )
+    assert tools_meta.supports_tools is True
+
+    no_tools_meta = catalog._parse_raw_entry(
+        {"id": "groq/json-model", "supported_features": ["json_mode"]},
+        deny_patterns=[],
+    )
+    assert no_tools_meta.supports_tools is False
+
+
+def test_fetch_from_provider_skips_inactive_and_non_chat_model_types(isolated_cache_path: Path):
+    """Inactive Groq entries and non-chat NVIDIA model types are filtered out."""
+    mock_provider = MagicMock(spec=BaseProvider)
+    mock_provider.name = "nvidia"
+    mock_provider.base_url = "https://integrate.api.nvidia.com/v1"
+    mock_provider.config = {}
+    mock_provider.resolve_api_key.return_value = ""
+    mock_provider.get_model_capabilities.return_value = {}
+    mock_provider.fetch_catalog.return_value = [
+        {"id": "groq/inactive-model", "active": False},
+        {"id": "nvidia/embedding-model", "model_type": "embed"},
+        {"id": "nvidia/guard-model", "model_type": "guard"},
+        {"id": "nvidia/vlm-chat", "model_type": "vlm"},
+        {"id": "groq/active-chat", "active": True},
+    ]
+    catalog = ModelCatalog(
+        provider_name="nvidia",
+        provider=mock_provider,
+        cache_file=isolated_cache_path,
+    )
+
+    models = catalog.fetch_from_provider()
+    assert [m.id for m in models] == ["nvidia/vlm-chat", "groq/active-chat"]
+
+
+def test_free_tier_failover_chain_has_no_dead_openrouter_slugs():
+    """Retired OpenRouter :free slugs stay out of the tier-0 cascade."""
+    dead_slugs = {
+        "deepseek/deepseek-r1:free",
+        "qwen/qwen-2.5-coder-32b-instruct:free",
+        "meta-llama/llama-3.3-70b-instruct:free",
+        "google/gemini-2.0-flash-thinking-exp:free",
+        "google/gemini-2.0-flash-exp:free",
+    }
+    chain_models = [entry["model"] for entry in FREE_TIER_FAILOVER_CHAIN]
+    assert dead_slugs.isdisjoint(chain_models)
+    assert chain_models[-1] == "openrouter/free"
+
+
+def test_cloudflare_fetch_catalog_emits_incident_on_page2_error():
+    """A page-2 failure keeps page-1 models and emits redacted incident evidence."""
+    from botex.providers.providers import CloudflareWorkersAIProvider
+
+    page1_payload = {
+        "success": True,
+        "result": [
+            {
+                "name": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                "task": {"name": "Text Generation"},
+                "properties": [],
+            }
+        ],
+        "result_info": {"page": 1, "total_pages": 2},
+    }
+
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return page1_payload
+
+    class FakeClient:
+        def get(self, url: str, headers: Dict[str, str], timeout: float):
+            if "&page=2" in url:
+                raise RuntimeError("page 2 unavailable")
+            return FakeResponse()
+
+    records = []
+    provider = CloudflareWorkersAIProvider("cloudflare", {"account_id": "acc123"})
+
+    with patch("botex.providers.http_pool.get_sync_client", return_value=FakeClient()):
+        models = provider.fetch_catalog(api_key="cf-token", incident_sink=records.append)
+
+    assert models == [{"id": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"}]
+    assert len(records) == 2
+    assert [r["operation"] for r in records] == [
+        "catalog_models_native",
+        "catalog_models_native",
+    ]
+    assert records[-1]["exception_type"] == "RuntimeError"
+    assert "page" in records[-1]["request"]["query_keys"]

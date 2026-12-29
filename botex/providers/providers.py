@@ -2848,6 +2848,9 @@ class CloudflareWorkersAIProvider(BaseProvider):
                 total_pages = 1
         for page in range(2, total_pages + 1):
             page_url = f"{base_search_url}&page={page}"
+            page_started = time.monotonic()
+            page_resp: Any = None
+            page_data: Any = None
             try:
                 page_resp = get_sync_client().get(page_url, headers=headers, timeout=timeout)
                 page_resp.raise_for_status()
@@ -2855,7 +2858,22 @@ class CloudflareWorkersAIProvider(BaseProvider):
                 page_items = page_data.get("result") if isinstance(page_data, dict) else None
                 if isinstance(page_items, list):
                     all_items.extend(i for i in page_items if isinstance(i, dict))
-            except Exception:
+            except Exception as exc:
+                emit_incident_safe(
+                    incident_sink,
+                    build_incident_record(
+                        provider=self.name,
+                        operation="catalog_models_native",
+                        method="GET",
+                        url=page_url,
+                        headers=headers,
+                        response_status=getattr(page_resp, "status_code", None),
+                        response_headers=getattr(page_resp, "headers", None),
+                        response_body=page_data,
+                        duration_ms=int((time.monotonic() - page_started) * 1000),
+                        exception=exc,
+                    ),
+                )
                 break
 
         def _is_eligible_cf_chat_model(item: Dict[str, Any]) -> bool:

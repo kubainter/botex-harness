@@ -174,10 +174,10 @@ def test_free_tier_failover_candidates():
     attempted = [
         "nvidia/nemotron-3.5-super-vl-120b-a12b",
         "nvidia/nemotron-3.5-lightning-30b-a3b",
-        "deepseek/deepseek-r1:free",
+        "nvidia/nemotron-3-ultra-550b-a55b:free",
     ]
     remaining = get_free_tier_failover_candidates(
-        current_model="deepseek/deepseek-r1:free",
+        current_model="nvidia/nemotron-3-ultra-550b-a55b:free",
         attempted_models=attempted,
     )
     assert len(remaining) == len(FREE_TIER_FAILOVER_CHAIN) - len(attempted)
