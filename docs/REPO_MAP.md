@@ -25,15 +25,15 @@ targeted + integration tests.
 
 | Module | File | Imported By (modules) | Direct Tests |
 |---|---|---:|---:|
-| `botex.tools.security` | `botex/tools/security.py` | 59 | 12 |
+| `botex.tools.security` | `botex/tools/security.py` | 60 | 12 |
 | `botex.server.config` | `botex/server/config.py` | 35 | 42 |
 | `botex.memory` | `botex/memory/__init__.py` | 15 | 31 |
 | `botex.memory.memory` | `botex/memory/memory.py` | 12 | 10 |
 | `botex.providers.analytics` | `botex/providers/analytics.py` | 12 | 11 |
+| `botex.core.swarm_store` | `botex/core/swarm_store.py` | 10 | 27 |
 | `botex.providers` | `botex/providers/__init__.py` | 10 | 21 |
 | `botex.providers.providers` | `botex/providers/providers.py` | 10 | 16 |
 | `botex.skills.skills` | `botex/skills/skills.py` | 10 | 3 |
-| `botex.core.swarm_store` | `botex/core/swarm_store.py` | 9 | 26 |
 | `botex.providers.denylist` | `botex/providers/denylist.py` | 8 | 6 |
 | `botex.providers.rate_limiter` | `botex/providers/rate_limiter.py` | 8 | 4 |
 | `botex.voice.types` | `botex/voice/types.py` | 8 | 12 |
@@ -60,7 +60,7 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/core/__init__.py` | — | `test_arena_routing.py`, `test_arena_runner.py`, `test_backlog_operator_scope.py`, `test_blackbox_penal.py`, +28 more |
+| `botex/core/__init__.py` | — | `test_arena_routing.py`, `test_arena_runner.py`, `test_backlog_operator_scope.py`, `test_blackbox_penal.py`, +29 more |
 | `botex/core/approval.py` | `ActionStatus`, `TaskAbortedError`, `ApprovalPolicy`, `PendingAction`, `ApprovalManager`, `format_action_preview` | `test_approval.py`, `test_edge_delegation_api.py`, `test_server_cloud.py` |
 | `botex/core/arena_runner.py` | `ArenaRunner`, `build_arena_turn_prompt` | `test_arena_routing.py`, `test_arena_runner.py` |
 | `botex/core/blackbox.py` | `normalize_actor_id`, `normalize_workspace_id`, `record_incident`, `get_rap_sheet`, `get_blackbox_stats`, `format_rap_sheet_warning`, `+1 more` | `test_blackbox_penal.py`, `test_chat_security.py`, `test_spiral_guard.py`, `test_swarm_brief.py` |
@@ -78,7 +78,7 @@ targeted + integration tests.
 | `botex/core/meta_harness.py` | `SpiralTracker`, `classify_task_taxonomy`, `is_infra_failure`, `get_relevant_meta_lessons`, `extract_meta_lesson`, `pack_lessons_within_budget`, `+4 more` | `test_meta_harness.py`, `test_skill_triage_150.py` |
 | `botex/core/review_preflight.py` | `ReviewPreflightResult`, `plan_review_shards`, `preflight_review_scope`, `review_preflight_payload` | `test_review_preflight.py` |
 | `botex/core/state.py` | `CanonicalAgentTurn`, `InFlightTaskState`, `save_inflight_checkpoint`, `load_inflight_checkpoints`, `clear_inflight_checkpoint` | `test_context_inclusion.py`, `test_edge_ws_gateway.py`, `test_state_checkpoint.py` |
-| `botex/core/swarm_store.py` | `migrate_swarm_store`, `get_swarm_store_conn`, `close_swarm_store_dbs`, `register_bot`, `get_bot`, `list_bots`, `+55 more` | `test_arena_routing.py`, `test_arena_runner.py`, `test_backlog_operator_scope.py`, `test_brief_curator.py`, +22 more |
+| `botex/core/swarm_store.py` | `migrate_swarm_store`, `get_swarm_store_conn`, `close_swarm_store_dbs`, `register_bot`, `get_bot`, `list_bots`, `+55 more` | `test_arena_routing.py`, `test_arena_runner.py`, `test_backlog_operator_scope.py`, `test_brief_curator.py`, +23 more |
 | `botex/core/tool_executor.py` | `ToolExecutor`, `LocalToolExecutor`, `is_remote_edge_executor`, `register_edge_executor_resolver`, `register_edge_workspace_registry`, `is_edge_workspace_reference`, `+4 more` | `test_capability_preflight.py`, `test_edge_ws_gateway.py`, `test_engine_edge_verify.py`, `test_engine_memory_handoff.py`, +2 more |
 | `botex/core/tracing.py` | `NullSpan`, `get_tracer`, `get_current_trace_id`, `start_span`, `resolve_tracing_config`, `init_tracing` | `test_tracing.py`, `test_tracing_wiring.py` |
 | `botex/core/work_orders.py` | `WorkOrderStatus`, `VerifySpec`, `HandoffPolicy`, `CostLedger`, `AttemptRecord`, `WorkOrder`, `+6 more` | `test_order_redispatch.py`, `test_voice_conversation_cloud.py`, `test_work_order_supervisor.py` |

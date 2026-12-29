@@ -2325,7 +2325,7 @@ class CuratorService:
         if not curator_cfg.get("briefings_enabled", True):
             return {"enabled": False, "compiled": 0}
         max_projects = int(curator_cfg.get("briefings_max_per_night", 8) or 8)
-        min_notes = int(curator_cfg.get("briefings_min_notes", 5) or 5)
+        min_notes = int(curator_cfg.get("briefings_min_notes", 3) or 3)
         return await recall_briefing.run_briefing_compilation(
             workspace_dir=str(self.ws_path),
             infer_fn=self._infer_briefing,

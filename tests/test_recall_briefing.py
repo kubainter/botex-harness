@@ -168,11 +168,11 @@ def test_compute_inputs_hash_stable_and_order_independent():
 def test_select_briefing_projects_min_and_cap(ws):
     _seed_project(ws, "aaa", 7)
     _seed_project(ws, "bbb", 6)
-    _seed_project(ws, "ccc", 5)
-    _seed_project(ws, "ddd", 4)
+    _seed_project(ws, "ccc", 3)
+    _seed_project(ws, "ddd", 2)
     _seed_project(ws, "localproj", 10, scope="local")
 
-    assert select_briefing_projects(str(ws)) == [("aaa", 7), ("bbb", 6), ("ccc", 5)]
+    assert select_briefing_projects(str(ws)) == [("aaa", 7), ("bbb", 6), ("ccc", 3)]
     assert select_briefing_projects(str(ws), min_notes=5, max_projects=2) == [
         ("aaa", 7),
         ("bbb", 6),
@@ -180,7 +180,7 @@ def test_select_briefing_projects_min_and_cap(ws):
 
 
 def test_select_briefing_projects_excludes_briefing_notes(ws):
-    _seed_project(ws, "aaa", 4)
+    _seed_project(ws, "aaa", 2)
     res = memory.save_memory(
         workspace_dir=str(ws),
         title="Recall Briefing: aaa",
@@ -191,7 +191,7 @@ def test_select_briefing_projects_excludes_briefing_notes(ws):
         project="aaa",
     )
     assert res.get("ok"), res
-    # 4 real notes + 1 briefing-tagged note: the briefing must not count.
+    # 2 real notes + 1 briefing-tagged note: the briefing must not count toward min_notes=3.
     assert select_briefing_projects(str(ws)) == []
 
 
@@ -683,3 +683,131 @@ async def test_compile_e2e_on_collapsed_scope(ws_collapsed):
     assert res["compiled"] >= 1
     record = next(r for r in res["results"] if r["project"] == "swarm")
     assert record["action"] == "compiled"
+
+
+# ---------------------------------------------------------------------------
+# 4. Plan 159: receipt filtering, multi-project living briefs, Superseded, drift_sha
+# ---------------------------------------------------------------------------
+
+
+def test_receipt_and_auto_handoff_excluded_from_briefing_sources(ws):
+    _seed_project(ws, "botex", 2)
+    for idx, tag in enumerate(("task-receipt", "auto-handoff")):
+        res = memory.save_memory(
+            workspace_dir=str(ws),
+            title=f"Receipt noise {idx}",
+            content="Automated receipt payload.",
+            tags=[tag, "project:botex"],
+            kind="handoff",
+            scope="global",
+            project="botex",
+        )
+        assert res.get("ok"), res
+
+    # Only 2 durable notes exist; 2 receipt/auto-handoff notes must not push count to 3.
+    assert select_briefing_projects(str(ws)) == []
+
+
+def test_multiple_active_projects_compile_distinct_briefings(ws):
+    import asyncio
+
+    _seed_project(ws, "swarm", 3)
+    _seed_project(ws, "botex", 3)
+    _seed_project(ws, "witcher3", 3)
+
+    seen_projects = []
+
+    async def infer(prompt):
+        for slug in ("swarm", "botex", "witcher3"):
+            if f"project '{slug}'" in prompt:
+                seen_projects.append(slug)
+                break
+        return _briefing_body()
+
+    res = asyncio.run(run_briefing_compilation(str(ws), infer))
+    assert res["ok"] is True
+    assert res["compiled"] == 3
+    assert set(seen_projects) == {"swarm", "botex", "witcher3"}
+
+
+def test_superseded_section_rendered_deterministically_without_llm(ws):
+    import asyncio
+
+    ids = _seed_project(ws, "witcher3", 4)
+    old_id, new_id = ids[0], ids[1]
+    status_res = memory.set_memory_status(
+        str(ws),
+        old_id,
+        status="superseded",
+        superseded_by=new_id,
+        reason="replaced by newer invariant",
+    )
+    assert status_res is True
+
+    async def infer(_prompt):
+        return _briefing_body()
+
+    res = asyncio.run(run_briefing_compilation(str(ws), infer))
+    assert res["ok"] is True
+    assert res["compiled"] == 1
+    briefing_id = res["results"][0]["briefing_id"]
+    entry = _find_briefing(ws, "witcher3")
+    assert entry is not None and entry["id"] == briefing_id
+    body = str(entry.get("content") or "")
+    assert "## Superseded" in body
+    assert f"- [[{old_id}]] -> [[{new_id}]]" in body
+
+
+def test_v1_header_backwards_compat_and_drift_sha_recompilation(ws, tmp_path, monkeypatch):
+    import asyncio
+    from botex.core import swarm_store
+
+    # Legacy v1 header without drift_sha remains parseable
+    v1_hdr = (
+        "<!-- recall-briefing v1 project=botex "
+        f"generated=2026-12-28T00:00:00Z inputs=sha256:{'a' * 64} "
+        "sources=mem_a,mem_b -->"
+    )
+    parsed = parse_briefing_header(v1_hdr + "\n\n## Decisions\n- ok [[mem_a]]")
+    assert parsed is not None
+    assert parsed["version"] == 1
+    assert parsed["project"] == "botex"
+    assert "drift_sha" not in parsed
+
+    # End-to-end integration with Plan 158 workspace_drift_state (schema v15)
+    db_file = tmp_path / "swarm_drift_159.db"
+    monkeypatch.setenv("BOTEX_SWARM_STORE_DB", str(db_file))
+    monkeypatch.setattr(swarm_store, "_swarm_store_db_path", lambda: db_file)
+    swarm_store.close_swarm_store_dbs()
+
+    _seed_project(ws, "witcher3", 3)
+    swarm_store.upsert_workspace_drift_state(
+        "dev-1", "ws_12345678", "witcher3", "1111111", "ok", db_path=db_file
+    )
+
+    calls = 0
+
+    async def infer(_prompt):
+        nonlocal calls
+        calls += 1
+        return _briefing_body()
+
+    first = asyncio.run(run_briefing_compilation(str(ws), infer))
+    assert first["compiled"] == 1 and calls == 1
+
+    # Same drift_sha -> fresh skip
+    second = asyncio.run(run_briefing_compilation(str(ws), infer))
+    assert second["compiled"] == 0 and calls == 1
+
+    # New drift_sha from Edge -> forces recompilation before BRIEFING_MAX_AGE_H
+    swarm_store.upsert_workspace_drift_state(
+        "dev-1", "ws_12345678", "witcher3", "2222222", "ok", db_path=db_file
+    )
+    third = asyncio.run(run_briefing_compilation(str(ws), infer))
+    assert third["compiled"] == 1 and calls == 2
+    briefing_id = third["results"][0]["briefing_id"]
+    entry = _find_briefing(ws, "witcher3")
+    assert entry is not None and entry["id"] == briefing_id
+    hdr = parse_briefing_header(str(entry.get("content") or ""))
+    assert hdr is not None and hdr.get("drift_sha") == "2222222"
+    swarm_store.close_swarm_store_dbs()
