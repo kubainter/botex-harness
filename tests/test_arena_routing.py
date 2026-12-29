@@ -290,7 +290,7 @@ def test_classify_execution_failure_flakiness_is_transient():
 
 def test_schema_v13_routing_json_column_and_roundtrip(db_path):
     conn = swarm_store.get_swarm_store_conn(db_path)
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 14
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 15
     cols = {
         str(r["name"] if isinstance(r, sqlite3.Row) else r[1])
         for r in conn.execute("PRAGMA table_info(arena_sessions);").fetchall()
@@ -353,7 +353,7 @@ def test_migrate_v12_to_v13_adds_routing_column(tmp_path):
     conn.execute("PRAGMA user_version = 12;")
     conn.commit()
     swarm_store.migrate_swarm_store(conn)
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 14
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 15
     cols = {
         str(r["name"] if isinstance(r, sqlite3.Row) else r[1])
         for r in conn.execute("PRAGMA table_info(arena_sessions);").fetchall()
@@ -361,7 +361,7 @@ def test_migrate_v12_to_v13_adds_routing_column(tmp_path):
     assert "routing_json" in cols
     # Idempotent: second migration is a no-op.
     swarm_store.migrate_swarm_store(conn)
-    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 14
+    assert conn.execute("PRAGMA user_version;").fetchone()[0] == 15
     conn.close()
 
 
