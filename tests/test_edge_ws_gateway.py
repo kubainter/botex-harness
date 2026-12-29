@@ -1443,3 +1443,254 @@ def test_host_lease_sweeper_loop_disabled_via_env(monkeypatch):
 
     asyncio.run(server_cloud._host_lease_sweeper_loop())
     assert called is False
+
+
+def test_workspace_drift_handler_validation_and_reconciliation(tmp_path, monkeypatch):
+    from botex.core import swarm_store
+    from botex.ops import memory_reconciliation as mr
+
+    db_file = tmp_path / "drift_swarm.db"
+    monkeypatch.setenv("BOTEX_SWARM_STORE_DB", str(db_file))
+    monkeypatch.setenv("BOTEX_WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setattr(swarm_store, "_swarm_store_db_path", lambda: db_file)
+    swarm_store.close_swarm_store_dbs()
+
+    reconcile_calls = []
+
+    def _fake_reconcile(ws_dir, *, project, base_sha, head_sha, changed_files, truncated=False):
+        reconcile_calls.append(
+            {
+                "ws_dir": ws_dir,
+                "project": project,
+                "base_sha": base_sha,
+                "head_sha": head_sha,
+                "changed_files": list(changed_files),
+                "truncated": truncated,
+            }
+        )
+        return {
+            "ok": True,
+            "entries_added": 1,
+            "entries_updated": 0,
+            "pending_count": 1,
+            "truncated": truncated,
+        }
+
+    monkeypatch.setattr(mr, "reconcile_project_changes", _fake_reconcile)
+
+    class _DummyWS:
+        async def send_json(self, _payload):
+            pass
+
+    sess = server_cloud._EdgeSession(
+        websocket=_DummyWS(),
+        token_record=None,
+        device_id="dev-edge-1",
+        workspace_id="ws_a1b2c3d4",
+        capabilities={},
+    )
+    sess.workspace_projects["ws_a1b2c3d4"] = "witcher3"
+
+    async def _run():
+        # Spoofed workspace_id rejected fail-closed
+        spoof = await server_cloud._handle_edge_workspace_drift_frame(
+            sess,
+            {
+                "type": "workspace_drift",
+                "workspace_id": "ws_deadbeef",
+                "project": "witcher3",
+                "status": "baseline",
+                "head_sha": "1111111",
+                "changed_files": [],
+            },
+        )
+        assert spoof["ok"] is False and spoof["error"] == "unknown_workspace"
+
+        # Unsafe paths rejected fail-closed
+        for bad_path in ("../etc/passwd", "C:\\Windows\\win.ini", "/etc/shadow", "a\x00b"):
+            bad = await server_cloud._handle_edge_workspace_drift_frame(
+                sess,
+                {
+                    "type": "workspace_drift",
+                    "workspace_id": "ws_a1b2c3d4",
+                    "project": "witcher3",
+                    "status": "ok",
+                    "base_sha": "1111111",
+                    "head_sha": "2222222",
+                    "changed_files": [bad_path],
+                },
+            )
+            assert bad["ok"] is False and bad["error"] == "invalid_changed_files"
+
+        # Invalid SHA rejected
+        bad_sha = await server_cloud._handle_edge_workspace_drift_frame(
+            sess,
+            {
+                "type": "workspace_drift",
+                "workspace_id": "ws_a1b2c3d4",
+                "project": "witcher3",
+                "status": "ok",
+                "base_sha": "not-a-sha",
+                "head_sha": "2222222",
+                "changed_files": ["src/a.py"],
+            },
+        )
+        assert bad_sha["ok"] is False and bad_sha["error"] == "invalid_sha"
+
+        # no_git and baseline advance without queuing reconciliation
+        ng = await server_cloud._handle_edge_workspace_drift_frame(
+            sess,
+            {
+                "type": "workspace_drift",
+                "workspace_id": "ws_a1b2c3d4",
+                "project": "witcher3",
+                "status": "no_git",
+                "base_sha": "",
+                "head_sha": "",
+                "changed_files": [],
+            },
+        )
+        assert ng["ok"] is True and ng["status"] == "no_git" and ng["entries_added"] == 0
+
+        base = await server_cloud._handle_edge_workspace_drift_frame(
+            sess,
+            {
+                "type": "workspace_drift",
+                "workspace_id": "ws_a1b2c3d4",
+                "project": "witcher3",
+                "status": "baseline",
+                "base_sha": "",
+                "head_sha": "1111111",
+                "changed_files": [],
+            },
+        )
+        assert base["ok"] is True and base["status"] == "baseline" and base["entries_added"] == 0
+        assert len(reconcile_calls) == 0
+
+        # Valid ok drift queues matching project
+        ok_res = await server_cloud._handle_edge_workspace_drift_frame(
+            sess,
+            {
+                "type": "workspace_drift",
+                "workspace_id": "ws_a1b2c3d4",
+                "project": "witcher3",
+                "status": "ok",
+                "base_sha": "1111111",
+                "head_sha": "2222222",
+                "changed_files": ["scripts/combat.ws"],
+                "truncated": False,
+            },
+        )
+        assert ok_res["ok"] is True and ok_res["entries_added"] == 1
+        assert len(reconcile_calls) == 1
+        assert reconcile_calls[0]["project"] == "witcher3"
+
+        # Duplicate head_sha is a no-op
+        dup = await server_cloud._handle_edge_workspace_drift_frame(
+            sess,
+            {
+                "type": "workspace_drift",
+                "workspace_id": "ws_a1b2c3d4",
+                "project": "witcher3",
+                "status": "ok",
+                "base_sha": "1111111",
+                "head_sha": "2222222",
+                "changed_files": ["scripts/combat.ws"],
+            },
+        )
+        assert dup["ok"] is True and dup["duplicate"] is True and dup["entries_added"] == 0
+        assert len(reconcile_calls) == 1
+
+        # history_rewritten advances cleanly without queuing
+        rew = await server_cloud._handle_edge_workspace_drift_frame(
+            sess,
+            {
+                "type": "workspace_drift",
+                "workspace_id": "ws_a1b2c3d4",
+                "project": "witcher3",
+                "status": "history_rewritten",
+                "base_sha": "2222222",
+                "head_sha": "3333333",
+                "changed_files": [],
+            },
+        )
+        assert rew["ok"] is True and rew["status"] == "history_rewritten"
+        assert len(reconcile_calls) == 1
+
+    asyncio.run(_run())
+    state = swarm_store.get_workspace_drift_state("dev-edge-1", "ws_a1b2c3d4", db_path=db_file)
+    assert state is not None and state["last_reconciled_sha"] == "3333333"
+    swarm_store.close_swarm_store_dbs()
+
+
+def test_edge_collect_workspace_drift_and_wire_manifest_no_leak(tmp_path):
+    import subprocess
+    from botex.edge.runner import _collect_workspace_drift
+    from botex.edge.workspaces import add_workspace, to_wire_manifest
+
+    # Non-git directory -> silent no_git
+    plain_dir = tmp_path / "plain"
+    plain_dir.mkdir()
+    ng = _collect_workspace_drift({"root": str(plain_dir)}, "")
+    assert ng is not None and ng["status"] == "no_git"
+
+    # Real temporary git repo -> baseline -> ok -> no-op
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    git_env = {
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    import os
+
+    env = {**os.environ, **git_env}
+    subprocess.run(["git", "-C", str(repo_dir), "init"], check=True, capture_output=True, env=env)
+    (repo_dir / "a.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "add", "a.py"], check=True, capture_output=True, env=env
+    )
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "commit", "-m", "init"],
+        check=True,
+        capture_output=True,
+        env=env,
+    )
+
+    base = _collect_workspace_drift({"root": str(repo_dir)}, "")
+    assert base is not None and base["status"] == "baseline" and base["head_sha"]
+    assert _collect_workspace_drift({"root": str(repo_dir)}, base["head_sha"]) is None
+
+    (repo_dir / "b.py").write_text("y = 2\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "add", "b.py"], check=True, capture_output=True, env=env
+    )
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "commit", "-m", "add b"],
+        check=True,
+        capture_output=True,
+        env=env,
+    )
+
+    ok_drift = _collect_workspace_drift({"root": str(repo_dir)}, base["head_sha"])
+    assert ok_drift is not None and ok_drift["status"] == "ok"
+    assert ok_drift["changed_files"] == ["b.py"]
+    assert ok_drift["truncated"] is False
+
+    # Wire manifest emits optional project slug and NEVER leaks root/caps_overrides/local_admin
+    reg_file = tmp_path / "host_workspaces.json"
+    add_workspace(
+        str(repo_dir),
+        label="Witcher 3",
+        project="Witcher3",
+        caps_overrides={"allow_exec": True},
+        local_admin=True,
+        path=reg_file,
+    )
+    manifest = to_wire_manifest(path=reg_file)
+    assert len(manifest) == 1
+    assert manifest[0]["project"] == "witcher3"
+    assert "root" not in manifest[0]
+    assert "caps_overrides" not in manifest[0]
+    assert "local_admin" not in manifest[0]

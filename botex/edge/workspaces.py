@@ -257,10 +257,20 @@ def validate_workspace_root_realpath(
     return real_root
 
 
+def _normalize_project_slug(raw: Any) -> str:
+    """Normalize an optional project slug for safe wire/memory matching."""
+    text = str(raw or "").strip().lower()
+    if not text:
+        return ""
+    cleaned = re.sub(r"[^a-z0-9._-]+", "-", text).strip(".-_")
+    return cleaned[:64]
+
+
 def add_workspace(
     root: str,
     *,
     label: str = "",
+    project: str = "",
     workspace_id: str = "",
     state: str = "enrolled",
     daemon_mode: bool = True,
@@ -302,6 +312,9 @@ def add_workspace(
         "local_admin": bool(local_admin),
         "caps_overrides": sanitize_caps_overrides(caps_overrides),
     }
+    norm_project = _normalize_project_slug(project)
+    if norm_project:
+        entry["project"] = norm_project
     workspaces.append(entry)
     save_workspaces_registry(reg, path=path)
     return entry
@@ -423,7 +436,7 @@ def discover_candidate_workspaces(
 def to_wire_manifest(
     registry_or_list: Any = None, *, path: Optional[str | Path] = None
 ) -> List[Dict[str, Any]]:
-    """Emit only ``{workspace_id, label, state}`` — never root, caps_overrides, or local_admin."""
+    """Emit only ``{workspace_id, label, state[, project]}`` — never root, caps_overrides, or local_admin."""
     if registry_or_list is None:
         if path is None:
             return []
@@ -443,13 +456,15 @@ def to_wire_manifest(
         ws_id = ws.get("workspace_id", "")
         if not isinstance(ws_id, str) or not ws_id.strip():
             continue
-        manifest.append(
-            {
-                "workspace_id": ws_id,
-                "label": ws.get("label", ""),
-                "state": _normalize_state(ws.get("state", "")),
-            }
-        )
+        item: Dict[str, Any] = {
+            "workspace_id": ws_id,
+            "label": ws.get("label", ""),
+            "state": _normalize_state(ws.get("state", "")),
+        }
+        norm_project = _normalize_project_slug(ws.get("project", ""))
+        if norm_project:
+            item["project"] = norm_project
+        manifest.append(item)
     return manifest
 
 

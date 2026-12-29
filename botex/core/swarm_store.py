@@ -68,6 +68,8 @@ __all__ = [
     "list_host_harnesses",
     "upsert_host_workspaces",
     "list_host_workspaces",
+    "get_workspace_drift_state",
+    "upsert_workspace_drift_state",
     "create_work_order",
     "get_work_order",
     "list_work_orders",
@@ -106,7 +108,7 @@ __all__ = [
     "extend_arena_session",
 ]
 
-SWARM_SCHEMA_VERSION = 14
+SWARM_SCHEMA_VERSION = 15
 
 
 # server/skills stay lazy-imported: core must not hard-depend on upper layers
@@ -384,6 +386,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_arena_turns_unique_slot
     ON arena_turns(arena_id, round_idx, sender_slug);
 """
 
+_SCHEMA_V15_SQL = """
+CREATE TABLE IF NOT EXISTS workspace_drift_state (
+    device_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    project TEXT NOT NULL DEFAULT '',
+    last_reconciled_sha TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'ok',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (device_id, workspace_id)
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_drift_project
+    ON workspace_drift_state(project, updated_at);
+"""
+
 
 def migrate_swarm_store(conn: sqlite3.Connection) -> None:
     """Apply in-place schema migrations gated by ``PRAGMA user_version``; idempotent."""
@@ -510,6 +526,10 @@ def migrate_swarm_store(conn: sqlite3.Connection) -> None:
                 "ALTER TABLE arena_turns ADD COLUMN error_detail TEXT NOT NULL DEFAULT '';"
             )
         conn.execute("PRAGMA user_version = 14;")
+        conn.commit()
+    if current < 15:
+        conn.executescript(_SCHEMA_V15_SQL)
+        conn.execute("PRAGMA user_version = 15;")
         conn.commit()
 
 
@@ -1510,6 +1530,81 @@ def list_host_workspaces(
     sql += " ORDER BY host_id, workspace_id;"
     conn = get_swarm_store_conn(db_path)
     return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+_VALID_WORKSPACE_DRIFT_STATUSES: Dict[str, str] = {
+    "ok": "ok",
+    "baseline": "baseline",
+    "no_git": "no_git",
+    "history_rewritten": "history_rewritten",
+    "truncated": "truncated",
+}
+
+
+def get_workspace_drift_state(
+    device_id: str,
+    workspace_id: str,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+    db_path: Optional[Path] = None,
+) -> Optional[dict]:
+    """Return the last reconciled drift row for ``(device_id, workspace_id)``."""
+    clean_dev = coerce_text(str(device_id or "")).strip()
+    clean_ws = sanitize_identifier(str(workspace_id or ""))
+    if not clean_dev or not clean_ws:
+        return None
+    db = conn if conn is not None else get_swarm_store_conn(db_path)
+    row = db.execute(
+        "SELECT device_id, workspace_id, project, last_reconciled_sha, status, updated_at"
+        " FROM workspace_drift_state"
+        " WHERE device_id = ? AND workspace_id = ?;",
+        (clean_dev, clean_ws),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def upsert_workspace_drift_state(
+    device_id: str,
+    workspace_id: str,
+    project: str,
+    last_reconciled_sha: str,
+    status: str = "ok",
+    *,
+    updated_at: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None,
+    db_path: Optional[Path] = None,
+) -> Optional[dict]:
+    """Upsert per-workspace git drift anchor reported by an Edge host."""
+    clean_dev = coerce_text(str(device_id or "")).strip()
+    clean_ws = sanitize_identifier(str(workspace_id or ""))
+    if not clean_dev or not clean_ws:
+        return None
+    clean_proj = coerce_text(mask_secrets(str(project or ""))).strip().lower()[:64]
+    clean_sha = coerce_text(str(last_reconciled_sha or "")).strip().lower()[:40]
+    status_key = coerce_text(str(status or "")).strip().lower()
+    clean_status = _VALID_WORKSPACE_DRIFT_STATUSES.get(status_key, "ok")
+    ts = coerce_text(str(updated_at or "")).strip() or _utc_now_iso()
+    db = conn if conn is not None else get_swarm_store_conn(db_path)
+    with _SWARM_LOCK, db:
+        db.execute(
+            "INSERT INTO workspace_drift_state"
+            " (device_id, workspace_id, project, last_reconciled_sha, status, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(device_id, workspace_id) DO UPDATE SET"
+            "   project=excluded.project,"
+            "   last_reconciled_sha=excluded.last_reconciled_sha,"
+            "   status=excluded.status,"
+            "   updated_at=excluded.updated_at;",
+            (clean_dev, clean_ws, clean_proj, clean_sha, clean_status, ts),
+        )
+    return {
+        "device_id": clean_dev,
+        "workspace_id": clean_ws,
+        "project": clean_proj,
+        "last_reconciled_sha": clean_sha,
+        "status": clean_status,
+        "updated_at": ts,
+    }
 
 
 # ============================================================================

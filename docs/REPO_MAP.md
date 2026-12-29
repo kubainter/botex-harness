@@ -78,7 +78,7 @@ targeted + integration tests.
 | `botex/core/meta_harness.py` | `SpiralTracker`, `classify_task_taxonomy`, `is_infra_failure`, `get_relevant_meta_lessons`, `extract_meta_lesson`, `pack_lessons_within_budget`, `+4 more` | `test_meta_harness.py`, `test_skill_triage_150.py` |
 | `botex/core/review_preflight.py` | `ReviewPreflightResult`, `plan_review_shards`, `preflight_review_scope`, `review_preflight_payload` | `test_review_preflight.py` |
 | `botex/core/state.py` | `CanonicalAgentTurn`, `InFlightTaskState`, `save_inflight_checkpoint`, `load_inflight_checkpoints`, `clear_inflight_checkpoint` | `test_context_inclusion.py`, `test_edge_ws_gateway.py`, `test_state_checkpoint.py` |
-| `botex/core/swarm_store.py` | `migrate_swarm_store`, `get_swarm_store_conn`, `close_swarm_store_dbs`, `register_bot`, `get_bot`, `list_bots`, `+53 more` | `test_arena_routing.py`, `test_arena_runner.py`, `test_backlog_operator_scope.py`, `test_brief_curator.py`, +22 more |
+| `botex/core/swarm_store.py` | `migrate_swarm_store`, `get_swarm_store_conn`, `close_swarm_store_dbs`, `register_bot`, `get_bot`, `list_bots`, `+55 more` | `test_arena_routing.py`, `test_arena_runner.py`, `test_backlog_operator_scope.py`, `test_brief_curator.py`, +22 more |
 | `botex/core/tool_executor.py` | `ToolExecutor`, `LocalToolExecutor`, `is_remote_edge_executor`, `register_edge_executor_resolver`, `register_edge_workspace_registry`, `is_edge_workspace_reference`, `+4 more` | `test_capability_preflight.py`, `test_edge_ws_gateway.py`, `test_engine_edge_verify.py`, `test_engine_memory_handoff.py`, +2 more |
 | `botex/core/tracing.py` | `NullSpan`, `get_tracer`, `get_current_trace_id`, `start_span`, `resolve_tracing_config`, `init_tracing` | `test_tracing.py`, `test_tracing_wiring.py` |
 | `botex/core/work_orders.py` | `WorkOrderStatus`, `VerifySpec`, `HandoffPolicy`, `CostLedger`, `AttemptRecord`, `WorkOrder`, `+6 more` | `test_order_redispatch.py`, `test_voice_conversation_cloud.py`, `test_work_order_supervisor.py` |
@@ -94,10 +94,10 @@ targeted + integration tests.
 | `botex/edge/delegation.py` | `DelegationError`, `EdgeSkillSpec`, `EdgeDelegationPolicy`, `EdgeDelegationHandler`, `validate_params`, `verify_skill_digest` | `test_edge_delegation.py` |
 | `botex/edge/host_os_driver.py` | `SingleInstanceLockError`, `SingleInstanceLock`, `WindowsJobGuard`, `HostOSDriver`, `default_swarm_home`, `kill_posix_process_group`, `+7 more` | `test_edge_runner.py`, `test_host_os_driver.py` |
 | `botex/edge/mcp_assistant.py` | `MCPToolPolicy`, `MCPToolOutcome`, `MCPAssistantService` | `test_edge_mcp_assistant.py` |
-| `botex/edge/runner.py` | `EdgeActiveOrdersStore`, `EdgeOutboxBuffer`, `EdgeCapabilities`, `EdgeRunner`, `EdgeWorkspaceAgent`, `EdgeHostDaemon`, `+10 more` | `test_duplex_voice.py`, `test_edge_brief_sync.py`, `test_edge_cli_daemon.py`, `test_edge_integration.py`, +8 more |
+| `botex/edge/runner.py` | `EdgeActiveOrdersStore`, `EdgeOutboxBuffer`, `EdgeCapabilities`, `EdgeRunner`, `EdgeWorkspaceAgent`, `EdgeHostDaemon`, `+10 more` | `test_duplex_voice.py`, `test_edge_brief_sync.py`, `test_edge_cli_daemon.py`, `test_edge_integration.py`, +9 more |
 | `botex/edge/verify_gate.py` | `default_supervisor_ledger_path`, `build_clean_verify_env`, `parse_verify_command`, `match_verify_allowlist`, `resolve_pinned_executable`, `build_isolated_verify_env`, `+5 more` | `test_edge_verify_handler.py`, `test_verify_gate.py` |
 | `botex/edge/voice_context.py` | `VoiceContextEnvelope`, `normalize_egress_policy`, `load_workspace_briefing`, `build_lane_preamble`, `submit_voice_memory_proposal` | `test_voice_memory_grounding.py` |
-| `botex/edge/workspaces.py` | `get_host_workspaces_path`, `generate_workspace_id`, `generate_daemon_device_id`, `is_opaque_workspace_id`, `is_opaque_host_id`, `load_workspaces_registry`, `+11 more` | `test_edge_cli_daemon.py`, `test_edge_integration.py`, `test_edge_qos_daemon.py`, `test_edge_runner.py`, +3 more |
+| `botex/edge/workspaces.py` | `get_host_workspaces_path`, `generate_workspace_id`, `generate_daemon_device_id`, `is_opaque_workspace_id`, `is_opaque_host_id`, `load_workspaces_registry`, `+11 more` | `test_edge_cli_daemon.py`, `test_edge_integration.py`, `test_edge_qos_daemon.py`, `test_edge_runner.py`, +4 more |
 
 ### `botex.mcp_bridge`
 
@@ -123,7 +123,7 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/ops/__init__.py` | — | `test_catalog_maintenance.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py`, `test_idle_layers_l1.py`, +2 more |
+| `botex/ops/__init__.py` | — | `test_catalog_maintenance.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py`, `test_edge_ws_gateway.py`, +3 more |
 | `botex/ops/curator/__init__.py` | — | `test_brief_curator.py`, `test_catalog_maintenance.py`, `test_channel_synthesis_timeout.py`, `test_ct_hygiene.py`, +12 more |
 | `botex/ops/curator/brief_curator.py` | `is_brief_curator_inflight`, `refresh_bot_brief` | `test_brief_curator.py` |
 | `botex/ops/curator/channel_synthesis.py` | `synthesize_channel`, `run_channel_synthesis_once` | `test_channel_synthesis_timeout.py`, `test_mcp_channel_tools.py`, `test_swarm_channel_lifecycle.py` |
@@ -136,7 +136,7 @@ targeted + integration tests.
 | `botex/ops/curator/tasks.py` | `CuratorTask`, `load_task_state`, `run_due_tasks`, `main` | `test_catalog_maintenance.py`, `test_curator_and_migration_f4.py`, `test_curator_f7.py`, `test_curator_tasks.py`, +3 more |
 | `botex/ops/curator/telegram.py` | `TelegramNotifier`, `get_telegram_config`, `mask_telegram_token`, `format_curator_telegram_message`, `send_telegram_notification` | `test_curator.py` |
 | `botex/ops/maintenance.py` | `warm_provider_metadata`, `sweep_empty_chat_sessions`, `repair_frontmatter_ids`, `rotate_analytics_ledger`, `repair_dead_links`, `catalog_drift_report_path`, `+5 more` | `test_catalog_maintenance.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py`, `test_idle_backend_layers.py`, +2 more |
-| `botex/ops/memory_reconciliation.py` | `collect_semantic_changed_files`, `scan_memory_implications`, `load_queue`, `refresh_queue_progress`, `claim_pending_entries`, `record_queue_attempt`, `+3 more` | `test_curator.py`, `test_memory_reconciliation.py` |
+| `botex/ops/memory_reconciliation.py` | `collect_semantic_changed_files`, `scan_memory_implications`, `load_queue`, `refresh_queue_progress`, `claim_pending_entries`, `record_queue_attempt`, `+4 more` | `test_curator.py`, `test_edge_ws_gateway.py`, `test_memory_reconciliation.py` |
 | `botex/ops/migrate_projects.py` | `infer_project_from_note`, `migrate_memory_dir`, `consolidate_mangled_windows_dirs`, `ensure_projects_migrated`, `main` | `test_curator_and_migration_f4.py`, `test_curator_f7.py`, `test_memory_v2.py` |
 | `botex/ops/ops_sentinel.py` | `ensure_ops_sentinel_registered`, `workspace_unfreeze_lock`, `verify_and_unfreeze_via_sentinel`, `check_deploy_drift`, `check_providers_and_recent_errors`, `check_swarm_hygiene`, `+7 more` | `test_edge_unfreeze_security.py`, `test_ops_sentinel.py` |
 
