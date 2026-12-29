@@ -40,8 +40,10 @@ from botex.ops.curator.prompts import (
     COMPILED_TRUTH_SYSTEM_PROMPT,
     CURATOR_SYSTEM_PROMPT,
     RECALL_BRIEFING_SYSTEM_PROMPT,
+    RECONCILIATION_TRIAGE_SYSTEM_PROMPT,
     build_compiled_truth_user_prompt,
     build_curator_user_prompt,
+    build_reconciliation_triage_prompt,
 )
 from botex.ops.curator.telegram import TelegramNotifier
 
@@ -1528,7 +1530,8 @@ class CuratorService:
 
         tax_stats = analysis.get("taxonomy_stats")
         stale_stats = analysis.get("staleness_stats")
-        if tax_stats or stale_stats:
+        rec_stats = analysis.get("reconciliation_stats")
+        if tax_stats or stale_stats or rec_stats:
             lines.append("### Higiena Taksonomii i Starzenia Wiedzy")
             if tax_stats:
                 lines.append(
@@ -1542,6 +1545,15 @@ class CuratorService:
                     f"- Staleness hygiene: deprecated receipts=**{stale_stats.get('deprecated_receipts', 0)}**, "
                     f"superseded handoffs=**{stale_stats.get('superseded_handoffs', 0)}**, "
                     f"needs_review=**{stale_stats.get('needs_review_count', 0)}**."
+                )
+            if rec_stats:
+                lines.append(
+                    f"- Reconciliation queue drain: claimed=**{rec_stats.get('claimed', 0)}**, "
+                    f"still_valid=**{rec_stats.get('still_valid', 0)}**, "
+                    f"deprecated=**{rec_stats.get('deprecated', 0)}**, "
+                    f"flagged_review=**{rec_stats.get('flagged_review', 0)}**, "
+                    f"skipped=**{rec_stats.get('skipped', 0)}**, "
+                    f"deferred=**{rec_stats.get('deferred', 0)}**."
                 )
             lines.append("")
 
@@ -1729,6 +1741,235 @@ class CuratorService:
             if out:
                 return out
         return None
+
+    async def _infer_reconciliation_triage(self, prompt: str) -> Optional[str]:
+        lanes = self._available_provider_lanes()
+        if "local-bielik" in lanes:
+            out = await self._try_local_llm_inference(
+                prompt, system_prompt=RECONCILIATION_TRIAGE_SYSTEM_PROMPT
+            )
+            if out:
+                return out
+        if "nvidia" in lanes:
+            out = await self._try_nemotron_inference(
+                prompt, system_prompt=RECONCILIATION_TRIAGE_SYSTEM_PROMPT
+            )
+            if out:
+                return out
+        providers_cfg = self._load_providers_config()
+        for lane in lanes:
+            if lane in ("nvidia", "local-bielik"):
+                continue
+            out = await self._try_cloud_lane_inference(
+                lane,
+                prompt,
+                providers_cfg,
+                limiter=None,
+                system_prompt=RECONCILIATION_TRIAGE_SYSTEM_PROMPT,
+            )
+            if out:
+                return out
+        return None
+
+    @staticmethod
+    def _parse_reconciliation_verdict(raw: Optional[str]) -> Tuple[Optional[str], str]:
+        if not raw or not isinstance(raw, str):
+            return None, ""
+        text = raw.strip()
+        if text.startswith("```"):
+            text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+            text = re.sub(r"\s*```$", "", text).strip()
+        try:
+            payload = json.loads(text)
+        except Exception:
+            start = text.find("{")
+            end = text.rfind("}")
+            if start < 0 or end <= start:
+                return None, ""
+            try:
+                payload = json.loads(text[start : end + 1])
+            except Exception:
+                return None, ""
+        if not isinstance(payload, dict):
+            return None, ""
+        verdicts = {
+            "still_valid": "still_valid",
+            "stale": "stale",
+            "uncertain": "uncertain",
+        }
+        verdict = verdicts.get(str(payload.get("verdict") or "").strip().lower())
+        if verdict is None:
+            return None, ""
+        reason = str(payload.get("reason") or "").strip()[:240]
+        return verdict, reason
+
+    async def process_reconciliation_queue(
+        self,
+        *,
+        batch_size: int = 15,
+        scope: str = "all",
+        dry_run: bool = False,
+        deadline: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Drain a bounded nightly batch from ``memory_reconciliation_queue.json``.
+
+        Deterministic pre-checks run with zero LLM calls (missing targets,
+        already-deprecated notes, protected origins/tags). Remaining entries
+        receive a single untrusted-wrapped triage call. High-impact notes
+        (``decision`` or ``lesson`` with ``confidence >= 0.6``) fail closed to
+        ``flagged_review`` rather than auto-deprecating.
+        """
+        from botex.ops.memory_reconciliation import (
+            _PROTECTED_ORIGINS,
+            _PROTECTED_TAGS,
+            _extract_tags,
+            _find_target_memory,
+            claim_pending_entries,
+            record_queue_attempt,
+            resolve_queue_entry,
+        )
+
+        ws = str(self.ws_path)
+        entries = claim_pending_entries(ws, limit=batch_size)
+        stats: Dict[str, Any] = {
+            "claimed": len(entries),
+            "still_valid": 0,
+            "deprecated": 0,
+            "flagged_review": 0,
+            "skipped": 0,
+            "deferred": 0,
+            "dry_run": bool(dry_run),
+        }
+        if not entries:
+            return stats
+
+        consecutive_infra_errors = 0
+        for idx, entry in enumerate(entries):
+            if deadline is not None and time.time() >= deadline:
+                stats["deferred"] += len(entries) - idx
+                break
+
+            queue_id = str(entry.get("queue_id") or "").strip()
+            memory_id = str(entry.get("memory_id") or "").strip()
+            if not queue_id or not memory_id:
+                stats["skipped"] += 1
+                continue
+
+            target = _find_target_memory(ws, memory_id)
+            if target is None:
+                if not dry_run:
+                    resolve_queue_entry(
+                        ws, queue_id, resolution="target_missing", reason="target_not_found"
+                    )
+                stats["skipped"] += 1
+                continue
+
+            try:
+                raw_note = target.read_text(encoding="utf-8", errors="replace")
+                meta, body = memory._parse_frontmatter(raw_note)
+            except OSError:
+                stats["deferred"] += 1
+                continue
+
+            meta = meta or {}
+            status = str(meta.get("status") or "active").strip().lower()
+            if status in ("deprecated", "superseded"):
+                if not dry_run:
+                    resolve_queue_entry(
+                        ws, queue_id, resolution="deprecated", reason=f"already_{status}"
+                    )
+                stats["skipped"] += 1
+                continue
+
+            origin = str(meta.get("origin") or "").strip().lower()
+            tags = {t.lower() for t in _extract_tags(meta)}
+            if origin in _PROTECTED_ORIGINS or bool(tags & _PROTECTED_TAGS):
+                if not dry_run:
+                    resolve_queue_entry(
+                        ws, queue_id, resolution="protected_skip", reason="protected_origin_or_tag"
+                    )
+                stats["skipped"] += 1
+                continue
+
+            if consecutive_infra_errors >= 2:
+                stats["deferred"] += len(entries) - idx
+                break
+
+            changed_files = [
+                str(p) for p in (entry.get("evidence_files") or entry.get("changed_files") or [])
+            ]
+            prompt = build_reconciliation_triage_prompt(
+                note_meta={**meta, "id": memory_id},
+                note_body=body,
+                changed_files=changed_files,
+                classification=str(entry.get("classification") or ""),
+            )
+            try:
+                raw_resp = await self._infer_reconciliation_triage(prompt)
+            except Exception as exc:
+                logger.warning("Reconciliation triage LLM error for %s: %s", memory_id, exc)
+                raw_resp = None
+
+            verdict, reason = self._parse_reconciliation_verdict(raw_resp)
+            if verdict is None:
+                consecutive_infra_errors += 1
+                stats["deferred"] += 1
+                if not dry_run:
+                    record_queue_attempt(ws, queue_id)
+                continue
+
+            consecutive_infra_errors = 0
+            if verdict == "still_valid":
+                if not dry_run:
+                    resolve_queue_entry(ws, queue_id, resolution="still_valid", reason=reason)
+                stats["still_valid"] += 1
+            elif verdict == "uncertain":
+                if not dry_run:
+                    record_queue_attempt(ws, queue_id)
+                stats["deferred"] += 1
+            elif verdict == "stale":
+                kind = str(meta.get("kind") or "").strip().lower()
+                raw_conf = meta.get("confidence", 1.0)
+                try:
+                    conf = 1.0 if isinstance(raw_conf, bool) else float(raw_conf)
+                except (TypeError, ValueError):
+                    conf = 1.0
+                if not math.isfinite(conf):
+                    conf = 1.0
+
+                auto_deprecate = kind in ("handoff", "context") or (kind == "lesson" and conf < 0.6)
+                if auto_deprecate:
+                    if not dry_run:
+                        from botex.tools.security import mask_secrets
+
+                        safe_reason = mask_secrets(reason or "stale")[:240]
+                        note_scope = str(meta.get("scope") or scope or "all")
+                        updated = memory.set_memory_status(
+                            workspace_dir=ws,
+                            memory_id=memory_id,
+                            status="deprecated",
+                            reason=f"curator_reconciliation: {safe_reason}",
+                            scope=note_scope,
+                        )
+                        if not updated:
+                            record_queue_attempt(ws, queue_id)
+                            stats["deferred"] += 1
+                            continue
+                        resolve_queue_entry(
+                            ws, queue_id, resolution="deprecated", reason=safe_reason
+                        )
+                    stats["deprecated"] += 1
+                else:
+                    if not dry_run:
+                        resolve_queue_entry(
+                            ws,
+                            queue_id,
+                            resolution="flagged_review",
+                            reason=reason or f"hitl_required_for_{kind or 'note'}",
+                        )
+                    stats["flagged_review"] += 1
+
+        return stats
 
     async def _run_compiled_truth_phase(
         self,
@@ -2920,6 +3161,17 @@ class CuratorService:
             except Exception as exc:
                 logger.warning("Tag taxonomy / staleness hygiene notice: %s", exc)
 
+            # 3c. Bounded Nightly Memory Reconciliation Queue Consumer (Plan 156)
+            reconciliation_stats: Dict[str, Any] = {}
+            if deadline is None or time.time() < deadline:
+                try:
+                    reconciliation_stats = await self.process_reconciliation_queue(
+                        scope=scope,
+                        deadline=deadline,
+                    )
+                except Exception as exc:
+                    logger.warning("Memory reconciliation queue consumer notice: %s", exc)
+
             # 4. Refresh Obsidian markdown graph index
             try:
                 obsidian.export_graph_index_markdown(workspace_dir=str(self.ws_path), scope=scope)
@@ -3096,6 +3348,7 @@ class CuratorService:
                 logger.warning("CT hygiene cycle notice: %s", exc)
             analysis["taxonomy_stats"] = taxonomy_stats
             analysis["staleness_stats"] = staleness_stats
+            analysis["reconciliation_stats"] = reconciliation_stats
 
             assess = _compute_health_assessment(health)
             duration = time.time() - start_time

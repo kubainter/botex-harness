@@ -516,3 +516,99 @@ def test_dedup_pending_across_deploy_windows_preserves_due_at(tmp_path: Path, mo
         "botex/server/chat.py",
         "botex/server/ws.py",
     }
+
+
+def test_claim_pending_entries_orders_by_priority_then_oldest_due_and_limits(tmp_path):
+    t0 = datetime(2026, 12, 20, 0, 0, tzinfo=timezone.utc)
+    q = mr._empty_queue(str(tmp_path), now=t0)
+    q["entries"] = [
+        {
+            "queue_id": "q_rev_old",
+            "memory_id": "m_rev",
+            "classification": "needs_review",
+            "status": "pending",
+            "created_at": t0.isoformat(),
+            "due_at": (t0 + timedelta(hours=1)).isoformat(),
+        },
+        {
+            "queue_id": "q_stale_new",
+            "memory_id": "m_stale_new",
+            "classification": "probably_stale",
+            "status": "pending",
+            "created_at": t0.isoformat(),
+            "due_at": (t0 + timedelta(hours=48)).isoformat(),
+        },
+        {
+            "queue_id": "q_stale_old",
+            "memory_id": "m_stale_old",
+            "classification": "probably_stale",
+            "status": "pending",
+            "created_at": t0.isoformat(),
+            "due_at": (t0 + timedelta(hours=12)).isoformat(),
+        },
+        {
+            "queue_id": "q_scope",
+            "memory_id": "m_scope",
+            "classification": "needs_scope_narrowing",
+            "status": "pending",
+            "created_at": t0.isoformat(),
+            "due_at": (t0 + timedelta(hours=6)).isoformat(),
+        },
+        {
+            "queue_id": "q_done",
+            "memory_id": "m_done",
+            "classification": "probably_stale",
+            "status": "processed",
+            "created_at": t0.isoformat(),
+            "due_at": t0.isoformat(),
+        },
+    ]
+    mr._recompute_counts(q, now=t0)
+    mr._save_queue_atomic(str(tmp_path), q)
+
+    claimed = mr.claim_pending_entries(str(tmp_path), limit=3, now=t0)
+    assert [e["queue_id"] for e in claimed] == ["q_stale_old", "q_stale_new", "q_scope"]
+    assert mr.claim_pending_entries(str(tmp_path), limit=0, now=t0) == []
+
+
+def test_resolve_queue_entry_validates_masks_and_renders_recently_resolved(tmp_path):
+    t0 = datetime(2026, 12, 29, 1, 0, tzinfo=timezone.utc)
+    q = mr._empty_queue(str(tmp_path), now=t0)
+    q["entries"] = [
+        {
+            "queue_id": "q_1",
+            "memory_id": "m_1",
+            "classification": "probably_stale",
+            "status": "pending",
+            "created_at": t0.isoformat(),
+            "due_at": (t0 + timedelta(hours=72)).isoformat(),
+        }
+    ]
+    mr._recompute_counts(q, now=t0)
+    mr._save_queue_atomic(str(tmp_path), q)
+
+    with pytest.raises(ValueError):
+        mr.resolve_queue_entry(str(tmp_path), "q_1", resolution="bogus_verdict", now=t0)
+
+    res = mr.resolve_queue_entry(
+        str(tmp_path),
+        "q_1",
+        resolution="still_valid",
+        reason="verified with key sk-or-v1-1234567890abcdef1234567890abcdef",
+        now=t0,
+    )
+    assert res["ok"] is True
+    assert res["resolution"] == "still_valid"
+    assert res["pending_count"] == 0
+    assert res["queue_processed_today"] == 1
+
+    loaded = mr.load_queue(str(tmp_path))
+    entry = loaded["entries"][0]
+    assert entry["status"] == "processed"
+    assert entry["resolution"] == "still_valid"
+    assert "sk-or-v1-" not in entry["resolution_reason"]
+
+    md = mr.render_queue_vault_markdown(loaded)
+    assert "Processed today:" in md
+    assert "## Recently Resolved" in md
+    assert "`m_1` -> `still_valid`" in md
