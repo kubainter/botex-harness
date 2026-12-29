@@ -5,13 +5,13 @@
     :class="isFullscreen ? 'fixed inset-0 z-[9999] rounded-none h-[100dvh] w-screen border-none' : 'h-[clamp(360px,72dvh,720px)] min-h-[360px]'"
   >
     <!-- Top Bar: Health Stats & Navigation Controls -->
-    <div v-if="showGraphChrome" class="absolute top-2.5 left-2.5 right-2.5 z-10 flex items-start justify-between gap-2 pointer-events-none max-w-full">
+    <div v-if="showGraphChrome" class="absolute top-2.5 left-2.5 right-2.5 z-10 flex flex-wrap items-start justify-between gap-2 pointer-events-none max-w-full">
       <!-- Left column: Health Badge + Compact Search + Filters Popover -->
-      <div class="flex flex-wrap items-center gap-1.5 min-w-0 max-w-[calc(100%-116px)]">
-      <div ref="healthWrapRef" class="relative pointer-events-auto min-w-0">
+      <div class="flex flex-wrap items-center gap-1.5 min-w-0 w-full max-w-full sm:w-auto sm:max-w-[calc(100%-116px)]">
+      <div ref="healthWrapRef" class="relative pointer-events-auto min-w-0 order-1 sm:order-none">
         <button
           type="button"
-          class="flex items-center space-x-1.5 bg-botex-900/90 backdrop-blur-md border border-botex-700/80 rounded-lg px-2.5 sm:px-3 py-1.5 shadow-xl text-xs min-w-0 truncate hover:border-botex-500 hover:bg-botex-800/90 transition cursor-pointer"
+          class="flex items-center space-x-1.5 bg-botex-900/95 border border-botex-700 rounded-lg px-2.5 sm:px-3 py-1.5 min-h-[44px] lg:min-h-[34px] text-xs min-w-0 truncate hover:border-botex-500 hover:bg-botex-800/90 transition cursor-pointer"
           :aria-expanded="showHealthPopover"
           :title="t('memory.graph.diagnostics')"
           @click="showHealthPopover = !showHealthPopover"
@@ -36,7 +36,7 @@
         <!-- Diagnostics Popover: legend + orphans + broken links -->
         <div
           v-if="showHealthPopover"
-          class="absolute top-full left-0 mt-2 z-30 w-[min(300px,calc(100vw-24px))] max-h-[300px] overflow-y-auto rounded-xl border border-botex-700 bg-botex-900/95 backdrop-blur-md shadow-2xl p-3 space-y-3 text-xs select-text cursor-auto"
+          class="absolute top-full left-0 mt-2 z-30 w-[min(300px,calc(100vw-24px))] max-h-[300px] overflow-y-auto rounded-xl border border-botex-700 bg-botex-900/95 shadow-lg p-3 space-y-3 text-xs select-text cursor-auto"
         >
           <div class="flex items-center justify-between border-b border-botex-800 pb-1.5">
             <span class="font-semibold text-slate-100">{{ t('memory.graph.diagnostics') }}</span>
@@ -95,7 +95,7 @@
         </div>
       </div>
       <!-- Quick Node Search: title/id match → dim non-matches, Enter or pick centers it -->
-      <div class="relative pointer-events-auto w-[168px] sm:w-[200px] max-w-[52vw]">
+      <div class="relative pointer-events-auto order-4 sm:order-none w-full sm:w-[200px] sm:max-w-[52vw]">
         <svg class="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="11" cy="11" r="7" />
           <line x1="16.5" y1="16.5" x2="21" y2="21" />
@@ -105,7 +105,7 @@
           type="text"
           :placeholder="t('memory.graph.searchPlaceholder')"
           :aria-label="t('memory.graph.searchAria')"
-          class="w-full bg-botex-900/90 backdrop-blur-md border border-botex-700/80 rounded-lg pl-7 pr-6 py-1.5 text-base sm:text-xs text-slate-100 placeholder-botex-500 shadow-xl focus:outline-none focus:border-cyan-500/60 transition"
+          class="w-full bg-botex-900/95 border border-botex-700 rounded-lg pl-7 pr-10 lg:pr-7 py-1.5 min-h-[44px] lg:min-h-[34px] text-base sm:text-xs text-slate-100 placeholder-botex-500 focus:outline-none focus:border-cyan-500/60 transition"
           @focus="showHealthPopover = false"
           @keydown.enter.prevent="onSearchEnter"
           @keydown.esc.prevent="clearSearch"
@@ -113,14 +113,14 @@
         <button
           v-if="searchQuery"
           type="button"
-          class="absolute right-1 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center text-slate-400 hover:text-white transition"
+          class="absolute right-1 top-1/2 -translate-y-1/2 w-11 h-11 lg:w-7 lg:h-7 flex items-center justify-center text-slate-400 hover:text-white transition"
           :title="t('memory.graph.clear')"
           :aria-label="t('memory.graph.clearSearch')"
           @click="clearSearch"
         >✕</button>
         <div
           v-if="searchQuery.trim()"
-          class="absolute top-full left-0 right-0 mt-1 z-30 rounded-lg border border-botex-700 bg-botex-900/95 backdrop-blur-md shadow-2xl max-h-56 overflow-y-auto"
+          class="absolute top-full left-0 right-0 mt-1 z-30 rounded-lg border border-botex-700 bg-botex-900/95 shadow-lg max-h-56 overflow-y-auto"
         >
           <div v-if="searchMatches.length === 0" class="px-2.5 py-2 text-xs text-slate-500 italic">
             {{ t('memory.graph.noMatches') }}
@@ -129,21 +129,21 @@
             v-for="m in searchMatches.slice(0, 7)"
             :key="m.id"
             type="button"
-            class="w-full text-left px-2.5 py-1.5 hover:bg-botex-800 flex items-center gap-1.5 text-xs min-w-0 transition"
+            class="w-full text-left px-2.5 py-1.5 min-h-[44px] lg:min-h-[34px] hover:bg-botex-800 flex items-center gap-1.5 text-xs min-w-0 transition"
             @click="onSearchPick(m.id)"
           >
             <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: clusterColorForNode(m) }"></span>
             <span class="truncate text-slate-200">{{ m.title || m.id }}</span>
-            <span class="ml-auto shrink-0 max-w-[45%] truncate font-mono text-[9.5px] text-slate-500">{{ m.id }}</span>
+            <span class="ml-auto shrink-0 max-w-[45%] truncate font-mono text-[11px] text-slate-500">{{ m.id }}</span>
           </button>
         </div>
       </div>
       <!-- Quick Constellation Noise Toggles Popover (keeps canvas clear on mobile/PWA) -->
-      <div class="relative pointer-events-auto">
+      <div class="relative pointer-events-auto order-2 sm:order-none">
         <button
           type="button"
-          class="px-2.5 py-1.5 rounded-lg text-xs font-medium border backdrop-blur-md shadow-xl transition flex items-center gap-1.5"
-          :class="activeNoiseFiltersCount > 0 ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/40' : 'bg-botex-900/90 text-slate-300 border-botex-700/80 hover:text-white'"
+          class="px-2.5 py-1.5 min-h-[44px] lg:min-h-[34px] rounded-lg text-xs font-medium border transition flex items-center gap-1.5"
+          :class="activeNoiseFiltersCount > 0 ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/40' : 'bg-botex-900/95 text-slate-300 border-botex-700 hover:text-white'"
           :aria-expanded="showFilterPopover"
           @click="showFilterPopover = !showFilterPopover; showHealthPopover = false"
         >
@@ -153,11 +153,11 @@
         </button>
         <div
           v-if="showFilterPopover"
-          class="absolute top-full left-0 mt-1.5 z-30 min-w-[190px] p-1.5 rounded-xl border border-botex-700 bg-botex-900/95 backdrop-blur-md shadow-2xl space-y-1"
+          class="absolute top-full left-0 mt-1.5 z-30 min-w-[190px] p-1.5 rounded-xl border border-botex-700 bg-botex-900/95 shadow-lg space-y-1"
         >
           <button
             type="button"
-            class="w-full px-2.5 py-1.5 rounded-lg text-xs font-medium transition flex items-center justify-between gap-2"
+            class="w-full px-2.5 py-1.5 min-h-[44px] lg:min-h-[32px] rounded-lg text-xs font-medium transition flex items-center justify-between gap-2"
             :class="hideReceipts ? 'bg-cyan-500/20 text-cyan-200' : 'text-slate-300 hover:text-white hover:bg-botex-800/70'"
             :aria-pressed="hideReceipts"
             @click="hideReceipts = !hideReceipts"
@@ -167,7 +167,7 @@
           </button>
           <button
             type="button"
-            class="w-full px-2.5 py-1.5 rounded-lg text-xs font-medium transition flex items-center justify-between gap-2"
+            class="w-full px-2.5 py-1.5 min-h-[44px] lg:min-h-[32px] rounded-lg text-xs font-medium transition flex items-center justify-between gap-2"
             :class="hideOrphans ? 'bg-amber-500/20 text-amber-200' : 'text-slate-300 hover:text-white hover:bg-botex-800/70'"
             :aria-pressed="hideOrphans"
             @click="hideOrphans = !hideOrphans"
@@ -177,7 +177,7 @@
           </button>
           <button
             type="button"
-            class="w-full px-2.5 py-1.5 rounded-lg text-xs font-medium transition flex items-center justify-between gap-2"
+            class="w-full px-2.5 py-1.5 min-h-[44px] lg:min-h-[32px] rounded-lg text-xs font-medium transition flex items-center justify-between gap-2"
             :class="hideDeprecated ? 'bg-rose-500/20 text-rose-200' : 'text-slate-300 hover:text-white hover:bg-botex-800/70'"
             :aria-pressed="hideDeprecated"
             @click="hideDeprecated = !hideDeprecated"
@@ -187,7 +187,7 @@
           </button>
           <button
             type="button"
-            class="w-full px-2.5 py-1.5 rounded-lg text-xs font-medium transition flex items-center justify-between gap-2"
+            class="w-full px-2.5 py-1.5 min-h-[44px] lg:min-h-[32px] rounded-lg text-xs font-medium transition flex items-center justify-between gap-2"
             :class="hidePeriphery ? 'bg-violet-500/20 text-violet-200' : 'text-slate-300 hover:text-white hover:bg-botex-800/70'"
             :aria-pressed="hidePeriphery"
             @click="hidePeriphery = !hidePeriphery"
@@ -203,21 +203,22 @@
       <!-- Export focused node neighborhood as an Obsidian JSON Canvas download -->
       <button
         type="button"
-        class="px-2.5 py-1.5 rounded-lg text-xs font-medium border backdrop-blur-md shadow-xl transition flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
-        :class="exportState === 'error' ? 'bg-rose-500/20 text-rose-200 border-rose-500/40' : 'bg-botex-900/90 text-slate-300 border-botex-700/80 hover:text-white'"
+        class="order-3 sm:order-none px-2.5 py-1.5 min-h-[44px] min-w-[44px] lg:min-h-[34px] lg:min-w-0 rounded-lg text-xs font-medium border transition flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+        :class="exportState === 'error' ? 'bg-rose-500/20 text-rose-200 border-rose-500/40' : 'bg-botex-900/95 text-slate-300 border-botex-700 hover:text-white'"
         :disabled="!canExportCanvas"
         :title="t('memory.graph.exportCanvasTitle')"
+        :aria-label="exportState === 'error' ? t('memory.graph.exportCanvasError') : t('memory.graph.exportCanvas')"
         @click="onExportCanvas"
       >
         <span class="w-1.5 h-1.5 rounded-full" :class="exportState === 'error' ? 'bg-rose-400' : 'bg-violet-400'" aria-hidden="true"></span>
-        <span>{{ exportState === 'error' ? t('memory.graph.exportCanvasError') : t('memory.graph.exportCanvas') }}</span>
+        <span class="hidden sm:inline">{{ exportState === 'error' ? t('memory.graph.exportCanvasError') : t('memory.graph.exportCanvas') }}</span>
       </button>
       </div>
       <!-- Controls: Zoom & Fit & Fullscreen Toggle -->
-      <div class="flex items-center space-x-1.5 pointer-events-auto shrink-0">
+      <div class="flex items-center space-x-1.5 pointer-events-auto shrink-0 ml-auto">
         <button
           type="button"
-          class="w-11 h-11 rounded-lg bg-botex-900/90 hover:bg-botex-800 border border-botex-700/80 text-sm text-slate-200 font-bold transition shadow-lg flex items-center justify-center hover:text-white"
+          class="w-11 h-11 rounded-lg bg-botex-900/90 hover:bg-botex-800 border border-botex-700/80 text-sm text-slate-200 font-bold transition flex items-center justify-center hover:text-white"
           @click="zoomBy(1.2)"
           :title="t('memory.graph.zoomInTitle')"
           :aria-label="t('memory.graph.zoomIn')"
@@ -226,7 +227,7 @@
         </button>
         <button
           type="button"
-          class="w-11 h-11 rounded-lg bg-botex-900/90 hover:bg-botex-800 border border-botex-700/80 text-sm text-slate-200 font-bold transition shadow-lg flex items-center justify-center hover:text-white"
+          class="w-11 h-11 rounded-lg bg-botex-900/90 hover:bg-botex-800 border border-botex-700/80 text-sm text-slate-200 font-bold transition flex items-center justify-center hover:text-white"
           @click="zoomBy(0.8)"
           :title="t('memory.graph.zoomOutTitle')"
           :aria-label="t('memory.graph.zoomOut')"
@@ -235,7 +236,7 @@
         </button>
         <button
           type="button"
-          class="h-8 px-2.5 rounded-lg bg-botex-900/90 hover:bg-botex-800 border border-botex-700/80 text-xs text-slate-200 font-medium transition shadow-lg flex items-center space-x-1.5 hover:text-white"
+          class="min-h-[44px] min-w-[44px] lg:min-h-[34px] lg:min-w-0 px-2.5 rounded-lg bg-botex-900/90 hover:bg-botex-800 border border-botex-700/80 text-xs text-slate-200 font-medium transition flex items-center justify-center space-x-1.5 hover:text-white"
           @click="resetView"
           :title="t('memory.graph.fitAll')"
           :aria-label="t('memory.graph.fitAll')"
@@ -249,7 +250,7 @@
         </button>
         <button
           type="button"
-          class="w-11 h-11 rounded-lg bg-botex-900/90 hover:bg-botex-800 border border-botex-700/80 text-slate-200 hover:text-white transition shadow-lg flex items-center justify-center"
+          class="w-11 h-11 rounded-lg bg-botex-900/90 hover:bg-botex-800 border border-botex-700/80 text-slate-200 hover:text-white transition flex items-center justify-center"
           @click="toggleFullscreen"
           :title="isFullscreen ? t('memory.graph.exitFullscreenEsc') : t('memory.graph.fullscreen')"
           :aria-label="isFullscreen ? t('memory.graph.exitFullscreen') : t('memory.graph.fullscreen')"
@@ -300,7 +301,7 @@
       <!-- Hover / Focused Spotlight Tooltip (Viewport-Clamped for Mobile & Desktop) -->
       <div
         v-if="tooltipNode"
-        class="absolute z-20 bg-botex-900/95 border border-cyan-500/40 backdrop-blur-md rounded-xl p-3 shadow-2xl text-xs space-y-1.5 w-[min(270px,calc(100vw-24px))] transition-opacity duration-150 ring-1 ring-cyan-500/20"
+        class="absolute z-20 bg-botex-900/95 border border-cyan-500/40 rounded-xl p-3 shadow-lg text-xs space-y-1.5 w-[min(270px,calc(100vw-24px))] transition-opacity duration-150 ring-1 ring-cyan-500/20"
         :class="focusedNode ? 'pointer-events-auto' : 'pointer-events-none'"
         :style="tooltipStyle"
         @mousedown.stop
@@ -361,11 +362,11 @@
     <!-- Bottom: Obsidian-Style Cluster Galaxy Navigator Ribbon -->
     <div v-if="showGraphChrome" class="absolute bottom-2.5 left-2.5 right-2.5 z-10 flex items-center justify-between pointer-events-none gap-2">
       <!-- Galaxy Selector Pills (single slim row on all viewports) -->
-      <div class="relative flex items-center gap-1 p-1 bg-botex-900/90 backdrop-blur-md border border-botex-700/80 rounded-xl shadow-2xl pointer-events-auto max-w-full md:max-w-[calc(100%-80px)]">
+      <div class="relative flex items-center gap-1 p-1 bg-botex-900/95 border border-botex-700 rounded-xl pointer-events-auto max-w-full md:max-w-[calc(100%-80px)]">
         <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
         <button
           type="button"
-          class="px-2 py-1 rounded-lg text-xs sm:text-xs font-medium transition flex items-center space-x-1 shrink-0 whitespace-nowrap"
+          class="px-2 py-1 min-h-[44px] lg:min-h-[32px] rounded-lg text-xs sm:text-xs font-medium transition flex items-center space-x-1 shrink-0 whitespace-nowrap"
           :class="activeClusterId === null ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-semibold shadow-sm' : 'text-slate-300 hover:text-white hover:bg-botex-800/80'"
           :aria-pressed="activeClusterId === null"
           @click="selectCluster(null); showMoreClusters = false"
@@ -378,7 +379,7 @@
           v-for="c in visibleClusters"
           :key="c.id"
           type="button"
-          class="px-2 py-1 rounded-lg text-xs sm:text-xs font-medium transition flex items-center space-x-1 shrink-0 whitespace-nowrap"
+          class="px-2 py-1 min-h-[44px] lg:min-h-[32px] rounded-lg text-xs sm:text-xs font-medium transition flex items-center space-x-1 shrink-0 whitespace-nowrap"
           :class="activeClusterId === c.id ? 'bg-botex-800 text-white border font-semibold shadow-sm' : 'text-slate-300 hover:text-white hover:bg-botex-800/60'"
           :style="activeClusterId === c.id ? { borderColor: `${c.color}80`, color: c.color } : {}"
           :aria-pressed="activeClusterId === c.id"
@@ -392,7 +393,7 @@
         <div v-if="overflowClusters.length > 0" class="relative shrink-0">
           <button
             type="button"
-            class="px-2 py-1 rounded-lg text-xs sm:text-xs font-medium transition flex items-center space-x-1 text-slate-300 hover:text-white hover:bg-botex-800/80 border border-botex-700/60 whitespace-nowrap"
+            class="px-2 py-1 min-h-[44px] lg:min-h-[32px] rounded-lg text-xs sm:text-xs font-medium transition flex items-center space-x-1 text-slate-300 hover:text-white hover:bg-botex-800/80 border border-botex-700/60 whitespace-nowrap"
             :aria-expanded="showMoreClusters"
             @click="showMoreClusters = !showMoreClusters"
           >
@@ -400,13 +401,13 @@
           </button>
           <div
             v-if="showMoreClusters"
-            class="absolute bottom-full right-0 mb-2 z-30 min-w-[180px] p-1.5 rounded-xl border border-botex-700 bg-botex-900/95 backdrop-blur-md shadow-2xl space-y-1"
+            class="absolute bottom-full right-0 mb-2 z-30 min-w-[180px] p-1.5 rounded-xl border border-botex-700 bg-botex-900/95 shadow-lg space-y-1"
           >
             <button
               v-for="c in overflowClusters"
               :key="c.id"
               type="button"
-              class="w-full px-2.5 py-1.5 rounded-lg text-xs font-medium transition flex items-center justify-between gap-2"
+              class="w-full px-2.5 py-1.5 min-h-[44px] lg:min-h-[32px] rounded-lg text-xs font-medium transition flex items-center justify-between gap-2"
               :class="activeClusterId === c.id ? 'bg-botex-800 text-white font-semibold' : 'text-slate-300 hover:text-white hover:bg-botex-800/60'"
               :style="activeClusterId === c.id ? { color: c.color } : {}"
               @click="selectCluster(c.id); showMoreClusters = false"
@@ -421,7 +422,7 @@
         </div>
       </div>
       <!-- Quick Reset Indicator -->
-      <div class="pointer-events-auto shrink-0 bg-botex-900/90 backdrop-blur-md border border-botex-700/80 rounded-xl px-2.5 py-1 text-xs text-slate-300 font-mono shadow-xl hidden md:flex items-center space-x-1">
+      <div class="pointer-events-auto shrink-0 bg-botex-900/95 border border-botex-700 rounded-xl px-2.5 py-1 text-xs text-slate-300 font-mono hidden md:flex items-center space-x-1">
         <span class="text-cyan-400 font-bold">LOD</span>
         <span class="text-slate-500">|</span>
         <span>{{ zoomPercent }}%</span>
