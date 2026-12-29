@@ -731,3 +731,110 @@ def test_run_ops_sentinel_degrades_on_http_5xx_not_4xx(tmp_path: Path, monkeypat
     md = build_sentinel_status_markdown(res_5xx)
     assert "`4xx=2` | `5xx=3`" in md
     assert "HTTP 500 POST /api/tasks" in md
+
+
+def _patch_sentinel_baseline(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_deploy_drift",
+        lambda ws: {"ok": True, "in_sync": True, "head": "abc1234", "origin_main": "abc1234"},
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_providers_and_recent_errors",
+        lambda cfg=None: {
+            "configured_providers": ["groq"],
+            "missing_auth_providers": [],
+            "window_hours": 12.0,
+            "recent_runs": 0,
+            "recent_errors_by_provider": {},
+            "recent_failure_kinds": {},
+        },
+    )
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_journal_errors",
+        lambda: {"available": False, "error_count": 0, "samples": []},
+    )
+
+
+def test_check_catalog_drift_counts_absent_entries(tmp_path: Path) -> None:
+    import json
+
+    from botex.ops.ops_sentinel import check_catalog_drift
+
+    report = tmp_path / "catalog_drift.json"
+    report.write_text(
+        json.dumps(
+            {
+                "generated_at": 123.0,
+                "drift": [
+                    {
+                        "provider": "openrouter-free",
+                        "model_id": "dead/x:free",
+                        "present_in_catalog": False,
+                    },
+                    {
+                        "provider": "openrouter-free",
+                        "model_id": "live/y:free",
+                        "present_in_catalog": True,
+                    },
+                    {"provider": "nvidia", "model_id": "z", "present_in_catalog": None},
+                ],
+                "summary": {"drifted": 1},
+            }
+        ),
+        encoding="utf-8",
+    )
+    res = check_catalog_drift(report_path=report)
+    assert res["available"] is True
+    assert res["drifted"] == 1
+
+    corrupt = tmp_path / "corrupt.json"
+    corrupt.write_text("{not json", encoding="utf-8")
+    assert check_catalog_drift(report_path=corrupt)["drifted"] == 0
+    missing = check_catalog_drift(report_path=tmp_path / "missing.json")
+    assert missing["available"] is False
+    assert missing["drifted"] == 0
+
+
+def test_run_ops_sentinel_surfaces_catalog_drift(tmp_path: Path, monkeypatch) -> None:
+    _patch_sentinel_baseline(monkeypatch)
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_catalog_drift",
+        lambda: {"available": True, "drifted": 3, "generated_at": 1.0},
+    )
+    db_path = tmp_path / "swarm.db"
+    res = run_ops_sentinel(
+        workspace_dir=str(tmp_path),
+        db_path=db_path,
+        save_to_vault=False,
+        refresh_brief=True,
+    )
+    assert res["ok"] is True
+    assert res["catalog_drift"]["drifted"] == 3
+    # Drift is informational — it must not degrade the overall status.
+    assert res["overall_status"] == "HEALTHY"
+    md = build_sentinel_status_markdown(res)
+    assert "drift=3" in md
+    brief = get_bot_brief(OPS_SENTINEL_SLUG, db_path=db_path)
+    assert brief is not None
+    assert "drifted_models=3" in brief["content"]
+
+
+def test_run_ops_sentinel_catalog_drift_quiet_when_zero(tmp_path: Path, monkeypatch) -> None:
+    _patch_sentinel_baseline(monkeypatch)
+    monkeypatch.setattr(
+        "botex.ops.ops_sentinel.check_catalog_drift",
+        lambda: {"available": True, "drifted": 0, "generated_at": 1.0},
+    )
+    db_path = tmp_path / "swarm.db"
+    res = run_ops_sentinel(
+        workspace_dir=str(tmp_path),
+        db_path=db_path,
+        save_to_vault=False,
+        refresh_brief=True,
+    )
+    md = build_sentinel_status_markdown(res)
+    assert "Catalog drift" not in md
+    assert "`drift=" not in md
+    brief = get_bot_brief(OPS_SENTINEL_SLUG, db_path=db_path)
+    assert brief is not None
+    assert "drifted_models" not in brief["content"]

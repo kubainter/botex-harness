@@ -1914,7 +1914,7 @@ def test_models_catalog_endpoint(client):
         assert isinstance(entry["context_length"], int)
         assert entry["context_length"] > 0
         providers_found.add(entry["provider"])
-        if entry["id"] == "liquid/lfm-2.5-2.6b:free":
+        if entry["id"] == "liquid/lfm-3-1.7b:free":
             has_lfm_free = True
             assert entry["is_free"] is True
             assert entry["provider"] == "openrouter-free"

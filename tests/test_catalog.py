@@ -1147,3 +1147,69 @@ def test_openrouter_paid_never_emits_free_models(isolated_cache_path):
     or_entries = [m for m in models if m["provider"] == "openrouter"]
     assert all(m["is_free"] is False for m in or_entries)
     assert all(m["id"] != "meta-llama/live-only:free" for m in or_entries)
+
+
+# ---------------------------------------------------------------------------
+# Plan 161: openrouter-free live slugs & openrouter/free classification
+# ---------------------------------------------------------------------------
+
+_DEAD_OPENROUTER_FREE_SLUGS = (
+    "cohere/north-mini-code:free",
+    "qwen/qwen3.8-27b:free",
+    "poolside/laguna-s-2.1:free",
+    "liquid/lfm-2.5-2.6b:free",
+)
+
+
+def test_openrouter_free_router_slug_is_free():
+    """The openrouter/free meta-router classifies as free in ModelMetadata."""
+    meta = ModelMetadata.from_dict({"id": "openrouter/free"})
+    assert meta.is_free is True
+
+
+def test_openrouter_free_router_slug_skips_max_price():
+    """OpenRouterProvider treats model 'openrouter/free' as free tier (no max_price)."""
+    from botex.providers.providers import OpenRouterProvider
+
+    prov = OpenRouterProvider("openrouter", config={"zdr": {"enabled": True}})
+    eb = prov.get_extra_body(
+        model="openrouter/free",
+        pricing_cfg={"enabled": True, "max_input_per_mtok": 2.0, "max_output_per_mtok": 4.0},
+    )
+    assert "max_price" not in eb["provider"]
+
+
+def test_openrouter_free_defaults_have_no_dead_slugs():
+    """No retired :free slug remains in openrouter-free defaults or local config."""
+    from botex.server.config import DEFAULTS, load_config
+
+    for label, section in (
+        ("defaults", DEFAULTS["providers"]["openrouter-free"]),
+        ("merged", load_config()["providers"]["openrouter-free"]),
+    ):
+        slugs = [str(v) for v in (section.get("models") or {}).values()]
+        for fb in (section.get("model_fallbacks") or {}).values():
+            if isinstance(fb, str):
+                slugs.append(fb)
+            elif isinstance(fb, list):
+                slugs.extend(str(s) for s in fb)
+        for dead in _DEAD_OPENROUTER_FREE_SLUGS:
+            assert dead not in slugs, f"{label} still pins dead slug {dead}"
+        for profile, chain in (section.get("model_fallbacks") or {}).items():
+            assert isinstance(chain, list) and chain, f"{label}:{profile} empty chain"
+            assert chain[-1] == "openrouter/free", f"{label}:{profile} missing router tail"
+
+
+def test_openrouter_free_fallback_seeds_have_no_dead_slugs(isolated_cache_path):
+    """Offline fallback seeds carry only live verified free slugs."""
+    from botex.catalog import get_consolidated_models
+
+    models = get_consolidated_models(
+        providers=("openrouter-free",),
+        cache_file=isolated_cache_path,
+        force_refresh=True,
+    )
+    ids = {m["id"] for m in models if m["provider"] == "openrouter-free"}
+    for dead in _DEAD_OPENROUTER_FREE_SLUGS:
+        assert dead not in ids
+    assert "liquid/lfm-3-1.7b:free" in ids
