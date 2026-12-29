@@ -135,7 +135,7 @@
             <div class="flex flex-wrap items-start justify-between gap-3">
               <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
-                  <h3 class="text-base font-bold font-mono text-slate-100 break-all">{{ swarm.selectedBot.slug }}</h3>
+                  <h3 class="text-base font-bold font-mono text-slate-100 break-words min-w-0">{{ swarm.selectedBot.slug }}</h3>
                   <Badge :variant="botStatusVariant(swarm.selectedBot.status)">{{ swarm.selectedBot.status }}</Badge>
                   <Badge v-if="swarm.selectedBrief?.pinned" variant="purple">
                     <PinIcon class="w-3 h-3 mr-1 -mt-0.5 inline" aria-hidden="true" />

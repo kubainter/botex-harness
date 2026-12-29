@@ -293,8 +293,8 @@
           <div v-for="item in ledgerRows" :key="item.id" class="px-4 py-3 space-y-1.5">
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0">
-                <div class="font-medium text-xs text-slate-100 break-all">{{ item.name }}</div>
-                <div v-if="item.name !== item.id" class="text-xs text-slate-400 font-mono break-all">{{ item.id }}</div>
+                <div class="font-medium text-xs text-slate-100 break-words">{{ item.name }}</div>
+                <div v-if="item.name !== item.id" class="text-xs text-slate-400 font-mono break-words">{{ item.id }}</div>
               </div>
               <Badge v-if="item.role" :variant="roleBadgeVariant(item.role)" class="shrink-0">{{ roleLabel(item.role) }}</Badge>
             </div>
@@ -331,8 +331,8 @@
                 class="hover:bg-botex-800/40 transition"
               >
                 <td class="py-2.5 px-4 min-w-[170px]">
-                  <div class="font-medium text-slate-100 break-all">{{ item.name }}</div>
-                  <div v-if="item.name !== item.id" class="text-xs text-slate-300 break-all">{{ item.id }}</div>
+                  <div class="font-medium text-slate-100 break-words">{{ item.name }}</div>
+                  <div v-if="item.name !== item.id" class="text-xs text-slate-300 break-words">{{ item.id }}</div>
                 </td>
                 <td class="py-2.5 px-4">
                   <Badge v-if="item.role" :variant="roleBadgeVariant(item.role)">{{ roleLabel(item.role) }}</Badge>

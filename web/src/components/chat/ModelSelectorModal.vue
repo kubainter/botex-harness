@@ -228,9 +228,9 @@
               :class="[
                 'relative w-full text-left px-4 py-3 transition flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 focus:outline-none cursor-pointer',
                 idx === highlightedIndex
-                  ? 'bg-botex-800/90 border-l-2 border-l-sky-400'
+                  ? 'bg-botex-800/90 border border-sky-400/50'
                   : isSelected(item)
-                  ? 'bg-sky-950/25 border-l-2 border-l-emerald-400'
+                  ? 'bg-sky-950/25 border border-emerald-400/50'
                   : 'hover:bg-botex-900/80'
               ]"
               @mouseenter="highlightedIndex = idx"
@@ -360,7 +360,7 @@
                     <div class="text-slate-200 font-semibold">{{ item.is_free ? '$0' : '$' + (item.pricing?.completion_per_m ?? 0).toFixed(2) }}</div>
                   </div>
                 </div>
-                <div class="text-xs font-mono text-slate-400 break-all">{{ item.id }}</div>
+                <div class="text-xs font-mono text-slate-400 break-words">{{ item.id }}</div>
               </div>
             </div>
           </div>

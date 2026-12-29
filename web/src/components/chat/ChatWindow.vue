@@ -70,7 +70,7 @@
 
       <!-- Second Row Mobile / Right Group Desktop: Model Trigger & Actions -->
       <div
-        class="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto overflow-x-auto py-1 [scrollbar-width:thin]"
+        class="flex flex-nowrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto overflow-x-auto no-scrollbar py-1"
         @wheel="onWheelScrollX"
       >
         <button
@@ -159,7 +159,7 @@
           type="button"
           :title="t('chat.save_memory.button')"
           :aria-label="t('chat.save_memory.button')"
-          class="min-h-[44px] lg:min-h-[36px] px-2 sm:px-2.5 py-1.5 bg-botex-950 hover:bg-botex-800 border border-botex-700 rounded-lg text-xs text-slate-200 hover:text-sky-300 transition flex items-center space-x-1 shrink-0"
+          class="min-w-[44px] lg:min-w-0 min-h-[44px] lg:min-h-[36px] px-2 sm:px-2.5 py-1.5 bg-botex-950 hover:bg-botex-800 border border-botex-700 rounded-lg text-xs text-slate-200 hover:text-sky-300 transition flex items-center space-x-1 shrink-0"
           @click="openSaveMemoryModal"
         >
           <BookmarkPlusIcon class="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
@@ -171,7 +171,7 @@
           type="button"
           :title="locale === 'pl' ? 'Wizja (dHash)' : 'Vision Triage'"
           :aria-label="t('vision.button')"
-          class="min-h-[44px] lg:min-h-[36px] px-2 sm:px-2.5 py-1.5 bg-botex-950 hover:bg-botex-800 border border-botex-700 rounded-lg text-xs text-slate-200 hover:text-cyan-300 transition flex items-center space-x-1 shrink-0"
+          class="min-w-[44px] lg:min-w-0 min-h-[44px] lg:min-h-[36px] px-2 sm:px-2.5 py-1.5 bg-botex-950 hover:bg-botex-800 border border-botex-700 rounded-lg text-xs text-slate-200 hover:text-cyan-300 transition flex items-center space-x-1 shrink-0"
           @click="showVisionModal = true"
         >
           <EyeIcon class="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
@@ -182,7 +182,7 @@
           v-if="messages.length > 0"
           type="button"
           :aria-label="t('chat.convert_task')"
-          class="min-h-[44px] lg:min-h-[36px] px-2.5 sm:px-3 py-1.5 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 rounded-lg text-xs font-medium text-sky-200 transition flex items-center space-x-1 shrink-0"
+          class="min-w-[44px] lg:min-w-0 min-h-[44px] lg:min-h-[36px] px-2.5 sm:px-3 py-1.5 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 rounded-lg text-xs font-medium text-sky-200 transition flex items-center space-x-1 shrink-0"
           @click="onConvertClick"
         >
           <ArrowRightCircleIcon class="w-3.5 h-3.5" aria-hidden="true" />

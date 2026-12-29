@@ -151,20 +151,22 @@
               </button>
               <HashIcon class="w-4 h-4 text-sky-400 shrink-0 hidden sm:block" aria-hidden="true" />
               <h3 class="text-sm sm:text-base font-bold font-mono text-slate-100 truncate min-w-0 flex-1">{{ swarm.selectedChannel.name }}</h3>
-              <Badge v-if="isClosed(swarm.selectedChannel)" variant="default" class="shrink-0">
-                {{ t('channels.status.closed') }}
-              </Badge>
-              <span
-                v-if="isClosed(swarm.selectedChannel) && swarm.selectedChannel.memory_id"
-                class="inline-flex items-center gap-1 text-xs font-mono text-emerald-300 bg-emerald-950/60 border border-emerald-500/30 rounded px-1.5 py-0.5 shrink-0 max-w-[150px]"
-                :title="`${t('channels.finalize.memoryLinked')}: ${swarm.selectedChannel.memory_id}`"
-              >
-                <BookmarkCheckIcon class="w-3 h-3 shrink-0" aria-hidden="true" />
-                <span class="truncate">{{ swarm.selectedChannel.memory_id }}</span>
-              </span>
-              <Badge :variant="isClosed(swarm.selectedChannel) ? 'default' : (swarm.selectedChannel.acl_mode === 'open' ? 'success' : 'info')" class="shrink-0">
-                {{ aclLabel(swarm.selectedChannel.acl_mode) }}
-              </Badge>
+              <div class="hidden lg:contents">
+                <Badge v-if="isClosed(swarm.selectedChannel)" variant="default" class="shrink-0">
+                  {{ t('channels.status.closed') }}
+                </Badge>
+                <span
+                  v-if="isClosed(swarm.selectedChannel) && swarm.selectedChannel.memory_id"
+                  class="inline-flex items-center gap-1 text-xs font-mono text-emerald-300 bg-emerald-950/60 border border-emerald-500/30 rounded px-1.5 py-0.5 shrink-0 max-w-[150px]"
+                  :title="`${t('channels.finalize.memoryLinked')}: ${swarm.selectedChannel.memory_id}`"
+                >
+                  <BookmarkCheckIcon class="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span class="truncate">{{ swarm.selectedChannel.memory_id }}</span>
+                </span>
+                <Badge :variant="isClosed(swarm.selectedChannel) ? 'default' : (swarm.selectedChannel.acl_mode === 'open' ? 'success' : 'info')" class="shrink-0">
+                  {{ aclLabel(swarm.selectedChannel.acl_mode) }}
+                </Badge>
+              </div>
               <button
                 v-if="!isClosed(swarm.selectedChannel)"
                 type="button"
@@ -180,7 +182,7 @@
               </button>
               <button
                 type="button"
-                class="lg:hidden min-h-[36px] px-2 py-1 rounded-lg bg-botex-950 border border-botex-700 text-xs font-mono text-slate-200 flex items-center gap-1 shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60"
+                class="lg:hidden min-h-[44px] px-2 py-1 rounded-lg bg-botex-950 border border-botex-700 text-xs font-mono text-slate-200 flex items-center gap-1 shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60"
                 :aria-expanded="showMobileDetails"
                 :aria-label="t('channels.details.toggle')"
                 :title="t('channels.details.toggle')"
@@ -203,6 +205,22 @@
               <span class="hidden lg:inline ml-auto text-xs font-mono text-slate-400 shrink-0">
                 {{ formatRelative(swarm.selectedChannel.updated_at) }}
               </span>
+            </div>
+            <div class="flex lg:hidden flex-wrap items-center gap-1.5 pl-0.5">
+              <Badge v-if="isClosed(swarm.selectedChannel)" variant="default">
+                {{ t('channels.status.closed') }}
+              </Badge>
+              <span
+                v-if="isClosed(swarm.selectedChannel) && swarm.selectedChannel.memory_id"
+                class="inline-flex items-center gap-1 text-xs font-mono text-emerald-300 bg-emerald-950/60 border border-emerald-500/30 rounded px-1.5 py-0.5 max-w-[150px]"
+                :title="`${t('channels.finalize.memoryLinked')}: ${swarm.selectedChannel.memory_id}`"
+              >
+                <BookmarkCheckIcon class="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span class="truncate">{{ swarm.selectedChannel.memory_id }}</span>
+              </span>
+              <Badge :variant="isClosed(swarm.selectedChannel) ? 'default' : (swarm.selectedChannel.acl_mode === 'open' ? 'success' : 'info')">
+                {{ aclLabel(swarm.selectedChannel.acl_mode) }}
+              </Badge>
             </div>
             <div
               v-if="finalizeError"
@@ -372,7 +390,7 @@
                       >{{ msg.sender_slug }}</span>
                       <span
                         v-if="roleLabelFor(msg.sender_slug)"
-                        class="text-[10px] font-mono font-semibold uppercase tracking-wide border rounded px-1 py-px"
+                        class="text-[11px] font-mono font-semibold uppercase tracking-wide border rounded px-1 py-px"
                         :class="participantStyle(msg.sender_slug).badgeClass"
                       >{{ roleLabelFor(msg.sender_slug) }}</span>
                       <span
