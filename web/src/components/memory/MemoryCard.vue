@@ -1,5 +1,5 @@
 <template>
-  <div class="rounded-xl border border-botex-700 bg-botex-900 p-4 transition-all hover:border-slate-600 shadow-sm space-y-3">
+  <div class="rounded-xl border border-botex-700 bg-botex-900 p-4 transition-all hover:border-slate-600 space-y-3">
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div class="min-w-0 w-full sm:w-auto sm:flex-1">
         <div class="flex flex-wrap items-center gap-2">
@@ -14,7 +14,7 @@
           <button
             v-if="entry.project"
             type="button"
-            class="text-xs px-1.5 py-0.5 rounded font-mono font-semibold bg-emerald-950/70 text-emerald-300 border border-emerald-700/60 hover:border-emerald-500 transition cursor-pointer"
+            class="text-xs min-h-[36px] inline-flex items-center px-2.5 py-0.5 lg:min-h-0 lg:px-2 lg:py-0.5 rounded font-mono font-semibold bg-emerald-950/70 text-emerald-300 border border-emerald-700/60 hover:border-emerald-500 transition cursor-pointer"
             :title="locale === 'pl' ? 'Filtruj po tym projekcie' : 'Filter by this project'"
             @click="emit('select-project', entry.project)"
           >
@@ -32,7 +32,7 @@
           </span>
         </div>
         <div class="flex flex-wrap items-center gap-x-2 gap-y-1 mt-0.5">
-          <span class="text-xs text-slate-300 font-mono break-all">
+          <span class="text-xs text-slate-300 font-mono break-words">
             ID: {{ entry.memory_id }}
           </span>
           <ProvenanceBadge
@@ -91,12 +91,12 @@
     </div>
 
     <!-- Tags -->
-    <div v-if="entry.tags && entry.tags.length > 0" class="flex flex-wrap gap-1.5">
+    <div v-if="entry.tags && entry.tags.length > 0" class="flex flex-wrap gap-2 lg:gap-1.5">
       <button
         v-for="tag in entry.tags"
         :key="tag"
         type="button"
-        class="text-xs font-mono px-2 py-0.5 rounded-md bg-botex-950 text-slate-300 border border-botex-800 hover:border-cyan-600 hover:text-cyan-300 transition cursor-pointer"
+        class="text-xs font-mono min-h-[36px] inline-flex items-center px-2.5 py-0.5 lg:min-h-0 lg:px-2 lg:py-0.5 rounded-md bg-botex-950 text-slate-300 border border-botex-800 hover:border-cyan-600 hover:text-cyan-300 transition cursor-pointer"
         :title="locale === 'pl' ? 'Filtruj po tym tagu' : 'Filter by this tag'"
         @click="emit('select-tag', tag)"
       >
@@ -105,13 +105,13 @@
     </div>
 
     <!-- Outbound Wikilinks -->
-    <div v-if="entry.links && entry.links.length > 0" class="flex flex-wrap items-center gap-1.5 text-xs font-mono text-cyan-400">
+    <div v-if="entry.links && entry.links.length > 0" class="flex flex-wrap items-center gap-2 lg:gap-1.5 text-xs font-mono text-cyan-400">
       <span class="text-slate-400 text-xs">{{ t('memory.card.links') }}</span>
       <button
         v-for="l in entry.links"
         :key="l"
         type="button"
-        class="px-1.5 py-0.5 rounded bg-botex-950/80 border border-cyan-900/60 text-cyan-300 hover:bg-botex-800 hover:text-cyan-200 hover:border-cyan-600 transition cursor-pointer"
+        class="min-h-[36px] inline-flex items-center px-2.5 py-0.5 lg:min-h-0 lg:px-2 lg:py-0.5 rounded bg-botex-950/80 border border-cyan-900/60 text-cyan-300 hover:bg-botex-800 hover:text-cyan-200 hover:border-cyan-600 transition cursor-pointer"
         :title="locale === 'pl' ? 'Otwórz powiązaną notatkę' : 'Open linked note'"
         @click="emit('select-link', l)"
       >
@@ -125,7 +125,6 @@
         {{ previewText }}
       </p>
       <MarkdownViewer v-else :content="fullContent" @navigate-wikilink="(id) => emit('select-link', id)" />
-      <div v-if="!expanded" class="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-botex-900 to-transparent pointer-events-none"></div>
     </div>
   </div>
 </template>
