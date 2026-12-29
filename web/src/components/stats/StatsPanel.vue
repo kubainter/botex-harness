@@ -202,7 +202,7 @@
         <div class="lg:hidden divide-y divide-botex-800">
           <div v-for="m in stats.by_model" :key="m.model" class="px-4 py-3 space-y-1.5">
             <div class="flex items-start justify-between gap-2">
-              <span class="font-mono text-xs text-slate-100 break-all min-w-0">{{ m.model }}</span>
+              <span class="font-mono text-xs text-slate-100 break-words min-w-0">{{ m.model }}</span>
               <span class="text-emerald-300 font-mono text-xs font-semibold whitespace-nowrap shrink-0">${{ m.cost_usd.toFixed(4) }}</span>
             </div>
             <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs font-mono text-slate-300">
@@ -232,7 +232,7 @@
             </thead>
             <tbody class="divide-y divide-botex-800 font-mono text-slate-200">
               <tr v-for="m in stats.by_model" :key="m.model" class="hover:bg-botex-800/40 transition">
-                <td class="py-2.5 px-4 text-slate-100 break-all">{{ m.model }}</td>
+                <td class="py-2.5 px-4 text-slate-100 break-words">{{ m.model }}</td>
                 <td class="py-2.5 px-4">{{ m.runs }}</td>
                 <td class="py-2.5 px-4">
                   <span :class="m.done_pct >= 80 ? 'text-emerald-300' : m.done_pct >= 50 ? 'text-amber-300' : 'text-rose-300'">
@@ -261,7 +261,7 @@
             class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-xs tabular-nums"
           >
             <Badge :variant="r.status === 'DONE' ? 'success' : 'danger'">{{ r.status || '?' }}</Badge>
-            <span class="order-last w-full min-w-0 font-mono text-slate-100 break-all lg:order-none lg:w-auto lg:flex-1">{{ r.model || '—' }}</span>
+            <span class="order-last w-full min-w-0 font-mono text-slate-100 break-words lg:order-none lg:w-auto lg:flex-1">{{ r.model || '—' }}</span>
             <span class="text-slate-300 font-mono whitespace-nowrap">{{ (r.timestamp || '').slice(0, 16).replace('T', ' ') }}</span>
             <span class="text-emerald-300 font-mono whitespace-nowrap">${{ (r.cost_usd || 0).toFixed(4) }}</span>
             <span v-if="r.duration_s" class="text-slate-300 font-mono whitespace-nowrap">{{ r.duration_s.toFixed(1) }}s</span>

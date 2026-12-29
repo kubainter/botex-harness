@@ -4,10 +4,23 @@
     <div class="flex-1 min-w-0 h-full flex flex-col relative">
       <div
         v-if="sessionNotice"
-        role="status"
-        class="absolute left-3 right-3 top-3 z-20 rounded-lg border border-emerald-700/50 bg-emerald-950/90 px-3 py-2 text-xs text-emerald-200 shadow-lg"
+        :role="sessionNoticeKind === 'error' ? 'alert' : 'status'"
+        :class="[
+          'absolute left-3 right-3 top-3 z-20 rounded-lg border px-3 py-2 text-xs shadow-lg flex items-start justify-between gap-3',
+          sessionNoticeKind === 'error'
+            ? 'border-rose-700/50 bg-rose-950/90 text-rose-200'
+            : 'border-emerald-700/50 bg-emerald-950/90 text-emerald-200'
+        ]"
       >
-        {{ sessionNotice }}
+        <span class="min-w-0">{{ sessionNotice }}</span>
+        <button
+          type="button"
+          class="shrink-0 min-h-[44px] min-w-[44px] lg:min-h-[32px] lg:min-w-[32px] rounded hover:bg-botex-900/60 transition"
+          :aria-label="t('common.close')"
+          @click="dismissSessionNotice"
+        >
+          ×
+        </button>
       </div>
       <div
         v-if="chatStore.leakNotice"
@@ -17,7 +30,7 @@
         <span class="min-w-0">{{ chatStore.leakNotice }}</span>
         <button
           type="button"
-          class="shrink-0 min-h-[36px] min-w-[36px] rounded hover:bg-amber-900/60 text-amber-100 transition"
+          class="shrink-0 min-h-[44px] min-w-[44px] lg:min-h-[36px] lg:min-w-[36px] rounded hover:bg-amber-900/60 text-amber-100 transition"
           :aria-label="t('chat.error.dismiss')"
           @click="chatStore.dismissLeakNotice"
         >
@@ -43,7 +56,7 @@
             type="button"
             :aria-pressed="activeTab === 'inspector'"
             :class="[
-              'min-h-[36px] px-2.5 py-1 rounded text-xs font-medium font-mono transition',
+              'min-h-[44px] lg:min-h-[36px] px-2.5 py-1 rounded text-xs font-medium font-mono transition',
               activeTab === 'inspector'
                 ? 'bg-botex-800 text-sky-300 border border-botex-700'
                 : 'text-slate-400 hover:text-slate-200'
@@ -56,7 +69,7 @@
             type="button"
             :aria-pressed="activeTab === 'history'"
             :class="[
-              'min-h-[36px] px-2.5 py-1 rounded text-xs font-medium font-mono transition flex items-center space-x-1',
+              'min-h-[44px] lg:min-h-[36px] px-2.5 py-1 rounded text-xs font-medium font-mono transition flex items-center space-x-1',
               activeTab === 'history'
                 ? 'bg-botex-800 text-sky-300 border border-botex-700'
                 : 'text-slate-400 hover:text-slate-200'
@@ -338,7 +351,14 @@
       max-width="md"
       @close="closeFlagModal"
     >
-      <div role="dialog" aria-modal="true" :aria-label="t('chat.flag.title')" class="space-y-4">
+      <div class="space-y-4">
+        <div
+          v-if="flagError"
+          role="alert"
+          class="rounded-lg border border-rose-700/60 bg-rose-950/60 px-3 py-2 text-xs text-rose-200 break-words"
+        >
+          {{ flagError }}
+        </div>
         <div class="rounded-lg border border-botex-800 bg-botex-950 p-2.5 font-mono text-xs text-slate-300 break-words">
           {{ flagTarget?.content?.slice(0, 240) || '…' }}
         </div>
@@ -347,7 +367,7 @@
             <span class="block text-xs font-mono uppercase text-slate-300 mb-1">{{ t('chat.flag.violation') }}</span>
             <select
               v-model="flagCode"
-              class="w-full min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+              class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg px-2 py-1.5 text-base sm:text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
             >
               <option v-for="code in flagCodes" :key="code" :value="code">{{ code }}</option>
             </select>
@@ -356,7 +376,7 @@
             <span class="block text-xs font-mono uppercase text-slate-300 mb-1">{{ t('chat.flag.severity') }}</span>
             <select
               v-model="flagSeverity"
-              class="w-full min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+              class="w-full min-h-[44px] lg:min-h-[36px] bg-botex-950 border border-botex-700 rounded-lg px-2 py-1.5 text-base sm:text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
             >
               <option v-for="sev in flagSeverities" :key="sev" :value="sev">{{ sev }}</option>
             </select>
@@ -420,14 +440,22 @@ const historyFilter = ref('')
 const pendingDeleteSessionId = ref<string | null>(null)
 const deletingSession = ref(false)
 const sessionNotice = ref('')
+const sessionNoticeKind = ref<'success' | 'error'>('success')
 let sessionNoticeTimer: ReturnType<typeof setTimeout> | null = null
-function showSessionNotice(message: string) {
+function showSessionNotice(message: string, kind: 'success' | 'error' = 'success') {
   sessionNotice.value = message
+  sessionNoticeKind.value = kind
   if (sessionNoticeTimer) clearTimeout(sessionNoticeTimer)
   sessionNoticeTimer = setTimeout(() => {
     sessionNotice.value = ''
     sessionNoticeTimer = null
   }, 4000)
+}
+
+function dismissSessionNotice() {
+  sessionNotice.value = ''
+  if (sessionNoticeTimer) clearTimeout(sessionNoticeTimer)
+  sessionNoticeTimer = null
 }
 
 const filteredSessions = computed(() => {
@@ -448,8 +476,10 @@ const flagCode = ref('SEC_01')
 const flagSeverity = ref('REJECT')
 const flagEvidence = ref('')
 const flagBusy = ref(false)
+const flagError = ref('')
 
 watch(flagTarget, (target) => {
+  flagError.value = ''
   if (target) {
     flagEvidence.value = (target.content || '').slice(0, 500)
   }
@@ -463,6 +493,7 @@ function closeFlagModal() {
 async function submitFlagIncident() {
   if (!flagTarget.value || flagBusy.value) return
   flagBusy.value = true
+  flagError.value = ''
   try {
     const res = await chatStore.reportIncident({
       violation_code: flagCode.value,
@@ -470,11 +501,18 @@ async function submitFlagIncident() {
       evidence_snippet: flagEvidence.value
     })
     if (res.ok) {
-      showSessionNotice(`${t('chat.flag.success')} ${res.incident_id || ''}`)
-      closeFlagModal()
+      chatStore.flagTarget = null
+      showSessionNotice(`${t('chat.flag.success')} ${res.incident_id || ''}`, 'success')
     } else {
-      showSessionNotice(`${t('chat.flag.error')} ${res.error || ''}`)
+      const message = `${t('chat.flag.error')} ${res.error || ''}`
+      flagError.value = message
+      showSessionNotice(message, 'error')
     }
+  } catch (err: unknown) {
+    const detail = err instanceof Error ? err.message : String(err)
+    const message = `${t('chat.flag.error')} ${detail}`
+    flagError.value = message
+    showSessionNotice(message, 'error')
   } finally {
     flagBusy.value = false
   }

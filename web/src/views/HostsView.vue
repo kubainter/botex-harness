@@ -64,7 +64,7 @@
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
-                <h3 class="text-sm font-bold font-mono text-slate-100 break-all">{{ host.device_id }}</h3>
+                <h3 class="text-sm font-bold font-mono text-slate-100 break-words min-w-0">{{ host.device_id }}</h3>
                 <Badge :variant="host.healthy ? 'success' : 'danger'">
                   {{ host.healthy ? t('hosts.healthy') : t('hosts.unhealthy') }}
                 </Badge>
@@ -381,8 +381,8 @@
           :aria-busy="swarm.unfreezingId === frz.freeze_id || undefined"
         >
           <div class="min-w-0 space-y-1">
-            <p class="text-xs font-mono text-slate-100 break-all">{{ frz.workspace_ref || frz.workspace_key }}</p>
-            <p class="text-xs text-slate-400 break-all">
+            <p class="text-xs font-mono text-slate-100 break-words">{{ frz.workspace_ref || frz.workspace_key }}</p>
+            <p class="text-xs text-slate-400 break-words">
               {{ t('hosts.freezes.reason') }}: <span class="font-mono text-rose-200">{{ frz.reason }}</span>
               <span v-if="frz.task_id"> · {{ frz.task_id }}</span>
               <span v-if="frz.created_at"> · {{ formatIsoAge(frz.created_at) }}</span>
@@ -397,7 +397,7 @@
             </div>
             <details v-if="frz.unconfirmed_files.length" class="text-xs text-slate-400">
               <summary class="cursor-pointer select-none">{{ t('hosts.freezes.files') }}</summary>
-              <ul class="mt-1 font-mono break-all space-y-0.5">
+              <ul class="mt-1 font-mono break-words space-y-0.5">
                 <li v-for="path in frz.unconfirmed_files" :key="path">{{ path }}</li>
               </ul>
             </details>
@@ -455,15 +455,15 @@
           <tbody>
             <tr v-for="tok in swarm.edgeTokens" :key="tok.jti" class="border-b border-botex-800/60 last:border-0">
               <td class="px-4 py-2.5 text-slate-100">{{ tok.label || '—' }}</td>
-              <td class="px-4 py-2.5 font-mono text-slate-300 break-all max-w-[160px]">{{ tok.device_id }}</td>
-              <td class="px-4 py-2.5 font-mono text-slate-300 break-all max-w-[160px]">{{ tok.workspace_id }}</td>
+              <td class="px-4 py-2.5 font-mono text-slate-300 break-words max-w-[160px]">{{ tok.device_id }}</td>
+              <td class="px-4 py-2.5 font-mono text-slate-300 break-words max-w-[160px]">{{ tok.workspace_id }}</td>
               <td class="px-4 py-2.5 font-mono text-slate-400 max-w-[220px] truncate" :title="tok.scopes.join(', ')">
                 {{ tok.scopes.join(', ') }}
               </td>
               <td class="px-4 py-2.5 text-slate-400 whitespace-nowrap">{{ formatEpoch(tok.issued_at) }}</td>
               <td class="px-4 py-2.5 whitespace-nowrap" :class="tok.revoked ? 'text-slate-600' : leaseCountdownClass(tok.expires_at)">
                 {{ tok.revoked ? '—' : formatCountdown(tok.expires_at) }}
-                <span v-if="!tok.revoked" class="block text-[10px] font-normal text-slate-500 whitespace-nowrap">{{ formatEpoch(tok.expires_at) }}</span>
+                <span v-if="!tok.revoked" class="block text-[11px] font-normal text-slate-500 whitespace-nowrap">{{ formatEpoch(tok.expires_at) }}</span>
               </td>
               <td class="px-4 py-2.5">
                 <Badge :variant="tokenStatusVariant(tok)">{{ tokenStatusLabel(tok) }}</Badge>
@@ -472,7 +472,7 @@
                 <button
                   v-if="!tok.revoked"
                   type="button"
-                  class="underline text-slate-300 hover:text-white px-1 py-1"
+                  class="underline text-slate-300 hover:text-white min-h-[44px] lg:min-h-[32px] px-2 py-1 inline-flex items-center"
                   @click="confirmAction = { kind: 'upgrade', token: tok }"
                 >
                   {{ t('hosts.upgrade') }}
@@ -480,7 +480,7 @@
                 <button
                   v-if="!tok.revoked"
                   type="button"
-                  class="underline text-rose-300 hover:text-rose-200 px-1 py-1 ml-2"
+                  class="underline text-rose-300 hover:text-rose-200 min-h-[44px] lg:min-h-[32px] px-2 py-1 ml-2 inline-flex items-center"
                   @click="confirmAction = { kind: 'revoke', token: tok }"
                 >
                   {{ t('hosts.revoke') }}
@@ -507,11 +507,11 @@
           <dl class="space-y-1 text-xs">
             <div class="flex items-center gap-2">
               <dt class="uppercase tracking-wide text-slate-400 shrink-0">{{ t('hosts.device') }}</dt>
-              <dd class="font-mono text-slate-200 break-all">{{ tok.device_id }}</dd>
+              <dd class="font-mono text-slate-200 break-words min-w-0">{{ tok.device_id }}</dd>
             </div>
             <div class="flex items-center gap-2">
               <dt class="uppercase tracking-wide text-slate-400 shrink-0">{{ t('hosts.workspace.2') }}</dt>
-              <dd class="font-mono text-slate-200 break-all">{{ tok.workspace_id }}</dd>
+              <dd class="font-mono text-slate-200 break-words min-w-0">{{ tok.workspace_id }}</dd>
             </div>
             <div class="flex items-center gap-2">
               <dt class="uppercase tracking-wide text-slate-400 shrink-0">{{ t('hosts.issued') }}</dt>
@@ -528,7 +528,7 @@
             <span
               v-for="scope in tok.scopes"
               :key="scope"
-              class="font-mono text-xs text-cyan-300 bg-botex-950 border border-botex-800 rounded px-1.5 py-0.5 break-all"
+              class="font-mono text-xs text-cyan-300 bg-botex-950 border border-botex-800 rounded px-1.5 py-0.5 break-words min-w-0 max-w-full"
             >
               {{ scope }}
             </span>
@@ -620,7 +620,7 @@
               class="flex items-center gap-2 text-slate-300"
             >
               <input v-model="tokenForm.scopes[scopeKey]" type="checkbox" class="accent-cyan-500" />
-              <span class="font-mono break-all">{{ scopeKey }}:{{ tokenForm.workspace_id || '<workspace>' }}</span>
+              <span class="font-mono break-words min-w-0">{{ scopeKey }}:{{ tokenForm.workspace_id || '<workspace>' }}</span>
             </label>
           </fieldset>
           <label class="block space-y-1">
