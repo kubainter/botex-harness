@@ -314,6 +314,8 @@ CONTROL_LANE_FRAME_TYPES = frozenset(
         "control_nack",
         "work_order_event",
         "verify_progress",
+        "workspace_drift",
+        "workspace_drift_ack",
         *TYPED_CONTROL_FRAME_TYPES,
     }
 )
@@ -1807,6 +1809,137 @@ class _IdemCache:
             self._items.popitem(last=False)
 
 
+_WORKSPACE_DRIFT_MAX_FILES = 200
+_WORKSPACE_DRIFT_GIT_TIMEOUT_S = 5.0
+_WORKSPACE_DRIFT_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+_WORKSPACE_DRIFT_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_WORKSPACE_DRIFT_NOISE_PREFIXES = (
+    ".git/",
+    ".botex/",
+    ".snapshots/",
+    "node_modules/",
+    "__pycache__/",
+    ".pytest_cache/",
+    "dist/",
+    "build/",
+)
+
+
+def _normalize_drift_rel_path(raw: str) -> Optional[str]:
+    """Validate and normalize a git-reported path to a safe relative POSIX path."""
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip().replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    if not s or "\x00" in s or s.startswith("/") or _WORKSPACE_DRIFT_WIN_DRIVE_RE.match(s):
+        return None
+    if any(ord(ch) < 32 for ch in s):
+        return None
+    parts = [p for p in s.split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        return None
+    clean = "/".join(parts)
+    if any(clean.startswith(pref) for pref in _WORKSPACE_DRIFT_NOISE_PREFIXES):
+        return None
+    return clean
+
+
+def _collect_workspace_drift(
+    ws_entry: Dict[str, Any],
+    last_sha: str = "",
+) -> Optional[Dict[str, Any]]:
+    """Collect read-only git HEAD/diff metadata for one enrolled workspace.
+
+    Never returns file contents or absolute host paths.
+    """
+    root_raw = str((ws_entry or {}).get("root") or "").strip()
+    if not root_raw:
+        return None
+    root_path = Path(root_raw)
+    if not (root_path / ".git").exists():
+        return {
+            "status": "no_git",
+            "base_sha": "",
+            "head_sha": "",
+            "changed_files": [],
+            "truncated": False,
+        }
+
+    def _git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(root_path), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_WORKSPACE_DRIFT_GIT_TIMEOUT_S,
+            check=False,
+        )
+
+    try:
+        head_proc = _git("rev-parse", "HEAD")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if head_proc.returncode != 0:
+        return None
+    head_sha = (head_proc.stdout or "").strip().lower()
+    if not _WORKSPACE_DRIFT_SHA_RE.match(head_sha):
+        return None
+
+    clean_last = str(last_sha or "").strip().lower()
+    if clean_last and not _WORKSPACE_DRIFT_SHA_RE.match(clean_last):
+        clean_last = ""
+
+    if clean_last and head_sha == clean_last:
+        return None
+
+    if not clean_last:
+        return {
+            "status": "baseline",
+            "base_sha": "",
+            "head_sha": head_sha,
+            "changed_files": [],
+            "truncated": False,
+        }
+
+    try:
+        anc_proc = _git("merge-base", "--is-ancestor", clean_last, head_sha)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if anc_proc.returncode != 0:
+        return {
+            "status": "history_rewritten",
+            "base_sha": clean_last,
+            "head_sha": head_sha,
+            "changed_files": [],
+            "truncated": False,
+        }
+
+    try:
+        diff_proc = _git("diff", "--name-only", clean_last, head_sha)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if diff_proc.returncode != 0:
+        return None
+
+    files: List[str] = []
+    seen: set[str] = set()
+    for raw_line in (diff_proc.stdout or "").splitlines():
+        norm = _normalize_drift_rel_path(raw_line)
+        if norm and norm not in seen:
+            seen.add(norm)
+            files.append(norm)
+    truncated = len(files) > _WORKSPACE_DRIFT_MAX_FILES
+    return {
+        "status": "ok",
+        "base_sha": clean_last,
+        "head_sha": head_sha,
+        "changed_files": files[:_WORKSPACE_DRIFT_MAX_FILES],
+        "truncated": truncated,
+    }
+
+
 class EdgeRunner:
     """Outbound WSS client executing cloud tool calls inside ROOT_JAIL."""
 
@@ -1826,6 +1959,9 @@ class EdgeRunner:
         delegation_policy: Optional[EdgeDelegationPolicy] = None,
         delegation_handler: Optional[EdgeDelegationHandler] = None,
         heartbeat_interval_s: float = 0.0,
+        project: str = "",
+        drift_interval_s: float = 1800.0,
+        enable_workspace_drift: bool = True,
         discover_harnesses_fn: Optional[Callable[[], Any]] = None,
         os_driver: Optional[Any] = None,
         workspaces_file: Optional[str | Path] = None,
@@ -1890,6 +2026,13 @@ class EdgeRunner:
         self._loopback_port: Optional[int] = None
         self._loopback_token: str = ""
         self.heartbeat_interval_s = max(0.0, float(heartbeat_interval_s))
+        self.project = re.sub(r"[^a-z0-9._-]+", "-", str(project or "").strip().lower()).strip(
+            ".-_"
+        )[:64]
+        self.drift_interval_s = max(0.0, float(drift_interval_s))
+        self._enable_workspace_drift = bool(enable_workspace_drift)
+        self._last_drift_sha: str = ""
+        self._drift_no_git_sent: bool = False
         self._discover_harnesses_fn = discover_harnesses_fn
         self._os_driver = os_driver
         self._active_order_controls: Dict[str, Dict[str, Any]] = {}
@@ -2611,8 +2754,59 @@ class EdgeRunner:
             self._outbox_buffer.append(frame)
         return frame
 
+    async def _emit_workspace_drift(self, ws: Any) -> bool:
+        """Emit a lightweight ``workspace_drift`` frame when project tracking is enabled."""
+        if not self._enable_workspace_drift or not self.project:
+            return False
+        ws_entry = {
+            "root": str(self.workspace_root),
+            "workspace_id": self.workspace_id,
+            "project": self.project,
+        }
+        try:
+            drift = await asyncio.to_thread(
+                _collect_workspace_drift, ws_entry, self._last_drift_sha
+            )
+        except Exception:
+            return False
+        if not drift:
+            return False
+        status_val = str(drift.get("status") or "")
+        if status_val == "no_git":
+            if self._drift_no_git_sent:
+                return False
+            self._drift_no_git_sent = True
+        frame = {
+            "type": "workspace_drift",
+            "workspace_id": self.workspace_id,
+            "project": self.project,
+            "base_sha": str(drift.get("base_sha") or ""),
+            "head_sha": str(drift.get("head_sha") or ""),
+            "status": status_val,
+            "changed_files": list(drift.get("changed_files") or []),
+            "truncated": bool(drift.get("truncated", False)),
+        }
+        await self._send_json(ws, frame, priority=QOS_PRIORITY_CONTROL)
+        head_sha = frame["head_sha"]
+        if head_sha and _WORKSPACE_DRIFT_SHA_RE.match(head_sha):
+            self._last_drift_sha = head_sha
+        return True
+
+    async def _drift_loop(self, ws: Any) -> None:
+        while (
+            not self._stop.is_set()
+            and self._enable_workspace_drift
+            and bool(self.project)
+            and self.drift_interval_s > 0
+        ):
+            await asyncio.sleep(self.drift_interval_s)
+            if self._stop.is_set():
+                break
+            await self._emit_workspace_drift(ws)
+
     async def _post_hello_ack(self, ws: Any) -> None:
         """Hook run after ``hello_ack``; agents replay the durable outbox here."""
+        await self._emit_workspace_drift(ws)
 
     def _extra_reconnect_delay_s(self) -> float:
         """Hook for per-agent salted reconnect jitter; base has none."""
@@ -2635,6 +2829,9 @@ class EdgeRunner:
     def _handle_hello_ack(self, frame: Dict[str, Any]) -> None:
         self.hello_ack = frame
         self._session_established = True
+        baseline_sha = str(frame.get("drift_baseline_sha") or "").strip().lower()
+        if baseline_sha and _WORKSPACE_DRIFT_SHA_RE.match(baseline_sha):
+            self._last_drift_sha = baseline_sha
         swarm_brief = frame.get("swarm_brief")
         if isinstance(swarm_brief, dict):
             try:
@@ -3577,6 +3774,9 @@ class EdgeRunner:
         hb_task: Optional[asyncio.Task] = None
         if self.heartbeat_interval_s > 0:
             hb_task = asyncio.create_task(self._heartbeat_loop(ws))
+        drift_task: Optional[asyncio.Task] = None
+        if self._enable_workspace_drift and self.project and self.drift_interval_s > 0:
+            drift_task = asyncio.create_task(self._drift_loop(ws))
         try:
             async for raw in ws:
                 try:
@@ -3589,6 +3789,10 @@ class EdgeRunner:
                 if ftype == "hello_ack":
                     self._handle_hello_ack(frame)
                     await self._post_hello_ack(ws)
+                elif ftype == "workspace_drift_ack":
+                    ack_sha = str(frame.get("head_sha") or "").strip().lower()
+                    if frame.get("ok") and ack_sha and _WORKSPACE_DRIFT_SHA_RE.match(ack_sha):
+                        self._last_drift_sha = ack_sha
                 elif ftype == "ping":
                     await self._send_json(
                         ws,
@@ -3712,6 +3916,12 @@ class EdgeRunner:
                 self._pending_cloud_acks.pop(req_id, None)
                 if not fut.done():
                     fut.set_result({"ok": False, "error": "registration_unavailable"})
+            if drift_task is not None:
+                drift_task.cancel()
+                try:
+                    await drift_task
+                except (asyncio.CancelledError, Exception):
+                    pass
             if hb_task is not None:
                 hb_task.cancel()
                 try:
@@ -4058,6 +4268,7 @@ class EdgeWorkspaceAgent(EdgeRunner):
         ws = dict(workspace or {})
         runner_kwargs.setdefault("workspace_root", ws.get("root") or ".")
         runner_kwargs.setdefault("workspace_id", str(ws.get("workspace_id") or ""))
+        runner_kwargs.setdefault("project", str(ws.get("project") or ""))
         runner_kwargs.setdefault("daemon_salt", daemon_salt)
         runner_kwargs.setdefault("daemon_gen_id", daemon_gen_id)
         runner_kwargs.setdefault("inventory_service", inventory_service)
@@ -4189,6 +4400,7 @@ class EdgeWorkspaceAgent(EdgeRunner):
                     if sent_any or not unsent:
                         buf.rewrite(others + unsent)
         await self._replay_pending_loopback_orders()
+        await self._emit_workspace_drift(ws)
 
     def stop(self) -> None:
         self._draining = True

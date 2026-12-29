@@ -612,3 +612,45 @@ def test_resolve_queue_entry_validates_masks_and_renders_recently_resolved(tmp_p
     assert "Processed today:" in md
     assert "## Recently Resolved" in md
     assert "`m_1` -> `still_valid`" in md
+
+
+def test_reconcile_project_changes_without_git_and_truncated(tmp_path, monkeypatch):
+    def _no_git(*_args, **_kwargs):
+        raise AssertionError("reconcile_project_changes must not invoke git")
+
+    monkeypatch.setattr(mr, "_run_git", _no_git)
+    monkeypatch.setattr(
+        mr,
+        "scan_memory_implications",
+        lambda _ws, files, project="", now=None: [
+            {
+                "memory_id": "mem_edge_1",
+                "title": f"{project} note",
+                "status": "pending",
+                "classification": "likely_stale",
+                "reason_codes": ["file_match"],
+                "evidence_files": list(files),
+                "memory_tags": [f"project:{project}"],
+                "memory_scope": "global",
+                "scope_bindings": {"project": project},
+                "created_at": "2026-12-29T10:00:00+00:00",
+                "due_at": "2026-12-30T10:00:00+00:00",
+            }
+        ],
+    )
+
+    res = mr.reconcile_project_changes(
+        str(tmp_path),
+        project="witcher3",
+        base_sha="1111111",
+        head_sha="2222222",
+        changed_files=["scripts/combat.ws", ".git/HEAD", "scripts/combat.ws"],
+        truncated=True,
+        now=datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc),
+    )
+    assert res["ok"] is True
+    assert res["entries_added"] == 1
+    assert res["truncated"] is True
+    loaded = mr.load_queue(str(tmp_path))
+    assert loaded["truncated"] is True
+    assert loaded["changed_files"] == ["scripts/combat.ws"]

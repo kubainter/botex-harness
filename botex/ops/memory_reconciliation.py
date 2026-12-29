@@ -72,6 +72,7 @@ _GENERIC_BASENAMES = frozenset(
 )
 
 _NOISE_PREFIXES = (
+    ".git/",
     ".botex/",
     ".snapshots/",
     "analytics-archive/",
@@ -813,35 +814,30 @@ def render_queue_vault_markdown(queue: Dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def reconcile_deploy_memory(
+def reconcile_project_changes(
     workspace_dir: str,
-    base_sha: str = "",
-    head_sha: str = "",
     *,
     project: str = "",
+    base_sha: str = "",
+    head_sha: str = "",
+    changed_files: List[str],
+    truncated: bool = False,
     now: Optional[datetime] = None,
 ) -> dict:
-    """Run deterministic post-deploy memory reconciliation and update the queue."""
-    if not str(base_sha or "").strip() or not str(head_sha or "").strip():
-        return {
-            "ok": False,
-            "entries_added": 0,
-            "entries_updated": 0,
-            "pending_count": 0,
-            "error": "missing_deploy_window",
-        }
+    """Queue memory reconciliation entries for pre-collected POSIX changed files.
 
+    Shared by both local post-deploy reconciliation (``reconcile_deploy_memory``)
+    and Cloud ``/api/edge/ws`` ``workspace_drift`` frames without invoking ``git``.
+    """
     ref_now = _utc_now(now)
-    try:
-        changed_files = collect_semantic_changed_files(workspace_dir, base_sha, head_sha)
-    except Exception as exc:
-        return {
-            "ok": False,
-            "entries_added": 0,
-            "entries_updated": 0,
-            "pending_count": 0,
-            "error": mask_secrets(str(exc))[:220],
-        }
+    normalized_files: List[str] = []
+    seen_files: set[str] = set()
+    for raw_path in changed_files or []:
+        norm = _norm_path(str(raw_path or ""))
+        if not norm or norm in seen_files or _is_noise_path(norm):
+            continue
+        seen_files.add(norm)
+        normalized_files.append(norm)
 
     try:
         queue = load_queue(workspace_dir)
@@ -851,12 +847,13 @@ def reconcile_deploy_memory(
             "entries_added": 0,
             "entries_updated": 0,
             "pending_count": 0,
+            "truncated": bool(truncated),
             "error": f"corrupt_queue: {type(exc).__name__}",
         }
 
     try:
         candidates = scan_memory_implications(
-            workspace_dir, changed_files, project=project, now=ref_now
+            workspace_dir, normalized_files, project=project, now=ref_now
         )
     except Exception as exc:
         return {
@@ -864,6 +861,7 @@ def reconcile_deploy_memory(
             "entries_added": 0,
             "entries_updated": 0,
             "pending_count": int(queue["metrics"].get("pending_count") or 0),
+            "truncated": bool(truncated),
             "error": mask_secrets(str(exc))[:220],
         }
 
@@ -876,8 +874,8 @@ def reconcile_deploy_memory(
     }
     added = 0
     updated = 0
-    base = str(base_sha).strip()
-    head = str(head_sha).strip()
+    base = str(base_sha or "").strip()
+    head = str(head_sha or "").strip()
     now_iso = ref_now.isoformat()
 
     for cand in candidates:
@@ -927,7 +925,8 @@ def reconcile_deploy_memory(
     queue["workspace_dir"] = str(workspace_dir)
     queue["base_sha"] = base
     queue["head_sha"] = head
-    queue["changed_files"] = changed_files
+    queue["changed_files"] = normalized_files
+    queue["truncated"] = bool(truncated)
     queue["metrics"]["dropped_count"] = dropped
     _recompute_counts(queue, now=ref_now)
 
@@ -942,6 +941,7 @@ def reconcile_deploy_memory(
             "entries_added": added,
             "entries_updated": updated,
             "pending_count": int(queue["metrics"].get("pending_count") or 0),
+            "truncated": bool(truncated),
             "error": f"queue_write_failed: {type(exc).__name__}",
         }
 
@@ -952,5 +952,46 @@ def reconcile_deploy_memory(
         "pending_count": queue["metrics"]["pending_count"],
         "overdue_count": queue["metrics"]["overdue_count"],
         "dropped_count": dropped,
+        "truncated": bool(truncated),
         "error": None,
     }
+
+
+def reconcile_deploy_memory(
+    workspace_dir: str,
+    base_sha: str = "",
+    head_sha: str = "",
+    *,
+    project: str = "",
+    now: Optional[datetime] = None,
+) -> dict:
+    """Run deterministic post-deploy memory reconciliation and update the queue."""
+    if not str(base_sha or "").strip() or not str(head_sha or "").strip():
+        return {
+            "ok": False,
+            "entries_added": 0,
+            "entries_updated": 0,
+            "pending_count": 0,
+            "error": "missing_deploy_window",
+        }
+
+    try:
+        changed_files = collect_semantic_changed_files(workspace_dir, base_sha, head_sha)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "entries_added": 0,
+            "entries_updated": 0,
+            "pending_count": 0,
+            "error": mask_secrets(str(exc))[:220],
+        }
+
+    return reconcile_project_changes(
+        workspace_dir,
+        project=project,
+        base_sha=base_sha,
+        head_sha=head_sha,
+        changed_files=changed_files,
+        truncated=False,
+        now=now,
+    )

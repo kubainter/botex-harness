@@ -135,6 +135,7 @@ from botex.core.swarm_store import (
     get_latest_arena_for_channel,
     get_swarm_store_conn,
     get_work_order,
+    get_workspace_drift_state,
     list_active_arena_sessions,
     list_active_brief_payloads,
     list_arena_turns,
@@ -164,6 +165,7 @@ from botex.core.swarm_store import (
     upsert_host_harnesses,
     upsert_host_lease,
     upsert_host_workspaces,
+    upsert_workspace_drift_state,
 )
 from botex.core.tool_executor import (
     ToolExecutor,
@@ -1054,6 +1056,8 @@ class _EdgeSession:
         self._verify_progress_at: Dict[str, float] = {}
         self._approval_task_ids: set[str] = set()
         self.registered_workspaces: set[str] = {workspace_id}
+        self.workspace_projects: Dict[str, str] = {}
+        self._drift_lock = asyncio.Lock()
         self.assistant_chat_tasks: set[asyncio.Task] = set()
         self.executor = RemoteWssToolExecutor(self)
 
@@ -1079,6 +1083,8 @@ class _EdgeSession:
             "dispatch_work_order",
             "control_ack",
             "control_nack",
+            "workspace_drift",
+            "workspace_drift_ack",
         ):
             return 0
         return 1
@@ -6824,6 +6830,202 @@ _VALID_EDGE_WORKSPACE_STATES: Dict[str, str] = {
 }
 
 
+_EDGE_DRIFT_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+_EDGE_DRIFT_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_EDGE_DRIFT_MAX_FILES = 200
+_VALID_EDGE_DRIFT_STATUSES: Dict[str, str] = {
+    "ok": "ok",
+    "baseline": "baseline",
+    "no_git": "no_git",
+    "history_rewritten": "history_rewritten",
+}
+
+
+def _normalize_edge_project_slug(raw: Any) -> str:
+    """Normalize an edge-reported project slug to a safe bounded identifier."""
+    text = str(raw or "").strip().lower()
+    if not text:
+        return ""
+    cleaned = re.sub(r"[^a-z0-9._-]+", "-", text).strip(".-_")
+    return cleaned[:64]
+
+
+def _validate_edge_drift_changed_files(raw_files: Any) -> Optional[List[str]]:
+    """Fail-closed validator for Edge-reported relative POSIX ``changed_files``."""
+    if raw_files is None:
+        return []
+    if not isinstance(raw_files, list) or len(raw_files) > _EDGE_DRIFT_MAX_FILES:
+        return None
+    out: List[str] = []
+    seen: set[str] = set()
+    for item in raw_files:
+        if not isinstance(item, str):
+            return None
+        if "\x00" in item or "\\" in item or any(ord(ch) < 32 for ch in item):
+            return None
+        s = item.strip()
+        if not s or s.startswith("/") or _EDGE_DRIFT_WIN_DRIVE_RE.match(s):
+            return None
+        parts = s.split("/")
+        if any(p in ("", ".", "..") for p in parts):
+            return None
+        clean = "/".join(parts)
+        if clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    return out
+
+
+async def _handle_edge_workspace_drift_frame(
+    session: "_EdgeSession",
+    frame: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Validate an Edge ``workspace_drift`` frame, update SQLite, and queue reconciliation."""
+    raw_ws = str(frame.get("workspace_id") or "").strip()
+    ws_id = sanitize_identifier(raw_ws)
+    if not ws_id or ws_id != raw_ws or ws_id not in session.registered_workspaces:
+        return {
+            "type": "workspace_drift_ack",
+            "ok": False,
+            "workspace_id": ws_id,
+            "error": "unknown_workspace",
+        }
+
+    project = _normalize_edge_project_slug(frame.get("project")) or session.workspace_projects.get(
+        ws_id, ""
+    )
+    if not project:
+        return {
+            "type": "workspace_drift_ack",
+            "ok": False,
+            "workspace_id": ws_id,
+            "error": "missing_project",
+        }
+
+    raw_status = str(frame.get("status") or "").strip().lower()
+    clean_status = _VALID_EDGE_DRIFT_STATUSES.get(raw_status)
+    if clean_status is None:
+        return {
+            "type": "workspace_drift_ack",
+            "ok": False,
+            "workspace_id": ws_id,
+            "error": "invalid_status",
+        }
+
+    base_sha = str(frame.get("base_sha") or "").strip().lower()
+    head_sha = str(frame.get("head_sha") or "").strip().lower()
+    if clean_status == "no_git":
+        if (base_sha and not _EDGE_DRIFT_SHA_RE.match(base_sha)) or (
+            head_sha and not _EDGE_DRIFT_SHA_RE.match(head_sha)
+        ):
+            return {
+                "type": "workspace_drift_ack",
+                "ok": False,
+                "workspace_id": ws_id,
+                "error": "invalid_sha",
+            }
+        base_sha = ""
+        head_sha = ""
+    elif clean_status == "baseline":
+        if not _EDGE_DRIFT_SHA_RE.match(head_sha):
+            return {
+                "type": "workspace_drift_ack",
+                "ok": False,
+                "workspace_id": ws_id,
+                "error": "invalid_sha",
+            }
+        if base_sha and not _EDGE_DRIFT_SHA_RE.match(base_sha):
+            return {
+                "type": "workspace_drift_ack",
+                "ok": False,
+                "workspace_id": ws_id,
+                "error": "invalid_sha",
+            }
+    else:
+        if not _EDGE_DRIFT_SHA_RE.match(base_sha) or not _EDGE_DRIFT_SHA_RE.match(head_sha):
+            return {
+                "type": "workspace_drift_ack",
+                "ok": False,
+                "workspace_id": ws_id,
+                "error": "invalid_sha",
+            }
+
+    validated_files = _validate_edge_drift_changed_files(frame.get("changed_files"))
+    if validated_files is None:
+        return {
+            "type": "workspace_drift_ack",
+            "ok": False,
+            "workspace_id": ws_id,
+            "error": "invalid_changed_files",
+        }
+
+    truncated = bool(frame.get("truncated", False))
+
+    async with session._drift_lock:
+        existing = await asyncio.to_thread(get_workspace_drift_state, session.device_id, ws_id)
+        if head_sha and existing and str(existing.get("last_reconciled_sha") or "") == head_sha:
+            return {
+                "type": "workspace_drift_ack",
+                "ok": True,
+                "workspace_id": ws_id,
+                "project": project,
+                "head_sha": head_sha,
+                "status": str(existing.get("status") or clean_status),
+                "entries_added": 0,
+                "entries_updated": 0,
+                "duplicate": True,
+                "truncated": truncated,
+            }
+
+        entries_added = 0
+        entries_updated = 0
+        if clean_status == "ok" and validated_files:
+            from botex.ops.memory_reconciliation import reconcile_project_changes
+
+            reconcile_ws_dir = os.environ.get("BOTEX_WORKSPACE_DIR") or os.getcwd()
+            rec_res = await asyncio.to_thread(
+                reconcile_project_changes,
+                reconcile_ws_dir,
+                project=project,
+                base_sha=base_sha,
+                head_sha=head_sha,
+                changed_files=validated_files,
+                truncated=truncated,
+            )
+            if not rec_res.get("ok"):
+                return {
+                    "type": "workspace_drift_ack",
+                    "ok": False,
+                    "workspace_id": ws_id,
+                    "project": project,
+                    "head_sha": head_sha,
+                    "error": str(rec_res.get("error") or "reconciliation_failed"),
+                }
+            entries_added = int(rec_res.get("entries_added") or 0)
+            entries_updated = int(rec_res.get("entries_updated") or 0)
+
+        await asyncio.to_thread(
+            upsert_workspace_drift_state,
+            session.device_id,
+            ws_id,
+            project,
+            head_sha,
+            clean_status,
+        )
+    return {
+        "type": "workspace_drift_ack",
+        "ok": True,
+        "workspace_id": ws_id,
+        "project": project,
+        "head_sha": head_sha,
+        "status": clean_status,
+        "entries_added": entries_added,
+        "entries_updated": entries_updated,
+        "duplicate": False,
+        "truncated": truncated,
+    }
+
+
 def _sanitize_workspaces_manifest(raw_manifest: Any) -> List[Dict[str, str]]:
     """Strip paths/unexpected keys from an untrusted edge workspace manifest."""
     if not isinstance(raw_manifest, list):
@@ -6840,13 +7042,15 @@ def _sanitize_workspaces_manifest(raw_manifest: Any) -> List[Dict[str, str]]:
             "enrolled",
         )
         label_val = coerce_text(mask_secrets(str(entry.get("label") or ""))).strip()[:128]
-        cleaned.append(
-            {
-                "workspace_id": ws_id,
-                "label": label_val,
-                "state": state_val,
-            }
-        )
+        item: Dict[str, str] = {
+            "workspace_id": ws_id,
+            "label": label_val,
+            "state": state_val,
+        }
+        proj_val = _normalize_edge_project_slug(entry.get("project"))
+        if proj_val:
+            item["project"] = proj_val
+        cleaned.append(item)
     return cleaned
 
 
@@ -9457,6 +9661,9 @@ async def edge_bridge_websocket(websocket: WebSocket) -> None:
             session.registered_workspaces.update(
                 entry["workspace_id"] for entry in cleaned_hello_ws if entry.get("workspace_id")
             )
+            for entry in cleaned_hello_ws:
+                if entry.get("workspace_id") and entry.get("project"):
+                    session.workspace_projects[entry["workspace_id"]] = entry["project"]
             try:
                 stored_hello_ws = await asyncio.to_thread(
                     upsert_host_workspaces,
@@ -9483,6 +9690,14 @@ async def edge_bridge_websocket(websocket: WebSocket) -> None:
             "min_client_version": "2.1.0",
             "heartbeat_s": int(_EDGE_PING_INTERVAL_S),
         }
+        try:
+            drift_state = await asyncio.to_thread(
+                get_workspace_drift_state, session.device_id, session.workspace_id
+            )
+            if isinstance(drift_state, dict) and drift_state.get("last_reconciled_sha"):
+                hello_ack_frame["drift_baseline_sha"] = str(drift_state["last_reconciled_sha"])
+        except Exception:
+            logger.debug("Failed loading drift_baseline_sha for hello_ack", exc_info=True)
         preload_swarm_brief: Optional[Dict[str, Any]] = None
         try:
             preload_swarm_brief = await asyncio.to_thread(_build_swarm_brief_payload)
@@ -9574,6 +9789,9 @@ async def edge_bridge_websocket(websocket: WebSocket) -> None:
                         for entry in cleaned_hb_ws
                         if entry.get("workspace_id")
                     )
+                    for entry in cleaned_hb_ws:
+                        if entry.get("workspace_id") and entry.get("project"):
+                            session.workspace_projects[entry["workspace_id"]] = entry["project"]
                     try:
                         stored_hb_ws = await asyncio.to_thread(
                             upsert_host_workspaces,
@@ -9594,6 +9812,9 @@ async def edge_bridge_websocket(websocket: WebSocket) -> None:
                                 "last_seen": frame.get("last_seen"),
                             },
                         )
+            elif ftype == "workspace_drift":
+                drift_ack = await _handle_edge_workspace_drift_frame(session, frame)
+                await session.send_frame(drift_ack, priority=0)
             elif ftype == "assistant_chat_req":
                 await _handle_edge_assistant_chat_frame(session, frame)
             elif ftype == "swarm_watch_policy_req":
