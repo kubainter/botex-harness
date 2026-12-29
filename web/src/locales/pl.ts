@@ -325,6 +325,17 @@ export const pl: Record<string, string> = {
   'app.auth.banner.forbidden': 'Operacja odrzucona (403) — odblokuj sesję przeglądarki lub sprawdź uprawnienia operatora.',
   'app.auth.unlock': 'Odblokuj',
   'app.budget.low': 'Niski stan konta (< $1.00)',
+  'shell.skipToContent': 'Przejdź do treści',
+  'nav.expand_sidebar': 'Rozwiń panel nawigacji',
+  'nav.collapse_sidebar': 'Zwiń panel nawigacji',
+  'app.version.title': 'Wersja PWA (kliknij aby sprawdzić aktualizacje)',
+  'app.update.checking': 'Sprawdzam...',
+  'app.update.current': 'Aktualna',
+  'app.update.error': 'Błąd',
+  'app.settings_link': 'Ustawienia',
+  'app.budget.low_banner': 'Niski stan portfela OpenRouter',
+  'app.budget.low_hint': 'wymagane zasilenie lub przełączenie na darmowy model :free',
+  'app.details': 'Szczegóły',
 
   // Chat & Model Selector
   'chat.mode.chat': 'Czat (tylko odczyt)',

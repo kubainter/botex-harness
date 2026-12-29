@@ -4,7 +4,7 @@
       href="#main-content"
       class="skip-link px-4 py-2.5 rounded-lg bg-sky-600 text-white text-sm font-semibold shadow-lg"
       @click="onSkipToContent"
-    >{{ lang === 'pl' ? 'Przejdź do treści' : 'Skip to main content' }}</a>
+    >{{ t('shell.skipToContent') }}</a>
     <!-- Tablet / Desktop Sidebar -->
     <aside
       id="app-sidebar"
@@ -20,7 +20,7 @@
             type="button"
             class="w-11 h-11 lg:w-9 lg:h-9 rounded-lg bg-botex-950 border border-botex-700 hover:border-sky-500/50 flex items-center justify-center shrink-0 transition"
             :title="t('nav.toggle_sidebar')"
-            :aria-label="sidebarCollapsed ? (lang === 'pl' ? 'Rozwiń panel nawigacji' : 'Expand sidebar') : (lang === 'pl' ? 'Zwiń panel nawigacji' : 'Collapse sidebar')"
+            :aria-label="sidebarCollapsed ? t('nav.expand_sidebar') : t('nav.collapse_sidebar')"
             :aria-expanded="!sidebarCollapsed"
             aria-controls="app-sidebar"
             @click="sidebarCollapsed = !sidebarCollapsed"
@@ -150,8 +150,8 @@
         <div class="flex items-center justify-between text-xs text-slate-300 font-mono">
           <button
             type="button"
-            class="min-h-[36px] hover:text-sky-300 transition cursor-pointer flex items-center space-x-1 select-none"
-            :title="lang === 'pl' ? 'Wersja PWA (kliknij aby sprawdzić aktualizacje)' : 'PWA Version (click to check for updates)'"
+            class="min-h-[44px] lg:min-h-[36px] hover:text-sky-300 transition cursor-pointer flex items-center space-x-1 select-none"
+            :title="t('app.version.title')"
             @click="checkForAppUpdate"
           >
             <span class="font-bold">{{ appVersion }}</span>
@@ -164,26 +164,26 @@
     </aside>
 
     <!-- Main Content Area -->
-    <main id="main-content" tabindex="-1" class="flex-1 flex flex-col min-w-0 h-full relative overflow-hidden focus:outline-none">
+    <main class="flex-1 flex flex-col min-w-0 h-full relative overflow-hidden focus:outline-none">
       <!-- Mobile Top Bar (Strict RWD & Safe Bounds) -->
       <header class="md:hidden px-2.5 sm:px-3.5 py-2 bg-botex-900 border-b border-botex-800 flex items-center justify-between gap-1.5 shrink-0 w-full max-w-full overflow-hidden">
         <button
           type="button"
-          class="flex items-center space-x-2 select-none min-w-0 shrink rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+          class="flex items-center space-x-2 select-none min-w-0 min-h-[44px] shrink rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
           :title="t('nav.go_chat')"
           @click="currentView = 'chat'"
         >
           <div class="w-7 h-7 shrink-0 rounded-lg bg-botex-950 border border-botex-700 hover:border-sky-500/50 flex items-center justify-center text-sky-400 font-bold font-mono text-xs transition">
             BX
           </div>
-          <span class="text-base font-bold text-slate-100 hover:text-sky-300 transition truncate">BoteX Control</span>
+          <span class="text-sm sm:text-base font-bold text-slate-100 hover:text-sky-300 transition truncate">BoteX<span class="hidden sm:inline"> Control</span></span>
         </button>
 
         <div class="flex items-center space-x-1 shrink-0">
           <button
             v-if="isBudgetLow"
             type="button"
-            class="min-h-[44px] px-1.5 py-0.5 rounded text-xs font-mono font-bold bg-rose-950 text-rose-300 border border-rose-500/40"
+            class="min-h-[44px] min-w-[44px] px-1.5 py-0.5 rounded text-xs font-mono font-bold bg-rose-950 text-rose-300 border border-rose-500/40 flex items-center justify-center"
             :title="t('app.budget.low')"
             @click="currentView = 'wallet'"
           >
@@ -268,7 +268,7 @@
             class="underline text-xs text-rose-300 hover:text-white font-mono min-h-[44px] px-2"
             @click="currentView = 'settings'"
           >
-            {{ lang === 'pl' ? 'Ustawienia' : 'Settings' }} &rarr;
+            {{ t('app.settings_link') }} &rarr;
           </button>
         </div>
       </div>
@@ -282,17 +282,17 @@
         <div class="flex items-center space-x-2 truncate">
           <AlertTriangleIcon class="w-3.5 h-3.5 text-rose-400 shrink-0" aria-hidden="true" />
           <span class="truncate">
-            {{ lang === 'pl' ? 'Niski stan portfela OpenRouter' : 'Low OpenRouter Balance' }}:
+            {{ t('app.budget.low_banner') }}:
             <strong class="font-mono text-white">${{ (walletStore.walletInfo?.balance_usd ?? walletStore.keyStatus?.balance_usd ?? 0).toFixed(2) }}</strong>
-            ({{ lang === 'pl' ? 'wymagane zasilenie lub przełączenie na darmowy model :free' : 'top-up required or switch to free model' }})
+            ({{ t('app.budget.low_hint') }})
           </span>
         </div>
         <button
           type="button"
-          class="underline text-xs text-rose-300 hover:text-white shrink-0 ml-2 font-mono"
+          class="underline text-xs text-rose-300 hover:text-white shrink-0 ml-2 font-mono min-h-[44px] px-2 flex items-center"
           @click="currentView = 'wallet'"
         >
-          {{ lang === 'pl' ? 'Szczegóły' : 'Details' }} &rarr;
+          {{ t('app.details') }} &rarr;
         </button>
       </div>
 
@@ -584,15 +584,15 @@ const updateStatusMessage = ref('')
 async function checkForAppUpdate() {
   if (isCheckingUpdate.value) return
   isCheckingUpdate.value = true
-  updateStatusMessage.value = lang.value === 'pl' ? 'Sprawdzam...' : 'Checking...'
+  updateStatusMessage.value = t('app.update.checking')
   try {
     await authStore.checkHealth()
     if (typeof window !== 'undefined' && window.__checkPwaUpdate) {
       await window.__checkPwaUpdate()
     }
-    updateStatusMessage.value = lang.value === 'pl' ? 'Aktualna' : 'Up to date'
+    updateStatusMessage.value = t('app.update.current')
   } catch {
-    updateStatusMessage.value = lang.value === 'pl' ? 'Błąd' : 'Error'
+    updateStatusMessage.value = t('app.update.error')
   } finally {
     setTimeout(() => {
       isCheckingUpdate.value = false

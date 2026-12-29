@@ -325,6 +325,17 @@ export const en: Record<string, string> = {
   'app.auth.banner.forbidden': 'Action rejected (403) — unlock your browser session or verify operator access.',
   'app.auth.unlock': 'Unlock',
   'app.budget.low': 'Low credit balance (< $1.00)',
+  'shell.skipToContent': 'Skip to main content',
+  'nav.expand_sidebar': 'Expand sidebar',
+  'nav.collapse_sidebar': 'Collapse sidebar',
+  'app.version.title': 'PWA Version (click to check for updates)',
+  'app.update.checking': 'Checking...',
+  'app.update.current': 'Up to date',
+  'app.update.error': 'Error',
+  'app.settings_link': 'Settings',
+  'app.budget.low_banner': 'Low OpenRouter Balance',
+  'app.budget.low_hint': 'top-up required or switch to free model',
+  'app.details': 'Details',
 
   // Chat & Model Selector
   'chat.mode.chat': 'Chat (Read-Only)',
