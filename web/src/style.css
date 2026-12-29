@@ -206,8 +206,11 @@ body {
   .view-fade-leave-to {
     transform: none;
   }
-  .animate-fadeIn {
+  .animate-fadeIn,
+  .animate-pulse {
     animation: none;
+  }
+  .animate-fadeIn {
     opacity: 1;
     transform: none;
   }

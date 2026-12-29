@@ -106,7 +106,7 @@
           <button
             type="button"
             :disabled="isDeciding"
-            class="min-h-[44px] lg:min-h-[36px] px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition active:scale-95 flex items-center space-x-1.5"
+            class="min-h-[44px] lg:min-h-[36px] px-4 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold transition active:scale-95 flex items-center space-x-1.5"
             @click="handleDecision(true)"
           >
             <CheckCircleIcon class="w-3.5 h-3.5" aria-hidden="true" />

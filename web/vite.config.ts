@@ -45,7 +45,24 @@ export default defineConfig({
         ]
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        globPatterns: ['**/*.{js,css,html,woff2}'],
+        globIgnores: ['**/SigmaViewport-*.js'],
+        runtimeCaching: [
+          {
+            urlPattern: /\/assets\/SigmaViewport-[\w-]+\.js$/,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'memory-graph-assets',
+              expiration: {
+                maxEntries: 4,
+                maxAgeSeconds: 30 * 24 * 60 * 60
+              },
+              cacheableResponse: {
+                statuses: [0, 200]
+              }
+            }
+          }
+        ],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,
