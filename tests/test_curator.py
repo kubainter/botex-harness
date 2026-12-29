@@ -2151,3 +2151,324 @@ async def test_rest_post_memory_status_allowlist(tmp_path):
         ]
         == "active"
     )
+
+
+# ---------------------------------------------------------------------------
+# Plan 156: Nightly Curator Memory Reconciliation Queue Consumer
+# ---------------------------------------------------------------------------
+
+
+def _seed_reconciliation_queue(ws: Path, entries: list[dict]) -> None:
+    from datetime import datetime, timezone
+
+    from botex.ops.memory_reconciliation import (
+        _empty_queue,
+        _recompute_counts,
+        _save_queue_atomic,
+    )
+
+    now = datetime.now(timezone.utc)
+    q = _empty_queue(str(ws), now=now)
+    q["entries"] = entries
+    _recompute_counts(q, now=now)
+    _save_queue_atomic(str(ws), q)
+
+
+def test_process_reconciliation_queue_deterministic_skips_zero_llm(tmp_path):
+    """Missing, already-deprecated, and protected notes resolve with zero LLM calls."""
+    import asyncio
+    from datetime import datetime, timezone
+
+    ws = tmp_path / "ws_rec_det"
+    ws.mkdir(parents=True)
+
+    save_memory(
+        workspace_dir=str(ws),
+        memory_id="note_dep",
+        title="Deprecated note",
+        content="Old info",
+        kind="lesson",
+        scope="local",
+        status="deprecated",
+    )
+    save_memory(
+        workspace_dir=str(ws),
+        memory_id="note_prot",
+        title="Human curated",
+        content="Never auto-mutate",
+        kind="decision",
+        tags=["frozen"],
+        scope="local",
+    )
+    # Also simulate a server-curated note whose frontmatter carries reserved origin
+    prot_file = ws / ".botex" / "memory" / "note_prot.md"
+    raw_prot = prot_file.read_text(encoding="utf-8")
+    prot_file.write_text(
+        raw_prot.replace("origin: agent", "origin: human-curated"), encoding="utf-8"
+    )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    _seed_reconciliation_queue(
+        ws,
+        [
+            {
+                "queue_id": "q_missing",
+                "memory_id": "does_not_exist",
+                "classification": "probably_stale",
+                "status": "pending",
+                "created_at": now_iso,
+                "due_at": now_iso,
+            },
+            {
+                "queue_id": "q_dep",
+                "memory_id": "note_dep",
+                "classification": "probably_stale",
+                "status": "pending",
+                "created_at": now_iso,
+                "due_at": now_iso,
+            },
+            {
+                "queue_id": "q_prot",
+                "memory_id": "note_prot",
+                "classification": "probably_stale",
+                "status": "pending",
+                "created_at": now_iso,
+                "due_at": now_iso,
+            },
+        ],
+    )
+
+    service = CuratorService(workspace_dir=str(ws))
+    llm_calls = []
+
+    async def _fail_if_called(prompt: str):
+        llm_calls.append(prompt)
+        return '{"verdict": "stale", "reason": "should not run"}'
+
+    service._infer_reconciliation_triage = _fail_if_called  # type: ignore[method-assign]
+
+    stats = asyncio.run(service.process_reconciliation_queue(batch_size=10, scope="local"))
+    assert llm_calls == []
+    assert stats["claimed"] == 3
+    assert stats["skipped"] == 3
+    assert stats["deprecated"] == 0
+    assert stats["flagged_review"] == 0
+
+    from botex.ops.memory_reconciliation import load_queue
+
+    by_id = {e["queue_id"]: e for e in load_queue(str(ws))["entries"]}
+    assert by_id["q_missing"]["resolution"] == "target_missing"
+    assert by_id["q_dep"]["resolution"] == "deprecated"
+    assert by_id["q_prot"]["resolution"] == "protected_skip"
+
+
+def test_process_reconciliation_queue_stale_hitl_vs_auto_deprecate(tmp_path):
+    """LLM 'stale' deprecates low-conf lesson/handoff but fails closed to HITL on decision & high-conf lesson."""
+    import asyncio
+    from datetime import datetime, timezone
+
+    ws = tmp_path / "ws_rec_stale"
+    ws.mkdir(parents=True)
+
+    save_memory(
+        workspace_dir=str(ws),
+        memory_id="low_lesson",
+        title="Low conf lesson",
+        content="Might be stale",
+        kind="lesson",
+        confidence=0.4,
+        scope="local",
+    )
+    save_memory(
+        workspace_dir=str(ws),
+        memory_id="high_lesson",
+        title="High conf lesson",
+        content="Important verified lesson",
+        kind="lesson",
+        confidence=0.9,
+        scope="local",
+    )
+    save_memory(
+        workspace_dir=str(ws),
+        memory_id="arch_decision",
+        title="Architecture decision",
+        content="Core architectural decision",
+        kind="decision",
+        confidence=0.5,
+        scope="local",
+    )
+    save_memory(
+        workspace_dir=str(ws),
+        memory_id="valid_ctx",
+        title="Valid context",
+        content="Still accurate",
+        kind="context",
+        scope="local",
+    )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    _seed_reconciliation_queue(
+        ws,
+        [
+            {
+                "queue_id": "q_low",
+                "memory_id": "low_lesson",
+                "classification": "probably_stale",
+                "status": "pending",
+                "created_at": now_iso,
+                "due_at": now_iso,
+                "evidence_files": ["botex/core/engine.py"],
+            },
+            {
+                "queue_id": "q_high",
+                "memory_id": "high_lesson",
+                "classification": "probably_stale",
+                "status": "pending",
+                "created_at": now_iso,
+                "due_at": now_iso,
+                "evidence_files": ["botex/core/engine.py"],
+            },
+            {
+                "queue_id": "q_dec",
+                "memory_id": "arch_decision",
+                "classification": "probably_stale",
+                "status": "pending",
+                "created_at": now_iso,
+                "due_at": now_iso,
+                "evidence_files": ["botex/core/engine.py"],
+            },
+            {
+                "queue_id": "q_val",
+                "memory_id": "valid_ctx",
+                "classification": "needs_review",
+                "status": "pending",
+                "created_at": now_iso,
+                "due_at": now_iso,
+                "evidence_files": ["botex/core/engine.py"],
+            },
+        ],
+    )
+
+    service = CuratorService(workspace_dir=str(ws))
+
+    async def _fake_triage(prompt: str):
+        assert "<note" in prompt and "<changed_files" in prompt
+        if "valid_ctx" in prompt:
+            return '{"verdict": "still_valid", "reason": "Matches current code"}'
+        return '{"verdict": "stale", "reason": "Refactored module"}'
+
+    service._infer_reconciliation_triage = _fake_triage  # type: ignore[method-assign]
+
+    stats = asyncio.run(service.process_reconciliation_queue(batch_size=10, scope="local"))
+    assert stats["claimed"] == 4
+    assert stats["deprecated"] == 1
+    assert stats["flagged_review"] == 2
+    assert stats["still_valid"] == 1
+
+    assert (
+        read_memory(workspace_dir=str(ws), memory_id="low_lesson", scope="local")["metadata"][
+            "status"
+        ]
+        == "deprecated"
+    )
+    assert (
+        read_memory(workspace_dir=str(ws), memory_id="high_lesson", scope="local")["metadata"][
+            "status"
+        ]
+        == "active"
+    )
+    assert (
+        read_memory(workspace_dir=str(ws), memory_id="arch_decision", scope="local")["metadata"][
+            "status"
+        ]
+        == "active"
+    )
+
+    from botex.ops.memory_reconciliation import load_queue
+
+    by_id = {e["queue_id"]: e for e in load_queue(str(ws))["entries"]}
+    assert by_id["q_low"]["resolution"] == "deprecated"
+    assert by_id["q_high"]["resolution"] == "flagged_review"
+    assert by_id["q_dec"]["resolution"] == "flagged_review"
+    assert by_id["q_val"]["resolution"] == "still_valid"
+
+
+def test_process_reconciliation_queue_infra_outage_bails_and_preserves_pending(tmp_path):
+    """Consecutive LLM outages keep entries pending and abort batch after 2 infra errors."""
+    import asyncio
+    from datetime import datetime, timezone
+
+    ws = tmp_path / "ws_rec_err"
+    ws.mkdir(parents=True)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    entries = []
+    for idx in range(4):
+        mid = f"note_err_{idx}"
+        save_memory(
+            workspace_dir=str(ws),
+            memory_id=mid,
+            title=f"Note {idx}",
+            content="Body",
+            kind="lesson",
+            scope="local",
+        )
+        entries.append(
+            {
+                "queue_id": f"q_err_{idx}",
+                "memory_id": mid,
+                "classification": "probably_stale",
+                "status": "pending",
+                "created_at": now_iso,
+                "due_at": now_iso,
+            }
+        )
+    _seed_reconciliation_queue(ws, entries)
+
+    service = CuratorService(workspace_dir=str(ws))
+    calls = 0
+
+    async def _broken_llm(prompt: str):
+        nonlocal calls
+        calls += 1
+        return "not-json-at-all" if calls == 1 else None
+
+    service._infer_reconciliation_triage = _broken_llm  # type: ignore[method-assign]
+
+    stats = asyncio.run(service.process_reconciliation_queue(batch_size=10, scope="local"))
+    assert calls == 2
+    assert stats["claimed"] == 4
+    assert stats["deferred"] == 4
+    assert stats["deprecated"] == 0
+
+    from botex.ops.memory_reconciliation import load_queue
+
+    q = load_queue(str(ws))
+    assert q["metrics"]["pending_count"] == 4
+    assert all(e["status"] == "pending" for e in q["entries"])
+
+
+def test_render_beacon_markdown_includes_reconciliation_stats(tmp_path):
+    """Beacon report renders reconciliation_stats under Higiena Taksonomii i Starzenia Wiedzy."""
+    service = CuratorService(workspace_dir=str(tmp_path))
+    md = service._render_beacon_markdown(
+        run_id="run_test_156",
+        timestamp_str="2026-12-29 01:00 UTC",
+        tier_used="local-bielik",
+        duration=12.5,
+        health={"total_nodes": 10, "total_edges": 5, "orphans": [], "broken_links": []},
+        analysis={
+            "reconciliation_stats": {
+                "claimed": 5,
+                "still_valid": 2,
+                "deprecated": 1,
+                "flagged_review": 1,
+                "skipped": 1,
+                "deferred": 0,
+            }
+        },
+    )
+    assert "### Higiena Taksonomii i Starzenia Wiedzy" in md
+    assert "Reconciliation queue drain:" in md
+    assert "claimed=**5**" in md
+    assert "flagged_review=**1**" in md

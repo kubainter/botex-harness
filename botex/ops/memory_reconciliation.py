@@ -44,6 +44,14 @@ _PRIORITY_ORDER: Dict[str, int] = {
     "needs_review": 2,
 }
 
+_ALLOWED_RESOLUTIONS: Dict[str, str] = {
+    "still_valid": "still_valid",
+    "flagged_review": "flagged_review",
+    "deprecated": "deprecated",
+    "target_missing": "target_missing",
+    "protected_skip": "protected_skip",
+}
+
 _PROTECTED_TAGS = frozenset({"frozen", "human-curated", "operator", "curator"})
 _PROTECTED_ORIGINS = frozenset({"human", "human-curated", "operator", "curator"})
 _ACTIVE_STATUSES = frozenset({"active", "candidate"})
@@ -652,10 +660,129 @@ def refresh_queue_progress(workspace_dir: str, *, now: Optional[datetime] = None
     }
 
 
+def claim_pending_entries(
+    workspace_dir: str,
+    *,
+    limit: int = 15,
+    now: Optional[datetime] = None,
+) -> list[dict]:
+    """Return highest-priority pending queue entries (oldest due_at first per bucket)."""
+    if limit <= 0:
+        return []
+    ref_now = _utc_now(now)
+    queue = load_queue(workspace_dir)
+    pending = [
+        dict(e)
+        for e in (queue.get("entries") or [])
+        if isinstance(e, dict) and e.get("status") == "pending"
+    ]
+    pending.sort(
+        key=lambda e: (
+            _PRIORITY_ORDER.get(str(e.get("classification") or ""), 9),
+            (_parse_iso(e.get("due_at")) or ref_now).timestamp(),
+            (_parse_iso(e.get("created_at")) or ref_now).timestamp(),
+            str(e.get("memory_id") or ""),
+        )
+    )
+    return pending[:limit]
+
+
+def record_queue_attempt(
+    workspace_dir: str,
+    queue_id: str,
+    *,
+    now: Optional[datetime] = None,
+) -> bool:
+    """Stamp ``last_attempt_at`` on a pending entry without changing its status."""
+    ref_now = _utc_now(now)
+    queue = load_queue(workspace_dir)
+    updated = False
+    for entry in queue.get("entries") or []:
+        if entry.get("queue_id") == queue_id and entry.get("status") == "pending":
+            entry["last_attempt_at"] = ref_now.isoformat()
+            updated = True
+            break
+    if updated:
+        _save_queue_atomic(workspace_dir, queue)
+    return updated
+
+
+def resolve_queue_entry(
+    workspace_dir: str,
+    queue_id: str,
+    *,
+    resolution: str,
+    reason: str = "",
+    now: Optional[datetime] = None,
+) -> dict:
+    """Atomically record a Curator verdict for a pending reconciliation queue entry."""
+    norm_res = _ALLOWED_RESOLUTIONS.get(str(resolution or "").strip().lower())
+    if norm_res is None:
+        raise ValueError(f"Invalid queue resolution: {resolution!r}")
+
+    ref_now = _utc_now(now)
+    now_iso = ref_now.isoformat()
+    today_key = ref_now.date().isoformat()
+    safe_reason = mask_secrets(str(reason or "").strip())[:240]
+
+    queue = load_queue(workspace_dir)
+    per_day: Dict[str, int] = queue["metrics"]["queue_processed_per_day"]
+    target_entry: Optional[Dict[str, Any]] = None
+    for entry in queue.get("entries") or []:
+        if entry.get("queue_id") == queue_id:
+            target_entry = entry
+            break
+
+    if target_entry is None:
+        return {
+            "ok": False,
+            "error": "queue_id_not_found",
+            "queue_id": queue_id,
+        }
+
+    already_processed = target_entry.get("status") == "processed"
+    if not already_processed:
+        target_entry["status"] = "processed"
+        target_entry["resolution"] = norm_res
+        target_entry["resolution_reason"] = safe_reason
+        target_entry["processed_at"] = now_iso
+        target_entry["processed_reason"] = norm_res
+        per_day[today_key] = int(per_day.get(today_key, 0)) + 1
+
+    entries, dropped = _prune_and_cap_entries(
+        queue.get("entries") or [],
+        now=ref_now,
+        existing_dropped=int(queue["metrics"].get("dropped_count") or 0),
+    )
+    queue["entries"] = entries
+    queue["metrics"]["dropped_count"] = dropped
+    _recompute_counts(queue, now=ref_now)
+    _save_queue_atomic(workspace_dir, queue)
+
+    return {
+        "ok": True,
+        "queue_id": queue_id,
+        "resolution": norm_res,
+        "already_processed": already_processed,
+        "pending_count": queue["metrics"]["pending_count"],
+        "overdue_count": queue["metrics"]["overdue_count"],
+        "queue_processed_today": int(per_day.get(today_key, 0)),
+        "dropped_count": dropped,
+    }
+
+
 def render_queue_vault_markdown(queue: Dict[str, Any]) -> str:
     """Render a compact human-readable queue view (capped at 20 pending entries)."""
     metrics = queue.get("metrics") or {}
-    pending = [e for e in (queue.get("entries") or []) if e.get("status") == "pending"]
+    entries = queue.get("entries") or []
+    pending = [e for e in entries if e.get("status") == "pending"]
+    processed = [e for e in entries if e.get("status") == "processed"]
+    processed.sort(key=lambda e: str(e.get("processed_at") or ""), reverse=True)
+
+    per_day = metrics.get("queue_processed_per_day") or {}
+    today_key = _utc_now().date().isoformat()
+    processed_today = int(per_day.get(today_key, 0)) if isinstance(per_day, dict) else 0
+
     shown = pending[:QUEUE_VAULT_MAX_ENTRIES]
     lines = [
         "# Memory Reconciliation Queue",
@@ -663,6 +790,7 @@ def render_queue_vault_markdown(queue: Dict[str, Any]) -> str:
         f"- **Owner:** `{QUEUE_OWNER}`",
         f"- **Pending:** `{metrics.get('pending_count', len(pending))}` / `{metrics.get('cap', QUEUE_CAP)}`",
         f"- **Overdue (>72h):** `{metrics.get('overdue_count', 0)}`",
+        f"- **Processed today:** `{processed_today}`",
         f"- **Dropped:** `{metrics.get('dropped_count', 0)}`",
         f"- **Window:** `{queue.get('base_sha') or 'n/a'}` -> `{queue.get('head_sha') or 'n/a'}`",
         "",
@@ -674,6 +802,13 @@ def render_queue_vault_markdown(queue: Dict[str, Any]) -> str:
         for e in shown:
             lines.append(
                 f"- `{e.get('memory_id')}` [{e.get('classification')}] due `{e.get('due_at')}`"
+            )
+    if processed:
+        lines.extend(["", "## Recently Resolved"])
+        for e in processed[:5]:
+            res_label = e.get("resolution") or e.get("processed_reason") or "processed"
+            lines.append(
+                f"- `{e.get('memory_id')}` -> `{res_label}` at `{e.get('processed_at') or 'n/a'}`"
             )
     return "\n".join(lines) + "\n"
 
