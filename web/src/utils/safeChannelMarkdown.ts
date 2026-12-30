@@ -1,22 +1,14 @@
 import { Marked, Renderer, type Tokens } from 'marked'
+import { escapeHtml } from './htmlEscape'
+import { sanitizeMarkdownHtml } from './sanitizeMarkdownHtml'
+
+export { escapeHtml }
 
 const UNTRUSTED_WRAPPER_RE = /^\s*<untrusted_channel_message\b[^>]*>([\s\S]*?)<\/untrusted_channel_message>\s*$/
-
-const HTML_ESCAPE_MAP: Record<string, string> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;'
-}
 
 export function stripUntrustedWrapper(raw: string): string {
   const m = raw.match(UNTRUSTED_WRAPPER_RE)
   return m ? m[1].replace(/^\r?\n/, '').replace(/\r?\n$/, '') : raw
-}
-
-export function escapeHtml(raw: string): string {
-  return raw.replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch] ?? ch)
 }
 
 export function sanitizeHref(href: string | null | undefined): string | null {
@@ -67,7 +59,7 @@ export function renderSafeChannelMarkdown(raw: string): string {
   const clean = stripUntrustedWrapper(raw)
   try {
     const parsed = channelMarked.parse(clean, { async: false })
-    return typeof parsed === 'string' ? parsed : `<p>${escapeHtml(clean)}</p>`
+    return typeof parsed === 'string' ? sanitizeMarkdownHtml(parsed) : `<p>${escapeHtml(clean)}</p>`
   } catch {
     return `<p>${escapeHtml(clean)}</p>`
   }
