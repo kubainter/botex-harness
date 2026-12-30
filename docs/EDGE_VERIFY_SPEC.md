@@ -85,9 +85,12 @@ Semantics:
 - `exit_code` is `int` for `passed`/`failed`, and `null` for `timeout`/`blocked`/`cancelled`/`error`.
 - `process_reaped` confirms the process tree exited/was killed before the response was sent.
 - Output is streamed via `_OutputRing` (bounded memory, never `subprocess.run(capture_output=True)`), then secret-masked and path-redacted.
+- Canonical capability-gate `error_code`s (returned as `status="blocked"` before argument validation): `tool_not_allowed` — the tool name is absent from host `allowed_tools`; `capability_disabled` — host `allow_edge_verify` is `false`.
 
 ### 3.4 `edge_rollback` request / response
 Scoped strictly by `task_id` + `lease_token`; restores only paths snapshotted for that task on the Edge host, returning `{"ok": bool, "restored_paths": [...], "error_code": null | "..."}`. Refuses to run while any `edge_verify` for that lease is still `running`.
+
+Capability-gate denials use the same canonical `error_code`s as §3.3 — `tool_not_allowed` (tool absent from host `allowed_tools`) and `capability_disabled` (host `allow_edge_verify` is `false`) — returned as `{"ok": false, "restored_paths": [], "error_code": "..."}` before argument validation.
 
 ### 3.5 `verify_id` state machine & idempotency
 Host tracks `(workspace_id, task_id, verify_id)` across states: `running | passed | failed | timeout | blocked | cancelled | unknown`.

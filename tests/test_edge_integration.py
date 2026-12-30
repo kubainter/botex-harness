@@ -840,7 +840,57 @@ def test_cloud_edge_verify_live_optin_disabled_fails_closed(live_gateway):
                 task_id=task_id,
             )
             assert res["ok"] is False
-            assert "allow_edge_verify=false" in str(res.get("error", "")).lower()
+            assert res["schema_version"] == 1
+            assert res["status"] == "blocked"
+            assert res["error_code"] == "capability_disabled"
+
+            rb = await call_edge_tool(
+                "edge_rollback",
+                {"task_id": task_id, "lease_token": "lease-disabled-live"},
+                task_id=task_id,
+            )
+            assert rb["ok"] is False
+            assert rb["restored_paths"] == []
+            assert rb["error_code"] == "capability_disabled"
+
+    asyncio.run(main())
+
+
+def test_cloud_edge_verify_live_tool_not_allowed_fails_closed(live_gateway):
+    py_entry = _pinned_python_entry()
+    caps = EdgeCapabilities(
+        allow_edge_verify=True,
+        allowed_tools=frozenset(DEFAULT_ALLOWED_TOOLS),
+        verify_allowlist=[py_entry],
+        verify_timeout_ceiling_s=30,
+    )
+
+    async def main() -> None:
+        async with _live_verify_stack(
+            live_gateway,
+            device_id="dev-verify-notallowed",
+            workspace_id="ws-verify-notallowed",
+            caps=caps,
+        ) as call_edge_tool:
+            task_id = "t_verify_notallowed_live"
+            res = await call_edge_tool(
+                "edge_verify",
+                _verify_payload(task_id, "lease-notallowed-live", f"{py_entry} -V"),
+                task_id=task_id,
+            )
+            assert res["ok"] is False
+            assert res["schema_version"] == 1
+            assert res["status"] == "blocked"
+            assert res["error_code"] == "tool_not_allowed"
+
+            rb = await call_edge_tool(
+                "edge_rollback",
+                {"task_id": task_id, "lease_token": "lease-notallowed-live"},
+                task_id=task_id,
+            )
+            assert rb["ok"] is False
+            assert rb["restored_paths"] == []
+            assert rb["error_code"] == "tool_not_allowed"
 
     asyncio.run(main())
 

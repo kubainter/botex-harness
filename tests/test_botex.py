@@ -986,6 +986,7 @@ def test_dcp_list_tasks_and_collection():
 
         status = await server.get_task_status(done_id, collected_by="sweeper@host-b")
         assert status["status"] == "DONE" and status["collected"] is True
+        assert "poll_timed_out" not in status and "deadline_expires" not in status
         entry = server._TASKS[done_id]
         assert entry["collected"] is True and entry["collected_by"] == "sweeper@host-b"
 
@@ -997,10 +998,19 @@ def test_dcp_list_tasks_and_collection():
         t0 = _time.monotonic()
         deadline_status = await server.get_task_status(slow_id, timeout_s=1)
         elapsed = _time.monotonic() - t0
+        assert deadline_status["poll_timed_out"] is True
         assert deadline_status["deadline_expires"] is True
         assert deadline_status["status"] in ("QUEUED", "RUNNING")
         assert 0.5 < elapsed < 6
         assert server._TASKS[slow_id].get("collected") is not True
+
+        # timeout_s=0 is a nonblocking probe — never a timed-out poll.
+        t0 = _time.monotonic()
+        probe = await server.get_task_status(slow_id)
+        assert _time.monotonic() - t0 < 1.5
+        assert probe["status"] in ("QUEUED", "RUNNING")
+        assert probe["poll_timed_out"] is False
+        assert probe["deadline_expires"] is False
         return done_id, slow_id
 
     try:

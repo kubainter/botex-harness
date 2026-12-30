@@ -12,6 +12,7 @@ and task cancellation (Abort Task).
 import asyncio
 import inspect
 import math
+import re
 import threading
 import time
 import uuid
@@ -75,6 +76,7 @@ POLICY_TOOL_MAP: Dict[ApprovalPolicy, Set[str]] = {
 
 HIGH_RISK_APPROVAL_TOOLS = set(POLICY_TOOL_MAP[ApprovalPolicy.HIGH_RISK]) | {
     "workspace_unfreeze",
+    "edge_enroll",
 }
 MEDIUM_RISK_APPROVAL_TOOLS = (
     set(POLICY_TOOL_MAP[ApprovalPolicy.MUTATIONS]) - set(POLICY_TOOL_MAP[ApprovalPolicy.HIGH_RISK])
@@ -144,8 +146,54 @@ class PendingAction:
         }
 
 
+_EDGE_ENROLL_TOKEN_SHAPE_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])btxd_[A-Za-z0-9]{4,64}\.[A-Za-z0-9_-]{8,256}(?![A-Za-z0-9_-])"
+)
+
+
+def _mask_edge_enrollment_text(value: Any, max_chars: int) -> str:
+    """Mask free text for enrollment payloads, including pasted device-token shapes."""
+    text = _EDGE_ENROLL_TOKEN_SHAPE_RE.sub("[REDACTED]", str(value or ""))
+    return mask_secrets(text).strip()[:max_chars]
+
+
+def _format_edge_enroll_ttl(value: Any) -> str:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        return "unknown"
+    seconds = int(value)
+    if seconds % 86400 == 0:
+        return f"{seconds // 86400}d"
+    if seconds % 3600 == 0:
+        return f"{seconds // 3600}h"
+    if seconds % 60 == 0:
+        return f"{seconds // 60}m"
+    return f"{seconds}s"
+
+
 def format_action_preview(tool_name: str, params: Dict[str, Any]) -> str:
     """Generate a clean, informative human-readable preview of what the action will do."""
+    if tool_name == "edge_enroll":
+        raw_scopes = params.get("scopes")
+        scope_items = raw_scopes if isinstance(raw_scopes, (list, tuple)) else []
+        scopes_text = ", ".join(_mask_edge_enrollment_text(item, 192) for item in scope_items)
+        return "\n".join(
+            [
+                "Edge host enrollment request",
+                f"Device: {_mask_edge_enrollment_text(params.get('device_id'), 128)}",
+                f"Workspace: {_mask_edge_enrollment_text(params.get('workspace_id'), 128)}",
+                f"Scopes: {scopes_text}",
+                f"TTL: {_format_edge_enroll_ttl(params.get('ttl_s'))}",
+                f"Label: {_mask_edge_enrollment_text(params.get('label'), 120)}",
+                f"Reason: {_mask_edge_enrollment_text(params.get('reason'), 500)}",
+                f"Requested by: {_mask_edge_enrollment_text(params.get('requested_by'), 96) or 'unknown'}",
+            ]
+        )
+
     if tool_name == "apply_patch":
         path = params.get("path", "")
         search_block = params.get("search_block", "")

@@ -368,8 +368,35 @@ const APPROVALS = {
       task_id: 'task_a3f7',
       status: 'pending',
     },
+    {
+      action_id: 'act_edge_enroll',
+      tool_name: 'edge_enroll',
+      risk_level: 'high',
+      params: {
+        device_id: 'desktop-dev-win',
+        workspace_id: 'ws_harness',
+        label: 'Windows workstation',
+        scopes: ['task_pull:ws_harness', 'result_push:ws_harness'],
+        ttl_s: 2592000,
+        reason: 'Onboard the operator workstation',
+      },
+      preview: [
+        'Edge host enrollment request',
+        'Device: desktop-dev-win',
+        'Workspace: ws_harness',
+        'Scopes: task_pull:ws_harness, result_push:ws_harness',
+        'TTL: 30d',
+        'Label: Windows workstation',
+        'Reason: Onboard the operator workstation',
+        'Requested by: devin@desktop-dev-win',
+      ].join('\n'),
+      timeout_s: 43200,
+      created_at: epochS(75e3),
+      task_id: 'enroll_enr172mock',
+      status: 'pending',
+    },
   ],
-  count: 4,
+  count: 5,
 }
 
 const TRUTH_PROPOSALS = {

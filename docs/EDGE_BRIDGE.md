@@ -87,6 +87,35 @@ The Cloud token-lifecycle endpoints — `POST /api/edge/tokens`, `GET /api/edge/
   - `DELETE /api/edge/tokens/{jti}` — revoke by JTI and immediately disconnect matching active WSS sessions.
   - `GET /api/edge/devices` — list currently connected edge devices.
 
+### 2.1 Operator-approved mediated enrollment
+
+An authenticated agent can ask the operator to enroll a new Edge host without self-issuing a token:
+
+1. `POST /api/edge/enroll-requests` with the agent bearer credential:
+   ```json
+   {
+     "device_id": "<device_id>",
+     "workspace_id": "<workspace_id>",
+     "scopes": ["task_pull:<workspace_id>", "result_push:<workspace_id>"],
+     "ttl_s": 2592000,
+     "label": "CI runner",
+     "reason": "Onboard the new build host"
+   }
+   ```
+   Cloud returns `201` immediately with `enrollment_id`, `action_id`, and `status: "pending"`; the operator decision happens asynchronously in the existing PWA Approvals surface as high-risk `edge_enroll`.
+2. The operator approves or rejects in the PWA. Approval is the security gate: this endpoint never bypasses the operator-only token lifecycle in Section 2.
+3. The requesting agent polls `GET /api/edge/enroll-requests/{enrollment_id}` with the **same bearer credential**. After approval, the first in-window response includes the raw token exactly once; store it with `botex edge enroll` as in Section 3. Later polls omit it.
+
+Security invariants:
+
+- `/api/edge/tokens*` lifecycle endpoints remain operator-only (Plan 167); enrollment cannot list, revoke, or upgrade tokens.
+- Requested scopes are validated before minting: only the supported scope kinds, no wildcard workspace, and every scope bound exactly to the requested `workspace_id`. When omitted, the default pair is `task_pull:<ws>` + `result_push:<ws>`.
+- `ttl_s` is clamped to `[300, 2592000]` seconds (maximum 30 days). The approval decision times out after 12h by default (hard cap 72h); the one-time retrieval window is 15min by default (hard cap 1h).
+- The raw token exists only in a volatile in-memory retrieval slot. It is never written to disk, logs, memory/vault entries, broadcasts, or approval `params`/`preview`.
+- Retrieval is principal-bound by the SHA-256 digest of the exact bearer credential and constant-time comparison. A different agent credential receives `404`; an operator credential can read status for observability but never receives the token slot. In Zero Friction Local mode, bearerless local callers share a fixed sentinel identity, so local mode remains a single trusted-host boundary.
+- Window expiry wipes the slot while status stays `approved` with `token_available: false`; recovery is a fresh enrollment request. Rejection or timeout mints nothing.
+- Abuse controls return `409` for a duplicate pending `(device_id, workspace_id)` (with the existing `enrollment_id`) and `429` once a principal has five pending requests.
+
 ## 3. Running the Local Edge Runner
 
 From the target workspace directory, after enrolling a token (Section 2) with:
