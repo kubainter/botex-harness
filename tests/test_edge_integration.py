@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import httpx2 as httpx
 import pytest
 import uvicorn
+from starlette.requests import Request
 
 from botex.core.device_tokens import DeviceTokenStore
 from botex.edge import (
@@ -182,7 +183,8 @@ def test_cloud_edge_live_roundtrip_and_revocation(live_gateway):
         assert net["ok"] is False and "not available" in net["error"]
 
         # 7. Live revocation closes the socket with 1008 and drops the session
-        rev = await server_cloud.revoke_edge_token(rec.jti)
+        operator_request = Request({"type": "http", "headers": [], "botex_principal": "operator"})
+        rev = await server_cloud.revoke_edge_token(rec.jti, operator_request)
         assert rev["ok"] is True and rev["disconnected_sessions"] == 1
         return True
 
