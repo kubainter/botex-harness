@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from botex.memory import memory as _memory
-from botex.tools.security import mask_secrets
+from botex.tools.security import mask_secrets, sanitize_for_storage
 
 SCHEMA_VERSION = 1
 QUEUE_CAP = 100
@@ -731,7 +731,7 @@ def _sanitize_commit_subjects(
     seen: set[str] = set()
     for raw in subjects or []:
         text = _CONTROL_CHAR_RE.sub("", str(raw or ""))
-        text = mask_secrets(text).strip()[:max_chars]
+        text = sanitize_for_storage(text).strip()[:max_chars]
         if not text or text in seen:
             continue
         seen.add(text)
@@ -757,7 +757,7 @@ def resolve_queue_entry(
     ref_now = _utc_now(now)
     now_iso = ref_now.isoformat()
     today_key = ref_now.date().isoformat()
-    safe_reason = mask_secrets(str(reason or "").strip())[:240]
+    safe_reason = sanitize_for_storage(str(reason or "").strip())[:240]
 
     queue = load_queue(workspace_dir)
     per_day: Dict[str, int] = queue["metrics"]["queue_processed_per_day"]

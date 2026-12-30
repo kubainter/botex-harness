@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 from botex.core.meta_harness import is_infra_failure, is_low_value_lesson_note
 from botex.memory import memory
 from botex.ops.curator.tag_taxonomy import _STALENESS_PROTECTED
-from botex.tools.security import mask_secrets
+from botex.tools.security import sanitize_for_storage
 
 BUCKET_ORDER = (
     "protected",
@@ -164,7 +164,7 @@ def render_report(
         lines.append("| scope | id | status | title |")
         lines.append("| --- | --- | --- | --- |")
         for item in items:
-            title = mask_secrets(str(item.get("title") or ""))[:100]
+            title = sanitize_for_storage(str(item.get("title") or ""))[:100]
             lines.append(
                 f"| {item.get('scope', '')} | {item.get('id', '')} "
                 f"| {item.get('status', '')} | {title} |"
@@ -255,7 +255,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         confirm_soft_deprecate=bool(args.confirm_soft_deprecate),
     )
     if not outcome.get("ok"):
-        print(f"error: {mask_secrets(str(outcome.get('error') or ''))}", file=sys.stderr)
+        err_text = sanitize_for_storage(str(outcome.get("error") or ""))
+        print(f"error: {err_text}", file=sys.stderr)
         return 1
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -263,7 +264,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
-    report = mask_secrets(
+    report = sanitize_for_storage(
         render_report(
             outcome["result"],
             apply=bool(outcome.get("apply")),
