@@ -99,6 +99,18 @@ _MODEL_NOT_FOUND_MARKERS = (
     "model_not_found",
     "unknown model",
     "is not found",
+    "no endpoints found",
+)
+
+# Policy-block markers: the target is valid but a spend/ZDR guardrail refused
+# it. One strike, stop_reason=policy_blocked — never counted as provider
+# flakiness (transient) nor as operator wiring (config).
+_POLICY_MARKERS = (
+    "price_exceeded",
+    "budget_or_price_block",
+    "paid_consent_required",
+    "zdr_blocked",
+    "provider_policy_denied",
 )
 
 
@@ -383,7 +395,7 @@ def classify_execution_failure(result_data: Dict[str, Any]) -> str:
     ``transient`` provider flakiness.
     """
     haystack_parts: List[str] = []
-    for key in ("status", "error", "message", "summary", "failure_reason"):
+    for key in ("status", "failure_kind", "error", "message", "summary", "failure_reason"):
         value = result_data.get(key)
         if isinstance(value, str) and value:
             haystack_parts.append(value.lower())
@@ -396,6 +408,9 @@ def classify_execution_failure(result_data: Dict[str, Any]) -> str:
     for marker in _MODEL_NOT_FOUND_MARKERS:
         if marker in haystack:
             return ERROR_CLASS_CONFIG
+    for marker in _POLICY_MARKERS:
+        if marker in haystack:
+            return ERROR_CLASS_POLICY
     return ERROR_CLASS_TRANSIENT
 
 

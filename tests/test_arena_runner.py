@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 import botex  # noqa: F401  # ensures the legacy alias finder is installed
 from botex.core import arena_runner, swarm_store
+from botex.server import arena_routing
 from botex.server import config as server_config
 from botex.server import server_cloud
 from botex.server.server_cloud import app
@@ -854,3 +855,97 @@ def test_rest_extend_preflight_passes_and_resumes(api_client, monkeypatch):
     assert r.json()["arena"]["status"] == "running"
     assert r.json()["max_rounds"] == 4
     assert r.json().get("resumed") is True
+
+
+# ---------------------------------------------------------------------------
+# Plan 173: paid-consent forwarding + failure classification hardening
+# ---------------------------------------------------------------------------
+
+
+def test_arena_dispatch_turn_forwards_paid_consent_only_when_funded(monkeypatch):
+    captured = []
+    current_session = {}
+
+    async def _fake_worker(task_id, req):
+        captured.append(req)
+        entry = server_cloud._TASKS.get(task_id)
+        if entry is not None:
+            entry["result_data"] = {"ok": True, "status": "DONE", "cost_usd": 0.0}
+
+    base_session = {
+        "arena_id": "arena-paid",
+        "channel_id": "chan-paid",
+        "routing": {"default": {"provider": "openrouter", "model": "paid-model"}},
+        "participants": ["bot-a"],
+    }
+    monkeypatch.setattr(server_cloud, "get_arena_session", lambda aid: current_session)
+    monkeypatch.setattr(
+        server_cloud.botex_server,
+        "load_config",
+        lambda: {"arena": {"mode": "readonly", "turn_budget_usd": 0.10}},
+    )
+    monkeypatch.setattr(server_cloud, "_run_task_worker", _fake_worker)
+    monkeypatch.setattr(server_cloud, "_save_task_persistent", lambda *a, **k: None)
+    monkeypatch.setattr(
+        server_cloud,
+        "list_channel_messages",
+        lambda *a, **k: [{"sender_slug": "bot-a", "message_id": "cm_1"}],
+    )
+    monkeypatch.setattr(server_cloud, "validate_arena_routing", lambda *a, **k: {"ok": True})
+    monkeypatch.setattr(
+        server_cloud, "resolve_speaker_route", lambda *a, **k: ("openrouter", "paid-model")
+    )
+
+    turn_ctx = {
+        "arena_id": "arena-paid",
+        "channel_id": "chan-paid",
+        "sender_slug": "bot-a",
+        "prompt": "hello",
+        "cursor_seq": 0,
+    }
+
+    current_session.update(dict(base_session, budget_usd=0.10, spent_usd=0.0))
+    res_funded = asyncio.run(server_cloud._arena_dispatch_turn(turn_ctx))
+    assert res_funded["ok"] is True
+    assert captured, "funded turn never reached the task worker"
+    req = captured[-1]
+    assert req.allow_expensive_model is True
+    assert req.budget_limit_usd <= 0.10
+
+    captured.clear()
+    current_session.clear()
+    current_session.update(dict(base_session, budget_usd=0.0, spent_usd=0.0))
+    res_free = asyncio.run(server_cloud._arena_dispatch_turn(turn_ctx))
+    assert res_free["ok"] is True
+    assert captured, "free turn never reached the task worker"
+    assert captured[-1].allow_expensive_model is False
+
+
+def test_classify_execution_failure_policy_and_no_endpoints():
+    assert (
+        arena_routing.classify_execution_failure(
+            {"status": "PRICE_EXCEEDED", "failure_kind": "budget_or_price_block"}
+        )
+        == "policy"
+    )
+    assert (
+        arena_routing.classify_execution_failure(
+            {"status": "API_ERROR", "failure_kind": "provider_policy_denied"}
+        )
+        == "policy"
+    )
+    assert (
+        arena_routing.classify_execution_failure(
+            {
+                "status": "API_ERROR",
+                "message": "Error code: 404 - No endpoints found that can handle the requested parameters",
+            }
+        )
+        == "config"
+    )
+    assert (
+        arena_routing.classify_execution_failure(
+            {"status": "API_ERROR", "message": "Error code: 503 - high demand"}
+        )
+        == "transient"
+    )

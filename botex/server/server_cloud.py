@@ -6456,6 +6456,7 @@ async def _arena_dispatch_turn(turn_ctx: Dict[str, Any]) -> Dict[str, Any]:
         mode=str(arena_cfg.get("mode") or "readonly"),
         max_turns=turn_steps,
         budget_limit_usd=turn_budget,
+        allow_expensive_model=session_budget > 0.0,
         allow_non_zdr=routing.get("allow_non_zdr") is True,
         channel_id=chan,
         channel_sender_slug=sender,
