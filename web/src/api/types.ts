@@ -189,10 +189,14 @@ export interface TaskProgress {
 export interface PendingAction {
   action_id: string
   tool_name: string
-  risk_level: 'HIGH_RISK' | 'MUTATIONS' | 'SAFE' | string
+  /** Canonical server values are lowercase; legacy/mock values are normalized client-side. */
+  risk_level?: 'high' | 'medium' | 'low' | string
   params: Record<string, any>
+  /** Canonical backend-generated human-readable preview. */
+  preview?: string
+  /** Deprecated compatibility fallback; production backends emit preview. */
   preview_diff?: string
-  timeout_s?: number
+  timeout_s?: number | null
   created_at?: number
   task_id?: string
   description?: string

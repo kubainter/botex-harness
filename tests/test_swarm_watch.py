@@ -654,6 +654,132 @@ def test_broadcast_approval_request_emits_masked_watch_event(monkeypatch) -> Non
     assert _SK not in json.dumps(frame)
 
 
+@pytest.mark.parametrize("legacy_field", ["description", "reason"])
+def test_broadcast_approval_request_legacy_summary_fallbacks(monkeypatch, legacy_field) -> None:
+    (dev,) = _emit_setup(monkeypatch, [_FakeEdgeSession("dev1")])
+    action = SimpleNamespace(
+        to_dict=lambda: {
+            "action_id": f"act_{legacy_field}",
+            "tool_name": "run_command",
+            legacy_field: f"legacy summary with {_SK}",
+        }
+    )
+
+    async def _run() -> None:
+        server_cloud._broadcast_approval_request(action)
+
+    asyncio.run(_run())
+
+    frame = dev.frames[0][0]
+    assert frame["summary"] == "legacy summary with [REDACTED]"
+    assert _SK not in json.dumps(frame)
+
+
+def test_broadcast_approval_request_defensive_identity_and_empty_summary_fallbacks(
+    monkeypatch,
+) -> None:
+    (dev,) = _emit_setup(monkeypatch, [_FakeEdgeSession("dev1")])
+
+    cases = [
+        ({"tool": "legacy_tool"}, "legacy_tool"),
+        ({"name": "legacy_name"}, "legacy_name"),
+        ({}, "akcja"),
+    ]
+    for payload, expected_tool in cases:
+        action = SimpleNamespace(to_dict=lambda data=payload: data)
+
+        async def _run(action=action) -> None:
+            server_cloud._broadcast_approval_request(action)
+
+        asyncio.run(_run())
+        frame = dev.frames[-1][0]
+        assert frame["title"] == f"Wymagane zatwierdzenie: {expected_tool}"
+        assert frame["summary"] == ""
+        assert frame["deep_link_hash"] == "#approvals"
+        assert frame["order_id"] == ""
+
+
+def test_broadcast_approval_request_ignores_non_dict_params(monkeypatch) -> None:
+    (dev,) = _emit_setup(monkeypatch, [_FakeEdgeSession("dev1")])
+    action = SimpleNamespace(
+        to_dict=lambda: {
+            "action_id": "act_bad_params",
+            "tool_name": "run_command",
+            "params": "not-a-dict",
+        }
+    )
+
+    async def _run() -> None:
+        server_cloud._broadcast_approval_request(action)
+
+    asyncio.run(_run())
+    frame = dev.frames[0][0]
+    assert frame["title"] == "Wymagane zatwierdzenie: run_command"
+    assert frame["summary"] == ""
+
+
+def test_broadcast_approval_request_uses_real_contract_keys_and_bounded_summary(
+    monkeypatch,
+) -> None:
+    (dev,) = _emit_setup(monkeypatch, [_FakeEdgeSession("dev1")])
+    preview = f"first line with {_SK}\nsecond line " + "x" * 300
+    action = SimpleNamespace(
+        to_dict=lambda: {
+            "action_id": "act_real",
+            "tool_name": "apply_patch",
+            "preview": preview,
+            "params": {"command": "fallback must not win"},
+        }
+    )
+
+    async def _run() -> None:
+        server_cloud._broadcast_approval_request(action)
+
+    asyncio.run(_run())
+
+    frame = dev.frames[0][0]
+    assert frame["title"] == "Wymagane zatwierdzenie: apply_patch"
+    assert frame["summary"].startswith("first line with [REDACTED] second line")
+    assert "\n" not in frame["summary"]
+    assert len(frame["summary"]) <= 240
+    assert frame["deep_link_hash"] == "#approvals?id=act_real"
+    assert _SK not in json.dumps(frame)
+
+    dev.frames.clear()
+    command_action = SimpleNamespace(
+        to_dict=lambda: {
+            "action_id": "act_command",
+            "tool_name": "run_command",
+            "params": {"command": "pytest -q"},
+        }
+    )
+
+    async def _run_command() -> None:
+        server_cloud._broadcast_approval_request(command_action)
+
+    asyncio.run(_run_command())
+    command_frame = dev.frames[0][0]
+    assert command_frame["title"] == "Wymagane zatwierdzenie: run_command"
+    assert command_frame["summary"] == "pytest -q"
+
+    dev.frames.clear()
+    legacy_exec_action = SimpleNamespace(
+        to_dict=lambda: {
+            "action_id": "act_legacy_exec",
+            "tool_name": "exec_command",
+            "params": {"command": "npm test"},
+        }
+    )
+
+    async def _run_legacy_exec() -> None:
+        server_cloud._broadcast_approval_request(legacy_exec_action)
+
+    asyncio.run(_run_legacy_exec())
+    legacy_exec_frame = dev.frames[0][0]
+    assert legacy_exec_frame["title"] == "Wymagane zatwierdzenie: exec_command"
+    assert legacy_exec_frame["summary"] == "npm test"
+
+
 def test_rest_policy_endpoints_auth_validation_and_persistence() -> None:
     policy_path = Path(_policy_path_env())
     with TestClient(server_cloud.app) as client:

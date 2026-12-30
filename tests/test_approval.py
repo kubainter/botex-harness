@@ -13,6 +13,7 @@ from botex.approval import (
     ApprovalPolicy,
     PendingAction,
     POLICY_TOOL_MAP,
+    LOW_RISK_APPROVAL_TOOLS,
     TaskAbortedError,
     format_action_preview,
 )
@@ -107,6 +108,136 @@ def test_pending_action_to_dict_and_masking():
     assert d["status"] == "pending"
     assert secret_key not in d["preview"]
     assert "[REDACTED]" in d["preview"] or "***" in d["preview"] or "sk-or-" not in d["preview"]
+
+
+def test_pending_action_contract_risk_and_timeout():
+    patch = PendingAction(
+        action_id="act-patch",
+        task_id="task-contract",
+        tool_name="apply_patch",
+        params={"path": "app.py"},
+        preview="patch preview",
+        timeout_s=42.0,
+    ).to_dict()
+    command = PendingAction(
+        action_id="act-command",
+        task_id="task-contract",
+        tool_name="run_command",
+        params={"command": "pytest"},
+        preview="command preview",
+    ).to_dict()
+    read = PendingAction(
+        action_id="act-read",
+        task_id="task-contract",
+        tool_name="recall_memory",
+        params={},
+        preview="read preview",
+    ).to_dict()
+    unknown = PendingAction(
+        action_id="act-unknown",
+        task_id="task-contract",
+        tool_name="edge_delegate:custom-skill",
+        params={},
+        preview="custom preview",
+    ).to_dict()
+
+    assert patch["risk_level"] == "medium"
+    assert patch["timeout_s"] == 42.0
+    assert command["risk_level"] == "high"
+    assert read["risk_level"] == "low"
+    assert unknown["risk_level"] == "high"
+
+    for invalid_timeout in (0.0, -1.0, float("nan"), float("inf"), True, "12.5"):
+        direct = PendingAction(
+            action_id="act-direct-timeout",
+            task_id="task-contract",
+            tool_name="workspace_unfreeze",
+            params={},
+            preview="direct preview",
+            timeout_s=invalid_timeout,
+        ).to_dict()
+        assert direct["timeout_s"] is None
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "expected"),
+    [
+        ("run_command", "high"),
+        ("delete_file", "high"),
+        ("workspace_unfreeze", "high"),
+        ("apply_patch", "medium"),
+        ("create_file", "medium"),
+        ("read_url", "medium"),
+        ("edge_delegate:custom-skill", "high"),
+        ("totally_new_plugin_tool", "high"),
+        ("", "high"),
+        (None, "high"),
+    ],
+)
+def test_approval_risk_classifier_representative_tools(tool_name, expected):
+    action = PendingAction(
+        action_id="act-risk",
+        task_id="task-risk",
+        tool_name=tool_name,
+        params={},
+        preview="preview",
+    )
+    assert action.to_dict()["risk_level"] == expected
+
+
+def test_approval_risk_classifier_low_risk_tools():
+    assert LOW_RISK_APPROVAL_TOOLS
+    for tool_name in sorted(LOW_RISK_APPROVAL_TOOLS):
+        action = PendingAction(
+            action_id="act-low-risk",
+            task_id="task-risk",
+            tool_name=tool_name,
+            params={},
+            preview="preview",
+        )
+        assert action.to_dict()["risk_level"] == "low"
+
+
+def test_request_approval_serializes_enforced_timeout():
+    async def run():
+        mgr = ApprovalManager(default_policy=ApprovalPolicy.HIGH_RISK)
+        captured = []
+
+        def on_action(action: PendingAction):
+            captured.append(action)
+            mgr.resolve(action.action_id, approved=True)
+
+        mgr.add_listener(on_action)
+        try:
+            approved = await mgr.request_approval(
+                task_id="task-timeout",
+                tool_name="run_command",
+                params={"command": "pytest"},
+                timeout=12.5,
+            )
+            zero_timeout_approved = await mgr.request_approval(
+                task_id="task-timeout",
+                tool_name="run_command",
+                params={"command": "pytest"},
+                timeout=0.0,
+            )
+            negative_timeout_approved = await mgr.request_approval(
+                task_id="task-timeout",
+                tool_name="run_command",
+                params={"command": "pytest"},
+                timeout=-1.0,
+            )
+        finally:
+            mgr.remove_listener(on_action)
+
+        assert approved is True
+        assert zero_timeout_approved is True
+        assert negative_timeout_approved is True
+        assert captured[0].timeout_s == 12.5
+        assert captured[1].timeout_s is None
+        assert captured[2].timeout_s is None
+
+    asyncio.run(run())
 
 
 def test_format_action_preview():

@@ -384,12 +384,25 @@ def _broadcast_approval_request(action: PendingAction) -> None:
     # Zero Data Retention: mask secrets in approval preview and params (CWE-312)
     masked_action = mask_secrets_recursive(action.to_dict())
     action_id = str(masked_action.get("id") or masked_action.get("action_id") or "").strip()
-    tool_name = str(masked_action.get("tool") or masked_action.get("name") or "akcja").strip()
+    tool_name = str(
+        masked_action.get("tool_name")
+        or masked_action.get("tool")
+        or masked_action.get("name")
+        or "akcja"
+    ).strip()
+    params = masked_action.get("params") if isinstance(masked_action.get("params"), dict) else {}
+    summary_source = (
+        masked_action.get("description")
+        or masked_action.get("reason")
+        or masked_action.get("preview")
+        or (params.get("command") if tool_name in {"run_command", "exec_command"} else "")
+    )
+    summary = " ".join(str(summary_source or "").split())[:240]
     _emit_swarm_watch_to_edge(
         kind="approval_required",
         severity="action",
         title=f"Wymagane zatwierdzenie: {tool_name}",
-        summary=str(masked_action.get("reason") or masked_action.get("description") or ""),
+        summary=summary,
         deep_link_hash=f"#approvals?id={action_id}" if action_id else "#approvals",
         order_id=action_id,
     )

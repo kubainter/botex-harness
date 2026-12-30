@@ -45,6 +45,7 @@ const TOKEN = argVal('--token', 'botex-audit-token')
 const OPEN = args.includes('--open')
 const now = Date.now()
 const iso = (msAgo) => new Date(now - msAgo).toISOString()
+const epochS = (msAgo) => (now - msAgo) / 1000
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -302,57 +303,69 @@ const CURATOR_STATUS = {
 
 const APPROVALS = {
   pending_actions: [
-    { action_id: 'act_7f2e', tool_name: 'exec_command', risk_level: 'HIGH_RISK', params: { command: 'npm run build', cwd: 'web' }, preview_diff: '', timeout_s: 120, created_at: now - 600e3, task_id: 'task_9f2c', description: 'Build PWA after UX fixes', status: 'pending' },
+    {
+      action_id: 'act_7f2e',
+      tool_name: 'run_command',
+      risk_level: 'high',
+      params: { command: 'npm run build', cwd: 'web' },
+      preview: 'EXEC Command: npm run build',
+      timeout_s: 120,
+      created_at: epochS(600e3),
+      task_id: 'task_9f2c',
+      status: 'pending',
+    },
     {
       action_id: 'act_diff_heavy_mobile_wrapping',
-      tool_name: 'patch_file',
-      risk_level: 'MUTATIONS',
-      params: { path: 'web/src/views/ChannelsView.vue', patch_format: 'unified_diff', reason: 'Wrap long arena diagnostics without horizontal scrolling' },
-      preview_diff: [
-        '--- a/web/src/views/ChannelsView.vue',
-        '+++ b/web/src/views/ChannelsView.vue',
-        '@@ -118,7 +118,12 @@',
-        '-  <div class="arena-banner whitespace-nowrap overflow-visible">',
-        '-    {{ arena.stop_reason }} {{ arena.last_error }} {{ arena.participants.join(\'\') }}',
-        '+  <div class="arena-banner min-w-0 whitespace-normal break-words overflow-hidden">',
-        '+    <span class="block max-w-full break-words">{{ arena.stop_reason }}</span>',
-        '+    <span class="block max-w-full break-all font-mono text-[11px]">{{ arena.last_error }}</span>',
-        '+    <span class="flex flex-wrap gap-1">{{ arena.participants.join(\', \') }}</span>',
-        '   </div>',
-        '+  <!-- ' + 'very-long-mobile-arena-diagnostic-token-'.repeat(5) + ' -->',
+      tool_name: 'apply_patch',
+      risk_level: 'medium',
+      params: {
+        path: 'web/src/views/ChannelsView.vue',
+        search_block: '  <div class="arena-banner whitespace-nowrap overflow-visible">\n    {{ arena.stop_reason }} {{ arena.last_error }} {{ arena.participants.join(\'\') }}\n  </div>',
+        replace_block: '  <div class="arena-banner min-w-0 whitespace-normal break-words overflow-hidden">\n    <span class="block max-w-full break-words">{{ arena.stop_reason }}</span>\n    <span class="block max-w-full break-all font-mono text-[11px]">{{ arena.last_error }}</span>\n    <span class="flex flex-wrap gap-1">{{ arena.participants.join(\', \') }}</span>\n  </div>\n  <!-- ' + 'very-long-mobile-arena-diagnostic-token-'.repeat(5) + ' -->',
+      },
+      preview: [
+        'File: web/src/views/ChannelsView.vue',
+        '--- Search Block ---',
+        '-   <div class="arena-banner whitespace-nowrap overflow-visible">',
+        '-     {{ arena.stop_reason }} {{ arena.last_error }} {{ arena.participants.join(\'\') }}',
+        '-   </div>',
+        '+++ Replace Block +++',
+        '+   <div class="arena-banner min-w-0 whitespace-normal break-words overflow-hidden">',
+        '+     <span class="block max-w-full break-words">{{ arena.stop_reason }}</span>',
+        '+     <span class="block max-w-full break-all font-mono text-[11px]">{{ arena.last_error }}</span>',
+        '+     <span class="flex flex-wrap gap-1">{{ arena.participants.join(\', \') }}</span>',
+        '+   </div>',
+        '+   <!-- ' + 'very-long-mobile-arena-diagnostic-token-'.repeat(5) + ' -->',
       ].join('\n'),
       timeout_s: 300,
-      created_at: now - 310e3,
+      created_at: epochS(310e3),
       task_id: 'task_8e1b',
-      description: 'Patch channel arena banner wrapping for narrow mobile viewports',
       status: 'pending',
     },
     {
       action_id: 'act_long_command',
-      tool_name: 'exec_command',
-      risk_level: 'HIGH_RISK',
+      tool_name: 'run_command',
+      risk_level: 'high',
       params: {
         command: 'pnpm --filter botex-control-pwa exec vite build --mode production --sourcemap false --logLevel info && node scripts/verify-mobile-artifacts.mjs --artifact pwa-mobile-stress-' + 'x'.repeat(118),
         cwd: 'web',
         env: { CI: 'true', MOCK_SCENARIO: 'mobile-stress' },
       },
-      preview_diff: '',
+      preview: 'EXEC Command: pnpm --filter botex-control-pwa exec vite build --mode production --sourcemap false --logLevel info && node scripts/verify-mobile-artifacts.mjs --artifact pwa-mobile-stress-' + 'x'.repeat(118),
       timeout_s: 900,
-      created_at: now - 145e3,
+      created_at: epochS(145e3),
       task_id: 'task_verify_mobile_stress',
-      description: 'Run production build and verify artifacts after mock mobile-stress expansion',
       status: 'pending',
     },
     {
       action_id: 'act_safe_recall',
-      tool_name: 'memory_search',
-      risk_level: 'SAFE',
+      tool_name: 'recall_memory',
+      risk_level: 'low',
       params: { query: 'mobile stress approvals long unbroken token', scope: 'all', limit: 10 },
-      preview_diff: '',
+      preview: "Tool: recall_memory with params: {'query': 'mobile stress approvals long unbroken token', 'scope': 'all', 'limit': 10}",
       timeout_s: 30,
-      created_at: now - 90e3,
+      created_at: epochS(90e3),
       task_id: 'task_a3f7',
-      description: 'Read-only recall before updating the audit handoff',
       status: 'pending',
     },
   ],
@@ -487,7 +500,6 @@ const PLUGIN_INDEX_MARKDOWN = {
 
 // --- Tasks & WorkOrders -----------------------------------------------------
 // Shapes mirror the real backend exactly: tasks carry epoch SECONDS, orders carry ISO strings.
-const epochS = (msAgo) => (now - msAgo) / 1000
 
 const TASK_ROWS = [
   { task_id: 'task_a3f7', status: 'QUEUED', created_at: epochS(120e3), finished_at: null },
@@ -710,10 +722,10 @@ const WATCH_POLICY = {
 // SECONDS (floats, time.time()), harnesses/workspaces carry ISO strings.
 
 const EDGE_DEVICES = [
-  { device_id: 'desktop-dev-win', workspace_id: 'ws_harness', jti: 'jti_a1', healthy: true, can_delegate: true, connected_at: epochS(3 * 3600e3), last_seen_at: epochS(15e3), pending_calls: 2, protocol_version: '1.4', client_version: 'botex-edge/2.2.5 win64', capabilities: { allow_exec: true, allow_destructive: false, harness_spawn: true, max_output_bytes: 65536, allowed_tools: ['exec_command', 'read_file', 'patch_file'], delegation: { enabled: true, skills: [{ name: 'build-resolver', sha256: 'ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12', read_only: false, description: 'Resolve build failures using local diagnostics' }, { name: 'mobile-overflow-scan', sha256: 'aa11bb22cc33dd44ee55ff6677889900aa11bb22cc33dd44ee55ff6677889900', read_only: true, description: 'Read-only mobile overflow inventory' }] } } },
-  { device_id: 'oracle-vps-1', workspace_id: 'ws_swarm', jti: 'jti_b2', healthy: true, can_delegate: false, connected_at: epochS(26 * 3600e3), last_seen_at: epochS(45e3), pending_calls: 0, protocol_version: '1.4', client_version: 'botex-edge/2.2.5 linux', capabilities: { allow_exec: true, allow_destructive: false, harness_spawn: true, max_output_bytes: 65536, allowed_tools: ['exec_command'], delegation: { enabled: false, skills: [] } } },
+  { device_id: 'desktop-dev-win', workspace_id: 'ws_harness', jti: 'jti_a1', healthy: true, can_delegate: true, connected_at: epochS(3 * 3600e3), last_seen_at: epochS(15e3), pending_calls: 2, protocol_version: '1.4', client_version: 'botex-edge/2.2.5 win64', capabilities: { allow_exec: true, allow_destructive: false, harness_spawn: true, max_output_bytes: 65536, allowed_tools: ['run_command', 'read_file', 'apply_patch'], delegation: { enabled: true, skills: [{ name: 'build-resolver', sha256: 'ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12', read_only: false, description: 'Resolve build failures using local diagnostics' }, { name: 'mobile-overflow-scan', sha256: 'aa11bb22cc33dd44ee55ff6677889900aa11bb22cc33dd44ee55ff6677889900', read_only: true, description: 'Read-only mobile overflow inventory' }] } } },
+  { device_id: 'oracle-vps-1', workspace_id: 'ws_swarm', jti: 'jti_b2', healthy: true, can_delegate: false, connected_at: epochS(26 * 3600e3), last_seen_at: epochS(45e3), pending_calls: 0, protocol_version: '1.4', client_version: 'botex-edge/2.2.5 linux', capabilities: { allow_exec: true, allow_destructive: false, harness_spawn: true, max_output_bytes: 65536, allowed_tools: ['run_command'], delegation: { enabled: false, skills: [] } } },
   { device_id: 'laptop-dev-roam', workspace_id: 'ws_harness', jti: 'jti_c3', healthy: false, can_delegate: false, connected_at: epochS(4 * 86400e3), last_seen_at: epochS(4 * 86400e3 + 3600e3), pending_calls: 0, protocol_version: '1.3', client_version: 'botex-edge/2.2.3 win64', capabilities: { allow_exec: false, allow_destructive: false, harness_spawn: false, max_output_bytes: 16384, allowed_tools: [], delegation: { enabled: false, skills: [] } } },
-  { device_id: 'desktop-field-test-extremely-long-device-identifier-for-mobile-card-wrapping-audit-001', workspace_id: 'ws_ultra_long_mobile_stress_workspace_identifier_without_spaces_2026_12', jti: 'jti_d4', healthy: true, can_delegate: true, connected_at: epochS(26 * 3600e3), last_seen_at: epochS(8e3), pending_calls: 7, protocol_version: '1.4', client_version: 'botex-edge/2.3.0-rc1 win64', capabilities: { allow_exec: true, allow_destructive: false, harness_spawn: true, max_output_bytes: 65536, allowed_tools: ['exec_command', 'read_file', 'patch_file', 'memory_search'], delegation: { enabled: true, skills: [{ name: 'mobile-overflow-scan', sha256: 'aa11bb22cc33dd44ee55ff6677889900aa11bb22cc33dd44ee55ff6677889900', read_only: true, description: 'Read-only mobile overflow inventory' }] } } },
+  { device_id: 'desktop-field-test-extremely-long-device-identifier-for-mobile-card-wrapping-audit-001', workspace_id: 'ws_ultra_long_mobile_stress_workspace_identifier_without_spaces_2026_12', jti: 'jti_d4', healthy: true, can_delegate: true, connected_at: epochS(26 * 3600e3), last_seen_at: epochS(8e3), pending_calls: 7, protocol_version: '1.4', client_version: 'botex-edge/2.3.0-rc1 win64', capabilities: { allow_exec: true, allow_destructive: false, harness_spawn: true, max_output_bytes: 65536, allowed_tools: ['run_command', 'read_file', 'apply_patch'], delegation: { enabled: true, skills: [{ name: 'mobile-overflow-scan', sha256: 'aa11bb22cc33dd44ee55ff6677889900aa11bb22cc33dd44ee55ff6677889900', read_only: true, description: 'Read-only mobile overflow inventory' }] } } },
 ]
 
 const HOST_WORKSPACES = {
@@ -1806,14 +1818,13 @@ function route(method, pathname, query, body, res, headers = {}) {
     if (approvalRequired) {
       const action = {
         action_id: 'act_' + randomUUID().slice(0, 8),
-        tool_name: 'edge_delegate',
-        risk_level: 'HIGH_RISK',
+        tool_name: `edge_delegate:${skillName}`,
+        risk_level: 'high',
         params: { device_id: device.device_id, workspace_id: device.workspace_id, skill: skillName, sha256: skillMeta.sha256, params: detail.request.params },
-        preview_diff: '',
+        preview: `Remote Skill: ${skillName}\nDevice: ${device.device_id} (${device.workspace_id})\nDigest: ${String(skillMeta.sha256).slice(0, 16)}...\nParams: ${JSON.stringify(detail.request.params)}`,
         timeout_s: 300,
         created_at: Date.now() / 1000,
         task_id: taskId,
-        description: `Approve digest-pinned delegation of '${skillName}' to ${device.device_id}`,
         status: 'pending',
       }
       APPROVALS.pending_actions.unshift(action)
@@ -2465,8 +2476,8 @@ function mockChatFrames(body = {}) {
     { type: 'reasoning_chunk', chunk: 'Tryb audytowy — pomijam realne wywołanie modelu i sprawdzam, czy UI poprawnie renderuje deterministyczny strumień.' },
     { type: 'content_chunk', delta: reply.slice(0, 48) },
     { type: 'content_chunk', delta: reply.slice(48, 140) },
-    { type: 'tool_call_start', name: 'memory_search' },
-    { type: 'tool_result', name: 'memory_search', result: '3 trafienia w fixture memory (mock)' },
+    { type: 'tool_call_start', name: 'search_memory' },
+    { type: 'tool_result', name: 'search_memory', result: '3 trafienia w fixture memory (mock)' },
     ...reply.slice(140).match(/[\s\S]{1,70}/g).map((delta) => ({ type: 'content_chunk', delta })),
     { type: 'done', finish_reason: 'stop', usage: { prompt_tokens: 420, completion_tokens: 156, total_tokens: 576 }, content: reply },
   ]
@@ -2583,14 +2594,14 @@ function emitRealtime(body) {
       ? body.action
       : {
           action_id: 'act_' + randomUUID().slice(0, 8),
-          tool_name: body.tool_name || 'exec_command',
-          risk_level: 'HIGH_RISK',
+          tool_name: body.tool_name || 'run_command',
+          risk_level: 'high',
           params: { command: body.command || 'npm test' },
-          preview_diff: '',
+          preview: `EXEC Command: ${body.command || 'npm test'}`,
           timeout_s: 300,
           created_at: Date.now() / 1000,
           task_id: body.task_id || 'task_8e1b',
-          description: body.description || 'Uruchomienie testów (mock)',
+          status: 'pending',
         }
     APPROVALS.pending_actions.push(action)
     APPROVALS.count = APPROVALS.pending_actions.length

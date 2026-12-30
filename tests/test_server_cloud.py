@@ -1271,6 +1271,75 @@ def test_approval_decision_not_found(client):
     assert resp.status_code == 404
 
 
+def test_approvals_contract_canonical_preview_risk_timeout_and_masking(client):
+    """GET /api/approvals exposes the canonical operator decision contract."""
+    secret_key = "sk-or-v1-abcdef1234567890abcdef1234567890"
+    patch_id = "act_contract_patch"
+    command_id = "act_contract_command"
+    patch_preview = (
+        "File: src/example.py\n"
+        "--- Search Block ---\n"
+        f"- token = '{secret_key}'\n"
+        "+++ Replace Block +++\n"
+        "+ token = os.environ['TOKEN']\n"
+    )
+    actions = [
+        PendingAction(
+            action_id=patch_id,
+            task_id="task_contract",
+            tool_name="apply_patch",
+            params={
+                "path": "src/example.py",
+                "search_block": f"token = '{secret_key}'",
+                "replace_block": "token = os.environ['TOKEN']",
+            },
+            preview=patch_preview,
+            timeout_s=42.0,
+            _future=None,
+        ),
+        PendingAction(
+            action_id=command_id,
+            task_id="task_contract",
+            tool_name="run_command",
+            params={"command": f"echo {secret_key}"},
+            preview=f"EXEC Command: echo {secret_key}",
+            timeout_s=90.0,
+            _future=None,
+        ),
+    ]
+    for action in actions:
+        default_approval_manager._actions[action.action_id] = action
+
+    try:
+        resp = client.get("/api/approvals?task_id=task_contract")
+        assert resp.status_code == 200
+        rows = resp.json()["pending_actions"]
+        by_id = {row["action_id"]: row for row in rows}
+        assert patch_id in by_id
+        assert command_id in by_id
+        required_keys = {
+            "action_id",
+            "task_id",
+            "tool_name",
+            "params",
+            "preview",
+            "risk_level",
+            "timeout_s",
+            "created_at",
+            "status",
+        }
+        assert required_keys <= set(by_id[patch_id])
+        assert by_id[patch_id]["risk_level"] == "medium"
+        assert by_id[command_id]["risk_level"] == "high"
+        assert by_id[patch_id]["timeout_s"] == 42.0
+        assert "--- Search Block ---" in by_id[patch_id]["preview"]
+        assert "+++ Replace Block +++" in by_id[patch_id]["preview"]
+        assert secret_key not in resp.text
+    finally:
+        default_approval_manager._actions.pop(patch_id, None)
+        default_approval_manager._actions.pop(command_id, None)
+
+
 # ---------------------------------------------------------------------------
 # 6. Memory Vault Operations
 # ---------------------------------------------------------------------------
