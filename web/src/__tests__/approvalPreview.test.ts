@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { approvalPreviewText, patchPreviewForAction, plainPreviewForAction } from '../utils/approvalPreview'
+import { approvalPreviewText, isPatchPreviewTool, patchPreviewForAction, plainPreviewForAction } from '../utils/approvalPreview'
 import { normalizeApprovalRisk } from '../utils/approvalRisk'
 
 const patchPreview = [
@@ -21,6 +21,22 @@ describe('approval preview contract', () => {
   it('tolerates preview_diff only as a legacy fallback', () => {
     const legacy = { tool_name: 'apply_patch', params: {}, preview_diff: patchPreview }
     expect(approvalPreviewText(legacy)).toBe(patchPreview)
+  })
+
+  it('prefers canonical preview when both preview fields are present', () => {
+    const action = {
+      tool_name: 'apply_patch',
+      params: {},
+      preview: 'canonical preview',
+      preview_diff: 'legacy preview'
+    }
+    expect(approvalPreviewText(action)).toBe('canonical preview')
+  })
+
+  it('normalizes patch tool names before selecting diff rendering', () => {
+    expect(isPatchPreviewTool(' APPLY_PATCH ')).toBe(true)
+    expect(isPatchPreviewTool('run_command')).toBe(false)
+    expect(isPatchPreviewTool(undefined)).toBe(false)
   })
 
   it('does not render exec command previews as diffs', () => {

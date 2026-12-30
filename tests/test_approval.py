@@ -147,6 +147,17 @@ def test_pending_action_contract_risk_and_timeout():
     assert read["risk_level"] == "low"
     assert unknown["risk_level"] == "high"
 
+    for invalid_timeout in (0.0, -1.0, float("nan"), float("inf"), True):
+        direct = PendingAction(
+            action_id="act-direct-timeout",
+            task_id="task-contract",
+            tool_name="workspace_unfreeze",
+            params={},
+            preview="direct preview",
+            timeout_s=invalid_timeout,
+        ).to_dict()
+        assert direct["timeout_s"] is None
+
 
 @pytest.mark.parametrize(
     ("tool_name", "expected"),

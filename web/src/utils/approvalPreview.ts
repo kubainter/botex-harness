@@ -6,7 +6,7 @@ export type ApprovalPreviewAction = Pick<PendingAction, 'tool_name' | 'params' |
 export function approvalPreviewText(action: ApprovalPreviewAction): string {
   const legacy = typeof action.preview_diff === 'string' ? action.preview_diff : ''
   const canonical = typeof action.preview === 'string' ? action.preview : ''
-  return legacy || canonical
+  return canonical || legacy
 }
 
 /** Only apply_patch previews use the backend's pseudo-diff search/replace format. */

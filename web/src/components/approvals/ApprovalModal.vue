@@ -64,7 +64,7 @@ const metadataRows = computed(() => {
   if (typeof action.status === 'string' && action.status.trim()) {
     rows.push({ label: t('approvals.meta.status'), value: action.status })
   }
-  if (typeof action.timeout_s === 'number' && Number.isFinite(action.timeout_s)) {
+  if (typeof action.timeout_s === 'number' && Number.isFinite(action.timeout_s) && action.timeout_s > 0) {
     rows.push({ label: t('approvals.meta.timeout'), value: `${action.timeout_s} s` })
   }
   return rows

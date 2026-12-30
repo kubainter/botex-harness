@@ -118,6 +118,28 @@ describe('Approvals Inspect flow and deep links', () => {
     expect(dialog!.textContent).toContain('42 s')
   })
 
+  it('omits absent or non-positive optional metadata from the modal', async () => {
+    const action = approvalAction('act_invalid_metadata', {
+      created_at: Number.NaN,
+      timeout_s: 0
+    })
+    const { host } = mountHarness([action])
+    await flush()
+
+    const inspectButton = Array.from(host.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Inspect'
+    ) as HTMLButtonElement | undefined
+    inspectButton!.click()
+    await flush()
+
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog).toBeTruthy()
+    expect(dialog!.textContent).toContain('Status')
+    expect(dialog!.textContent).not.toContain('Created')
+    expect(dialog!.textContent).not.toContain('Timeout')
+    expect(dialog!.textContent).not.toContain('0 s')
+  })
+
   it('opens a valid approval deep link after fetch without changing the hash', async () => {
     window.location.hash = '#approvals?id=act_deep'
     const { store } = mountHarness([approvalAction('act_deep')])
@@ -125,6 +147,15 @@ describe('Approvals Inspect flow and deep links', () => {
 
     expect(store.activeModalAction?.action_id).toBe('act_deep')
     expect(window.location.hash).toBe('#approvals?id=act_deep')
+  })
+
+  it('ignores a valid deep-link id when no matching pending action exists', async () => {
+    window.location.hash = '#approvals?id=act_missing'
+    const { store } = mountHarness([approvalAction('act_present')])
+    await flush()
+
+    expect(store.activeModalAction).toBeNull()
+    expect(window.location.hash).toBe('#approvals?id=act_missing')
   })
 
   it('responds to hashchange while mounted and silently ignores invalid ids', async () => {

@@ -654,6 +654,27 @@ def test_broadcast_approval_request_emits_masked_watch_event(monkeypatch) -> Non
     assert _SK not in json.dumps(frame)
 
 
+@pytest.mark.parametrize("legacy_field", ["description", "reason"])
+def test_broadcast_approval_request_legacy_summary_fallbacks(monkeypatch, legacy_field) -> None:
+    (dev,) = _emit_setup(monkeypatch, [_FakeEdgeSession("dev1")])
+    action = SimpleNamespace(
+        to_dict=lambda: {
+            "action_id": f"act_{legacy_field}",
+            "tool_name": "run_command",
+            legacy_field: f"legacy summary with {_SK}",
+        }
+    )
+
+    async def _run() -> None:
+        server_cloud._broadcast_approval_request(action)
+
+    asyncio.run(_run())
+
+    frame = dev.frames[0][0]
+    assert frame["summary"] == "legacy summary with [REDACTED]"
+    assert _SK not in json.dumps(frame)
+
+
 def test_broadcast_approval_request_uses_real_contract_keys_and_bounded_summary(
     monkeypatch,
 ) -> None:

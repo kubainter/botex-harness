@@ -11,6 +11,7 @@ and task cancellation (Abort Task).
 
 import asyncio
 import inspect
+import math
 import threading
 import time
 import uuid
@@ -120,6 +121,14 @@ class PendingAction:
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to JSON-serializable dictionary with masked secrets."""
+        timeout_s = self.timeout_s
+        if (
+            not isinstance(timeout_s, (int, float))
+            or isinstance(timeout_s, bool)
+            or not math.isfinite(timeout_s)
+            or timeout_s <= 0
+        ):
+            timeout_s = None
         return {
             "action_id": self.action_id,
             "task_id": self.task_id,
@@ -127,7 +136,7 @@ class PendingAction:
             "params": self.params,
             "preview": mask_secrets(self.preview),
             "risk_level": _classify_action_risk(self.tool_name),
-            "timeout_s": self.timeout_s,
+            "timeout_s": timeout_s,
             "created_at": self.created_at,
             "status": self.status.value,
             "decision_reason": mask_secrets(self.decision_reason),
