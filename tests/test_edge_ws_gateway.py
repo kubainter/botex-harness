@@ -31,6 +31,8 @@ from botex.state import InFlightTaskState, save_inflight_checkpoint
 def _isolated_cloud_state(monkeypatch, tmp_path: Path):
     monkeypatch.delenv("BOTEX_ACCESS_TOKEN", raising=False)
     monkeypatch.delenv("BOTEX_ACCESS_TOKEN_HASH", raising=False)
+    monkeypatch.delenv("BOTEX_AGENT_TOKEN", raising=False)
+    monkeypatch.delenv("BOTEX_AGENT_TOKEN_HASH", raising=False)
     monkeypatch.delenv("BOTEX_STRICT_AUTH", raising=False)
     monkeypatch.setenv("BOTEX_GATEWAY_RPM", "240")
     _GATEWAY_RATE_LIMITER.reset()
@@ -72,6 +74,152 @@ def test_edge_token_lifecycle_rest_endpoints(_isolated_cloud_state):
         assert revoked["ok"] is True
         assert revoked["revoked"] is True
         assert revoked["existed"] is True
+
+
+def test_edge_token_issue_rejects_agent_bearer(_isolated_cloud_state, monkeypatch):
+    _, store = _isolated_cloud_state
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "operator-test-token")
+    monkeypatch.setenv("BOTEX_AGENT_TOKEN", "agent-test-token")
+
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/edge/tokens",
+            headers={"Authorization": "Bearer agent-test-token"},
+            json={"device_id": "win11-dev", "workspace_id": "harness"},
+        )
+
+    assert res.status_code == 403
+    assert store.list_tokens(include_revoked=True) == []
+
+
+def test_edge_token_upgrade_rejects_agent_bearer_before_side_effects(
+    _isolated_cloud_state, monkeypatch
+):
+    _, store = _isolated_cloud_state
+    _, initial = store.issue_token("dev-agent", "ws-agent")
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "operator-test-token")
+    monkeypatch.setenv("BOTEX_AGENT_TOKEN", "agent-test-token")
+
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/edge/tokens/upgrade",
+            headers={"Authorization": "Bearer agent-test-token"},
+            json={
+                "device_id": "dev-agent",
+                "workspace_id": "ws-agent",
+                "replace_jti": initial.jti,
+            },
+        )
+
+    assert res.status_code == 403
+    rows = store.list_tokens(include_revoked=True)
+    assert len(rows) == 1
+    assert rows[0]["jti"] == initial.jti
+    assert rows[0]["revoked"] is False
+
+
+def test_edge_token_list_rejects_agent_bearer(_isolated_cloud_state, monkeypatch):
+    _, store = _isolated_cloud_state
+    store.issue_token("dev-agent", "ws-agent")
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "operator-test-token")
+    monkeypatch.setenv("BOTEX_AGENT_TOKEN", "agent-test-token")
+
+    with TestClient(app) as client:
+        res = client.get(
+            "/api/edge/tokens",
+            headers={"Authorization": "Bearer agent-test-token"},
+        )
+
+    assert res.status_code == 403
+
+
+def test_edge_token_revoke_rejects_agent_bearer_before_side_effects(
+    _isolated_cloud_state, monkeypatch
+):
+    _, store = _isolated_cloud_state
+    _, initial = store.issue_token("dev-agent", "ws-agent")
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "operator-test-token")
+    monkeypatch.setenv("BOTEX_AGENT_TOKEN", "agent-test-token")
+
+    with TestClient(app) as client:
+        res = client.delete(
+            f"/api/edge/tokens/{initial.jti}",
+            headers={"Authorization": "Bearer agent-test-token"},
+        )
+
+    assert res.status_code == 403
+    rows = store.list_tokens(include_revoked=True)
+    assert len(rows) == 1
+    assert rows[0]["jti"] == initial.jti
+    assert rows[0]["revoked"] is False
+
+
+def test_edge_token_lifecycle_operator_bearer_succeeds_with_auth_configured(
+    _isolated_cloud_state, monkeypatch
+):
+    _, store = _isolated_cloud_state
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "operator-test-token")
+    monkeypatch.setenv("BOTEX_AGENT_TOKEN", "agent-test-token")
+    headers = {"Authorization": "Bearer operator-test-token"}
+
+    with TestClient(app) as client:
+        issue_res = client.post(
+            "/api/edge/tokens",
+            headers=headers,
+            json={"device_id": "dev-ops", "workspace_id": "ws-ops"},
+        )
+        assert issue_res.status_code == 201
+        issued = issue_res.json()
+        old_jti = issued["record"]["jti"]
+
+        list_res = client.get("/api/edge/tokens", headers=headers)
+        assert list_res.status_code == 200
+        assert [row["jti"] for row in list_res.json()["tokens"]] == [old_jti]
+
+        upgrade_res = client.post(
+            "/api/edge/tokens/upgrade",
+            headers=headers,
+            json={
+                "device_id": "dev-ops",
+                "workspace_id": "ws-ops",
+                "replace_jti": old_jti,
+            },
+        )
+        assert upgrade_res.status_code == 200
+        upgraded = upgrade_res.json()
+        new_jti = upgraded["record"]["jti"]
+        assert old_jti in upgraded["revoked_jtis"]
+        assert "delegate_local:ws-ops" in upgraded["record"]["scopes"]
+        assert all(scope.endswith(":ws-ops") for scope in upgraded["record"]["scopes"])
+
+        revoke_res = client.delete(f"/api/edge/tokens/{new_jti}", headers=headers)
+        assert revoke_res.status_code == 200
+        assert revoke_res.json()["existed"] is True
+
+    rows = {row["jti"]: row for row in store.list_tokens(include_revoked=True)}
+    assert rows[old_jti]["revoked"] is True
+    assert rows[new_jti]["revoked"] is True
+
+
+def test_edge_token_lifecycle_rejects_operator_bearer_with_agent_provenance(
+    _isolated_cloud_state, monkeypatch
+):
+    _, store = _isolated_cloud_state
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "operator-test-token")
+    monkeypatch.setenv("BOTEX_AGENT_TOKEN", "agent-test-token")
+
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/edge/tokens",
+            headers={
+                "Authorization": "Bearer operator-test-token",
+                "x-agent-id": "devin",
+            },
+            json={"device_id": "win11-dev", "workspace_id": "harness"},
+        )
+
+    assert res.status_code == 403
+    assert store.list_tokens(include_revoked=True) == []
 
 
 def test_edge_ws_auth_rejects_bad_token_and_scope(_isolated_cloud_state):
