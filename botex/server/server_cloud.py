@@ -77,7 +77,13 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 import server as botex_server
 from botex.analytics import aggregate_stats, load_analytics
-from botex.approval import PendingAction, TaskAbortedError, default_approval_manager
+from botex.approval import (
+    PendingAction,
+    TaskAbortedError,
+    _mask_edge_enrollment_text,
+    default_approval_manager,
+    format_action_preview,
+)
 from botex.catalog import (
     DEFAULT_TTL_HOURS,
     get_consolidated_models,
@@ -110,8 +116,10 @@ from botex.core.bot_router import (
 from botex.core.capability_preflight import preflight_result_payload, preflight_task_capabilities
 from botex.core.context_guard import read_scratchpad
 from botex.core.device_tokens import (
+    _VALID_SCOPE_PREFIXES,
     DeviceTokenRecord,
     DeviceTokenStore,
+    _normalize_scope,
     default_device_token_store,
 )
 from botex.core.review_preflight import preflight_review_scope, review_preflight_payload
@@ -666,6 +674,15 @@ class EdgeTokenUpgradeRequest(BaseModel):
     scopes: Optional[List[str]] = None
     ttl_s: Optional[int] = None
     label: str = "Workstation"
+
+
+class EdgeEnrollRequest(BaseModel):
+    device_id: str
+    workspace_id: str
+    scopes: Optional[List[str]] = None
+    ttl_s: Optional[int] = None
+    label: str = ""
+    reason: str = ""
 
 
 class EdgeDelegateRequest(BaseModel):
@@ -1962,6 +1979,7 @@ async def _base_lifespan(app: FastAPI):
     finally:
         register_edge_executor_resolver(None)
         register_edge_workspace_registry(None)
+        await _cancel_edge_enroll_workers()
         if not warmup_task.done():
             try:
                 # Allow a short grace period for in-flight tasks to finish safely
@@ -8739,6 +8757,443 @@ async def vision_inspect_endpoint(body: VisionInspectRequest) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Edge Bridge: Device Tokens & Outbound Compressed WSS Tunnel
 # ---------------------------------------------------------------------------
+
+
+def _edge_enroll_env_float(name: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+    return value if math.isfinite(value) else default
+
+
+_EDGE_ENROLL_TIMEOUT_S = _edge_enroll_env_float("BOTEX_EDGE_ENROLL_TIMEOUT_S", 43200.0)
+_EDGE_ENROLL_RETRIEVAL_WINDOW_S = _edge_enroll_env_float(
+    "BOTEX_EDGE_ENROLL_RETRIEVAL_WINDOW_S", 900.0
+)
+_EDGE_ENROLL_MAX_TIMEOUT_S = 72 * 3600.0
+_EDGE_ENROLL_MAX_RETRIEVAL_WINDOW_S = 3600.0
+_EDGE_ENROLL_MAX_TTL_S = 30 * 24 * 3600
+_EDGE_ENROLL_MAX_PENDING_PER_PRINCIPAL = 5
+_EDGE_ENROLL_SCOPE_KINDS: Dict[str, str] = {kind: kind for kind in _VALID_SCOPE_PREFIXES}
+
+
+def _bounded_positive_float(value: Any, default: float, maximum: float) -> float:
+    if isinstance(value, bool):
+        return min(default, maximum)
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = default
+    if not math.isfinite(number) or number <= 0:
+        number = default
+    return min(number, maximum)
+
+
+def _edge_enroll_timeout_s() -> float:
+    return _bounded_positive_float(_EDGE_ENROLL_TIMEOUT_S, 43200.0, _EDGE_ENROLL_MAX_TIMEOUT_S)
+
+
+def _edge_enroll_retrieval_window_s() -> float:
+    return _bounded_positive_float(
+        _EDGE_ENROLL_RETRIEVAL_WINDOW_S, 900.0, _EDGE_ENROLL_MAX_RETRIEVAL_WINDOW_S
+    )
+
+
+# Enrollment mirrors the approval registry's in-memory semantics: after a restart the
+# designed recovery is a fresh operator-approved request, never persistence of raw tokens.
+_ENROLL_REQUESTS_LOCK = threading.RLock()
+_ENROLL_REQUESTS: Dict[str, Dict[str, Any]] = {}
+_EDGE_ENROLL_WORKER_TASKS: set[asyncio.Task[Any]] = set()
+_EDGE_ENROLL_LOCAL_REQUESTER_KEY = hashlib.sha256(b"botex-edge-enroll-local-requester").hexdigest()
+
+
+def _presented_bearer_credential(request: Request) -> str:
+    auth_header = request.headers.get("authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return ""
+    return auth_header[7:].strip()
+
+
+def _edge_enroll_requester_key(request: Request) -> str:
+    credential = _presented_bearer_credential(request)
+    if not credential:
+        return _EDGE_ENROLL_LOCAL_REQUESTER_KEY
+    return hashlib.sha256(credential.encode("utf-8")).hexdigest()
+
+
+def _validate_enroll_request(body: EdgeEnrollRequest) -> Dict[str, Any]:
+    clean_dev = sanitize_identifier(str(body.device_id or ""))
+    clean_ws = sanitize_identifier(str(body.workspace_id or ""))
+    if (
+        not clean_dev
+        or clean_dev != str(body.device_id or "").strip()
+        or not clean_ws
+        or clean_ws != str(body.workspace_id or "").strip()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid device_id or workspace_id format.",
+        )
+
+    if body.scopes is None:
+        effective_scopes = [f"task_pull:{clean_ws}", f"result_push:{clean_ws}"]
+    else:
+        if not body.scopes:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="At least one device token scope is required.",
+            )
+        effective_scopes = []
+        for scope_entry in body.scopes:
+            scope_text = str(scope_entry or "").strip()
+            if ":" not in scope_text:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid device token scope format.",
+                )
+            raw_kind, raw_workspace = scope_text.split(":", 1)
+            scope_kind = _EDGE_ENROLL_SCOPE_KINDS.get(raw_kind.strip())
+            scope_workspace = raw_workspace.strip()
+            if (
+                scope_kind is None
+                or not scope_workspace
+                or "*" in scope_workspace
+                or scope_workspace != clean_ws
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Token scopes must be valid and bind strictly to workspace_id.",
+                )
+            canonical_scope = f"{scope_kind}:{clean_ws}"
+            if _normalize_scope(scope_text) != canonical_scope:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid device token scope format.",
+                )
+            if canonical_scope not in effective_scopes:
+                effective_scopes.append(canonical_scope)
+
+    ttl_raw = body.ttl_s if body.ttl_s is not None else _EDGE_ENROLL_MAX_TTL_S
+    if isinstance(ttl_raw, bool):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid ttl_s value.",
+        )
+    try:
+        ttl_int = int(ttl_raw)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid ttl_s value.",
+        ) from exc
+    ttl_val = min(max(ttl_int, 300), _EDGE_ENROLL_MAX_TTL_S)
+
+    return {
+        "device_id": clean_dev,
+        "workspace_id": clean_ws,
+        "scopes": effective_scopes,
+        "ttl_s": ttl_val,
+        "label": _mask_edge_enrollment_text(coerce_text(body.label or ""), 120),
+        "reason": _mask_edge_enrollment_text(coerce_text(body.reason or ""), 500),
+    }
+
+
+def _spawn_edge_enroll_task(coro: Any) -> asyncio.Task[Any]:
+    task = _spawn_bg_task(coro)
+    _EDGE_ENROLL_WORKER_TASKS.add(task)
+    task.add_done_callback(_EDGE_ENROLL_WORKER_TASKS.discard)
+    return task
+
+
+def _spawn_edge_enroll_worker(enrollment_id: str) -> asyncio.Task[Any]:
+    return _spawn_edge_enroll_task(_run_edge_enroll_worker(enrollment_id))
+
+
+async def _expire_edge_enroll_token_slot(enrollment_id: str, expires_at: float) -> None:
+    await asyncio.sleep(max(0.0, expires_at - time.time()))
+    with _ENROLL_REQUESTS_LOCK:
+        rec = _ENROLL_REQUESTS.get(enrollment_id)
+        slot = rec.get("_token_slot") if rec is not None else None
+        if (
+            rec is not None
+            and isinstance(slot, dict)
+            and float(slot.get("expires_at") or 0.0) <= time.time()
+        ):
+            rec["_token_slot"] = None
+
+
+async def _cancel_edge_enroll_workers() -> None:
+    tasks = [task for task in list(_EDGE_ENROLL_WORKER_TASKS) if not task.done()]
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _wait_for_edge_enroll_action_id(task_id: str, timeout_s: float = 2.0) -> str:
+    deadline = time.monotonic() + timeout_s
+    while True:
+        actions = default_approval_manager.get_actions_for_task(task_id)
+        if actions:
+            return str(actions[0].get("action_id") or "")
+        if time.monotonic() >= deadline:
+            return ""
+        await asyncio.sleep(0.01)
+
+
+def _mark_edge_enrollment_terminal(
+    enrollment_id: str, terminal_status: str, error: str = ""
+) -> None:
+    with _ENROLL_REQUESTS_LOCK:
+        rec = _ENROLL_REQUESTS.get(enrollment_id)
+        if rec is None or rec.get("status") != "pending":
+            return
+        rec["status"] = terminal_status
+        rec["resolved_at"] = time.time()
+        if error:
+            rec["error"] = error
+
+
+async def _run_edge_enroll_worker(enrollment_id: str) -> None:
+    task_id = f"enroll_{enrollment_id}"
+    try:
+        with _ENROLL_REQUESTS_LOCK:
+            rec = _ENROLL_REQUESTS.get(enrollment_id)
+            if rec is None:
+                return
+            device_id = str(rec["device_id"])
+            workspace_id = str(rec["workspace_id"])
+            scopes = list(rec["scopes"])
+            ttl_s = int(rec["ttl_s"])
+            label = str(rec["label"])
+            reason = str(rec["reason"])
+            requested_by = str(rec["requested_by"])
+
+        params = {
+            "device_id": device_id,
+            "workspace_id": workspace_id,
+            "label": label,
+            "scopes": scopes,
+            "ttl_s": ttl_s,
+            "reason": reason,
+        }
+        preview = format_action_preview("edge_enroll", {**params, "requested_by": requested_by})
+        try:
+            approved = await default_approval_manager.request_approval(
+                task_id=task_id,
+                tool_name="edge_enroll",
+                params=params,
+                preview=preview,
+                require_explicit=True,
+                timeout=_edge_enroll_timeout_s(),
+            )
+        except TaskAbortedError:
+            _mark_edge_enrollment_terminal(enrollment_id, "failed")
+            return
+
+        if not approved:
+            action_id = ""
+            with _ENROLL_REQUESTS_LOCK:
+                current = _ENROLL_REQUESTS.get(enrollment_id)
+                if current is not None:
+                    action_id = str(current.get("action_id") or "")
+            if not action_id:
+                actions = default_approval_manager.get_actions_for_task(task_id)
+                action_id = str(actions[0].get("action_id") or "") if actions else ""
+            action = default_approval_manager.get_action(action_id) if action_id else None
+            decision_reason = str((action or {}).get("decision_reason") or "").lower()
+            terminal = "expired" if "timed out" in decision_reason else "rejected"
+            _mark_edge_enrollment_terminal(enrollment_id, terminal)
+            return
+
+        try:
+            raw_credential, _token_record = await asyncio.to_thread(
+                lambda: _edge_token_store().issue_token(
+                    device_id,
+                    workspace_id,
+                    scopes=scopes,
+                    ttl_s=ttl_s,
+                    label=label,
+                )
+            )
+        except ValueError as exc:
+            _mark_edge_enrollment_terminal(
+                enrollment_id,
+                "failed",
+                error=_mask_edge_enrollment_text(coerce_text(str(exc)), 200),
+            )
+            return
+        except Exception:
+            logger.warning("edge enrollment token mint failed")
+            _mark_edge_enrollment_terminal(enrollment_id, "failed", error="token mint failed")
+            return
+
+        expires_at = time.time() + _edge_enroll_retrieval_window_s()
+        slot_installed = False
+        with _ENROLL_REQUESTS_LOCK:
+            current = _ENROLL_REQUESTS.get(enrollment_id)
+            if current is not None and current.get("status") == "pending":
+                # The minted credential is confined to this volatile one-time slot: it must
+                # never enter logs, exceptions, vault/memory writes, broadcasts, or approvals.
+                current["_token_slot"] = {"token": raw_credential, "expires_at": expires_at}
+                current["status"] = "approved"
+                current["resolved_at"] = time.time()
+                slot_installed = True
+        if slot_installed:
+            _spawn_edge_enroll_task(_expire_edge_enroll_token_slot(enrollment_id, expires_at))
+    except asyncio.CancelledError:
+        _mark_edge_enrollment_terminal(enrollment_id, "failed")
+        raise
+    except Exception:
+        logger.warning("edge enrollment worker failed")
+        _mark_edge_enrollment_terminal(enrollment_id, "failed")
+
+
+@app.post("/api/edge/enroll-requests", status_code=status.HTTP_201_CREATED)
+async def create_edge_enroll_request(body: EdgeEnrollRequest, request: Request) -> Dict[str, Any]:
+    """Create an operator-mediated enrollment request without blocking on the decision."""
+    principal = str(request.scope.get("botex_principal") or "")
+    if principal not in {"agent", "operator"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bearer principal required.",
+        )
+    validated = _validate_enroll_request(body)
+    requester_key = _edge_enroll_requester_key(request)
+    origin = _request_origin(request)
+    requested_by = _mask_edge_enrollment_text(origin if origin != "cloud_api" else principal, 96)
+    enrollment_id = uuid.uuid4().hex[:12]
+    now = time.time()
+
+    with _ENROLL_REQUESTS_LOCK:
+        existing_id = ""
+        pending_count = 0
+        for existing in _ENROLL_REQUESTS.values():
+            if existing.get("status") != "pending":
+                continue
+            if (
+                existing.get("device_id") == validated["device_id"]
+                and existing.get("workspace_id") == validated["workspace_id"]
+            ):
+                existing_id = str(existing.get("enrollment_id") or "")
+                break
+            if existing.get("principal") == principal:
+                pending_count += 1
+        if existing_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "error": "duplicate_enrollment_request",
+                    "enrollment_id": existing_id,
+                },
+            )
+        if pending_count >= _EDGE_ENROLL_MAX_PENDING_PER_PRINCIPAL:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many pending Edge enrollment requests for this principal.",
+            )
+        _ENROLL_REQUESTS[enrollment_id] = {
+            "enrollment_id": enrollment_id,
+            "action_id": "",
+            "device_id": validated["device_id"],
+            "workspace_id": validated["workspace_id"],
+            "scopes": list(validated["scopes"]),
+            "ttl_s": validated["ttl_s"],
+            "label": validated["label"],
+            "reason": validated["reason"],
+            "requester_key": requester_key,
+            "principal": principal,
+            "requested_by": requested_by,
+            "status": "pending",
+            "created_at": now,
+            "resolved_at": None,
+            "error": "",
+            "_token_slot": None,
+        }
+
+    task_id = f"enroll_{enrollment_id}"
+    worker = _spawn_edge_enroll_worker(enrollment_id)
+    action_id = await _wait_for_edge_enroll_action_id(task_id)
+    if not action_id:
+        worker.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await worker
+        _mark_edge_enrollment_terminal(enrollment_id, "failed")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to register Edge enrollment approval.",
+        )
+    with _ENROLL_REQUESTS_LOCK:
+        current = _ENROLL_REQUESTS.get(enrollment_id)
+        if current is not None:
+            current["action_id"] = action_id
+            current["_worker_task"] = worker
+    return {
+        "ok": True,
+        "enrollment_id": enrollment_id,
+        "action_id": action_id,
+        "status": "pending",
+    }
+
+
+@app.get("/api/edge/enroll-requests/{enrollment_id}")
+async def get_edge_enroll_request(enrollment_id: str, request: Request) -> Dict[str, Any]:
+    """Read enrollment status; the requester alone can retrieve the one-time token slot."""
+    clean_id = sanitize_identifier(enrollment_id)
+    if not clean_id or clean_id != str(enrollment_id or "").strip():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Enrollment not found.")
+    principal = str(request.scope.get("botex_principal") or "")
+    if principal not in {"agent", "operator"}:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Enrollment not found.")
+
+    credential = _presented_bearer_credential(request)
+    requester_key = _edge_enroll_requester_key(request)
+    operator_bearer = principal == "operator" and bool(credential)
+    now = time.time()
+    token_value = ""
+    token_available = False
+
+    with _ENROLL_REQUESTS_LOCK:
+        rec = _ENROLL_REQUESTS.get(clean_id)
+        if rec is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Enrollment not found."
+            )
+        key_match = hmac.compare_digest(str(rec.get("requester_key") or ""), requester_key)
+        if not key_match and not operator_bearer:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Enrollment not found."
+            )
+
+        slot = rec.get("_token_slot")
+        if isinstance(slot, dict):
+            expires_at = float(slot.get("expires_at") or 0.0)
+            if now >= expires_at:
+                rec["_token_slot"] = None
+            elif rec.get("status") == "approved":
+                token_available = True
+                if key_match and not operator_bearer:
+                    token_value = str(slot.get("token") or "")
+                    rec["_token_slot"] = None
+
+        response = {
+            "ok": True,
+            "enrollment_id": str(rec.get("enrollment_id") or clean_id),
+            "status": str(rec.get("status") or ""),
+            "device_id": str(rec.get("device_id") or ""),
+            "workspace_id": str(rec.get("workspace_id") or ""),
+            "scopes": list(rec.get("scopes") or []),
+            "ttl_s": int(rec.get("ttl_s") or 0),
+            "created_at": rec.get("created_at"),
+            "resolved_at": rec.get("resolved_at"),
+            "token_available": token_available,
+        }
+        if rec.get("error"):
+            response["error"] = str(rec["error"])
+    if token_value:
+        response["token"] = token_value
+    return response
 
 
 @app.post("/api/edge/tokens", status_code=status.HTTP_201_CREATED)

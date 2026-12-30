@@ -165,6 +165,7 @@ def test_pending_action_contract_risk_and_timeout():
         ("run_command", "high"),
         ("delete_file", "high"),
         ("workspace_unfreeze", "high"),
+        ("edge_enroll", "high"),
         ("apply_patch", "medium"),
         ("create_file", "medium"),
         ("read_url", "medium"),
@@ -276,6 +277,32 @@ def test_format_action_preview():
     # read_url preview
     net_preview = format_action_preview("read_url", {"url": "https://docs.openrouter.ai"})
     assert "FETCH URL: https://docs.openrouter.ai" in net_preview
+
+    # edge_enroll preview is canonical, structured, and free of pasted token material
+    secret_key = "sk-or-v1-abcdef1234567890abcdef1234567890"
+    token_shape = "btxd_0123456789abcdef." + "A" * 43
+    enroll_preview = format_action_preview(
+        "edge_enroll",
+        {
+            "device_id": "dev-edge-1",
+            "workspace_id": "ws_edge_1",
+            "scopes": ["task_pull:ws_edge_1", "result_push:ws_edge_1"],
+            "ttl_s": 30 * 24 * 3600,
+            "label": f"Workstation {secret_key}",
+            "reason": f"Onboard host; never paste {token_shape}",
+            "requested_by": "agent@host",
+        },
+    )
+    assert enroll_preview.startswith("Edge host enrollment request\n")
+    assert "Device: dev-edge-1" in enroll_preview
+    assert "Workspace: ws_edge_1" in enroll_preview
+    assert "Scopes: task_pull:ws_edge_1, result_push:ws_edge_1" in enroll_preview
+    assert "TTL: 30d" in enroll_preview
+    assert "Requested by: agent@host" in enroll_preview
+    assert secret_key not in enroll_preview
+    assert token_shape not in enroll_preview
+    assert "btxd_" not in enroll_preview
+    assert "params" not in enroll_preview
 
 
 # ---------------------------------------------------------------------------

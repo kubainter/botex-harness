@@ -193,207 +193,128 @@
         </div>
 
         <!-- Backlog rail controls & list -->
-        <template v-if="activeTab === 'backlog'">
-          <form class="flex shrink-0 items-center gap-2" @submit.prevent="submitQuickBacklog">
-            <input
-              v-model="quickBacklogText"
-              type="text"
-              :aria-label="t('backlog.quick_add.label')"
-              :placeholder="t('backlog.quick_add.placeholder')"
-              :disabled="mutatingBacklogId === '__create__'"
-              class="min-h-[44px] min-w-0 flex-1 rounded-lg border border-botex-700 bg-botex-950 px-3 py-1.5 text-base text-slate-100 placeholder:text-slate-400 focus:border-sky-400 focus:outline-none disabled:opacity-50 sm:text-xs lg:min-h-[36px]"
-            />
-            <button
-              type="submit"
-              :disabled="!quickBacklogText.trim() || mutatingBacklogId === '__create__'"
-              class="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg border border-botex-700 bg-botex-800 px-3 py-1.5 text-xs font-medium text-slate-100 transition hover:bg-botex-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 disabled:opacity-50 lg:min-h-[36px]"
-            >
-              <Loader2Icon v-if="mutatingBacklogId === '__create__'" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              <PlusIcon v-else class="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
-              <span>{{ t('backlog.quick_add.submit') }}</span>
-            </button>
-          </form>
+        <BacklogRail
+          v-if="activeTab === 'backlog'"
+          :items="backlogItems"
+          :status-filter="backlogStatusFilter"
+          :selected-id="selectedBacklogId"
+          :loading="loadingBacklog"
+          :mutating-id="mutatingBacklogId"
+          :quick-text="quickBacklogText"
+          @update:status-filter="backlogStatusFilter = $event"
+          @update:quick-text="quickBacklogText = $event"
+          @submit-quick-add="submitQuickBacklog"
+          @select="selectBacklogItem"
+        />
 
-          <div
-            class="flex shrink-0 overflow-x-auto rounded-lg border border-botex-700 bg-botex-900"
-            role="group"
-            :aria-label="t('backlog.filter.label')"
-          >
-            <button
-              v-for="option in backlogFilterOptions"
-              :key="option.value"
-              type="button"
-              :aria-pressed="backlogStatusFilter === option.value"
-              :class="pillClass(backlogStatusFilter === option.value)"
-              @click="backlogStatusFilter = option.value"
+        <!-- Filter pills + search (tasks / orders) -->
+        <template v-else>
+          <div class="shrink-0 space-y-2">
+            <div
+              class="flex overflow-x-auto rounded-lg border border-botex-700 bg-botex-900"
+              role="group"
+              :aria-label="t('tasks.filter.label')"
             >
-              {{ t(option.labelKey) }}
-            </button>
+              <button
+                v-for="option in filterOptions"
+                :key="option.value"
+                type="button"
+                :aria-pressed="statusFilter === option.value"
+                :class="pillClass(statusFilter === option.value)"
+                @click="statusFilter = option.value"
+              >
+                {{ t(option.labelKey) }}
+              </button>
+            </div>
+            <div class="relative">
+              <SearchIcon
+                class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                v-model="search"
+                type="search"
+                :aria-label="t('tasks.search.label')"
+                :placeholder="t('tasks.search.placeholder')"
+                class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 py-1.5 pl-8 pr-3 text-base text-slate-100 placeholder:text-slate-400 focus:border-cyan-500 focus:outline-none sm:text-xs lg:min-h-[36px]"
+              />
+            </div>
           </div>
 
-          <div class="min-h-0 flex-1 overflow-y-auto" :aria-busy="loadingBacklog ? 'true' : 'false'">
-            <div v-if="loadingBacklog && !filteredBacklogItems.length" class="space-y-2" aria-hidden="true">
+          <!-- Bounded list: active runs pinned above history -->
+          <div class="min-h-0 flex-1 overflow-y-auto">
+            <div v-if="isListLoading && !filteredRows.length" class="space-y-2" aria-hidden="true">
               <div
                 v-for="idx in 3"
                 :key="idx"
                 class="flex animate-pulse items-center justify-between rounded-lg border border-botex-800 bg-botex-900/60 p-3"
               >
                 <div class="space-y-2">
-                  <div class="h-4 w-44 rounded bg-botex-800"></div>
-                  <div class="h-3 w-28 rounded bg-botex-800/70"></div>
+                  <div class="h-4 w-32 rounded bg-botex-800"></div>
+                  <div class="h-3 w-44 rounded bg-botex-800/70"></div>
                 </div>
                 <div class="h-5 w-16 rounded bg-botex-800"></div>
               </div>
             </div>
 
             <div
-              v-else-if="!filteredBacklogItems.length"
+              v-else-if="!listGroups.length"
               class="rounded-xl border border-botex-800 bg-botex-900/50 p-6 text-center"
             >
-              <p class="text-xs leading-relaxed text-slate-300">
-                {{ backlogItems.length > 0 ? t('backlog.empty.filter') : t('backlog.empty') }}
-              </p>
+              <p class="text-sm text-slate-300">{{ hasFilter ? t('tasks.empty.filter') : emptyListLabel }}</p>
+              <button
+                v-if="activeTab === 'tasks' && !hasFilter"
+                type="button"
+                class="mt-3 inline-flex min-h-[44px] items-center space-x-1.5 rounded-lg border border-botex-700 bg-botex-800 px-3.5 py-2 text-xs font-medium text-slate-100 transition hover:bg-botex-700 lg:min-h-[36px]"
+                @click="showCreateModal = true"
+              >
+                <PlusIcon class="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                <span>{{ t('newTask') }}</span>
+              </button>
             </div>
 
-            <ul v-else class="space-y-1.5">
-              <li v-for="item in filteredBacklogItems" :key="item.item_id">
-                <button
-                  type="button"
-                  :aria-current="item.item_id === selectedBacklogId ? 'true' : undefined"
-                  :class="rowClass(item.item_id === selectedBacklogId)"
-                  @click="selectBacklogItem(item.item_id)"
-                >
-                  <span class="flex items-start justify-between gap-2">
-                    <span class="line-clamp-2 min-w-0 flex-1 text-xs font-medium leading-snug text-slate-100">
-                      {{ item.transcript_masked || item.item_id }}
+            <section
+              v-for="group in listGroups"
+              :key="group.key"
+              class="space-y-1"
+              :class="{ 'mt-4': group.key === 'history' }"
+              :aria-label="group.label"
+            >
+              <h3
+                :class="[
+                  'sticky top-0 z-10 bg-botex-950 px-1 py-1 font-mono text-xs font-semibold uppercase tracking-wider',
+                  group.key === 'active' ? 'text-cyan-300' : 'text-slate-300'
+                ]"
+              >
+                {{ group.label }} ({{ group.count }})
+              </h3>
+              <ul class="space-y-1">
+                <li v-for="row in group.rows" :key="row.id">
+                  <button
+                    type="button"
+                    :aria-current="row.id === selectedId ? 'true' : undefined"
+                    :class="rowClass(row.id === selectedId)"
+                    @click="selectRow(row.id)"
+                  >
+                    <span class="flex min-w-0 items-center gap-2">
+                      <span :class="['h-2.5 w-2.5 shrink-0 rounded-full', dotClass(row.status)]" aria-hidden="true"></span>
+                      <span class="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-slate-100">{{ row.id }}</span>
+                      <Badge :variant="row.variant">{{ row.status }}</Badge>
                     </span>
-                    <Badge :variant="backlogBadgeVariant(item.status)" class="shrink-0">
-                      <span class="inline-flex items-center gap-1">
-                        <component :is="backlogStatusIcon(item.status)" class="h-3 w-3" aria-hidden="true" />
-                        <span>{{ backlogStatusLabel(item.status) }}</span>
-                      </span>
-                    </Badge>
-                  </span>
-                  <span class="mt-1.5 flex items-center justify-between gap-2 font-mono text-[11px] text-slate-400 tabular-nums">
-                    <span class="min-w-0 truncate">
-                      {{ [item.repo_hint, item.workspace_id].filter(Boolean).join(' · ') || item.item_id }}
-                    </span>
-                    <span class="shrink-0">{{ formatIsoTime(item.created_at) }}</span>
-                  </span>
-                </button>
-              </li>
-            </ul>
+                    <span class="mt-1 block truncate font-mono text-xs text-slate-400">{{ row.meta }}</span>
+                  </button>
+                </li>
+              </ul>
+              <button
+                v-if="group.key === 'history' && historyLimit < filteredHistory.length"
+                type="button"
+                class="mt-1 min-h-[44px] w-full rounded-lg border border-transparent px-3 py-2 text-left text-xs font-medium text-cyan-300 transition hover:border-botex-700 hover:bg-botex-900 lg:min-h-[36px]"
+                @click="historyLimit += HISTORY_PAGE"
+              >
+                {{ tc('tasks.show_more', filteredHistory.length - historyLimit) }}
+              </button>
+            </section>
           </div>
-        </template>
-
-        <!-- Filter pills + search (tasks / orders) -->
-        <template v-else>
-        <div class="shrink-0 space-y-2">
-          <div
-            class="flex overflow-x-auto rounded-lg border border-botex-700 bg-botex-900"
-            role="group"
-            :aria-label="t('tasks.filter.label')"
-          >
-            <button
-              v-for="option in filterOptions"
-              :key="option.value"
-              type="button"
-              :aria-pressed="statusFilter === option.value"
-              :class="pillClass(statusFilter === option.value)"
-              @click="statusFilter = option.value"
-            >
-              {{ t(option.labelKey) }}
-            </button>
-          </div>
-          <div class="relative">
-            <SearchIcon
-              class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
-              aria-hidden="true"
-            />
-            <input
-              v-model="search"
-              type="search"
-              :aria-label="t('tasks.search.label')"
-              :placeholder="t('tasks.search.placeholder')"
-              class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 py-1.5 pl-8 pr-3 text-base text-slate-100 placeholder:text-slate-400 focus:border-cyan-500 focus:outline-none sm:text-xs lg:min-h-[36px]"
-            />
-          </div>
-        </div>
-
-        <!-- Bounded list: active runs pinned above history -->
-        <div class="min-h-0 flex-1 overflow-y-auto">
-          <div v-if="isListLoading && !filteredRows.length" class="space-y-2" aria-hidden="true">
-            <div
-              v-for="idx in 3"
-              :key="idx"
-              class="flex animate-pulse items-center justify-between rounded-lg border border-botex-800 bg-botex-900/60 p-3"
-            >
-              <div class="space-y-2">
-                <div class="h-4 w-32 rounded bg-botex-800"></div>
-                <div class="h-3 w-44 rounded bg-botex-800/70"></div>
-              </div>
-              <div class="h-5 w-16 rounded bg-botex-800"></div>
-            </div>
-          </div>
-
-          <div
-            v-else-if="!listGroups.length"
-            class="rounded-xl border border-botex-800 bg-botex-900/50 p-6 text-center"
-          >
-            <p class="text-sm text-slate-300">{{ hasFilter ? t('tasks.empty.filter') : emptyListLabel }}</p>
-            <button
-              v-if="activeTab === 'tasks' && !hasFilter"
-              type="button"
-              class="mt-3 inline-flex min-h-[44px] items-center space-x-1.5 rounded-lg border border-botex-700 bg-botex-800 px-3.5 py-2 text-xs font-medium text-slate-100 transition hover:bg-botex-700 lg:min-h-[36px]"
-              @click="showCreateModal = true"
-            >
-              <PlusIcon class="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
-              <span>{{ t('newTask') }}</span>
-            </button>
-          </div>
-
-          <section
-            v-for="group in listGroups"
-            :key="group.key"
-            class="space-y-1"
-            :class="{ 'mt-4': group.key === 'history' }"
-            :aria-label="group.label"
-          >
-            <h3
-              :class="[
-                'sticky top-0 z-10 bg-botex-950 px-1 py-1 font-mono text-xs font-semibold uppercase tracking-wider',
-                group.key === 'active' ? 'text-cyan-300' : 'text-slate-300'
-              ]"
-            >
-              {{ group.label }} ({{ group.count }})
-            </h3>
-            <ul class="space-y-1">
-              <li v-for="row in group.rows" :key="row.id">
-                <button
-                  type="button"
-                  :aria-current="row.id === selectedId ? 'true' : undefined"
-                  :class="rowClass(row.id === selectedId)"
-                  @click="selectRow(row.id)"
-                >
-                  <span class="flex min-w-0 items-center gap-2">
-                    <span :class="['h-2.5 w-2.5 shrink-0 rounded-full', dotClass(row.status)]" aria-hidden="true"></span>
-                    <span class="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-slate-100">{{ row.id }}</span>
-                    <Badge :variant="row.variant">{{ row.status }}</Badge>
-                  </span>
-                  <span class="mt-1 block truncate font-mono text-xs text-slate-400">{{ row.meta }}</span>
-                </button>
-              </li>
-            </ul>
-            <button
-              v-if="group.key === 'history' && historyLimit < filteredHistory.length"
-              type="button"
-              class="mt-1 min-h-[44px] w-full rounded-lg border border-transparent px-3 py-2 text-left text-xs font-medium text-cyan-300 transition hover:border-botex-700 hover:bg-botex-900 lg:min-h-[36px]"
-              @click="historyLimit += HISTORY_PAGE"
-            >
-              {{ tc('tasks.show_more', filteredHistory.length - historyLimit) }}
-            </button>
-          </section>
-        </div>
         </template>
       </section>
 
@@ -457,7 +378,7 @@
                 <Badge :variant="backlogBadgeVariant(selectedBacklogItem.status)">
                   <span class="inline-flex items-center gap-1">
                     <component :is="backlogStatusIcon(selectedBacklogItem.status)" class="h-3 w-3" aria-hidden="true" />
-                    <span>{{ backlogStatusLabel(selectedBacklogItem.status) }}</span>
+                    <span>{{ backlogStatusLabel(selectedBacklogItem.status, t) }}</span>
                   </span>
                 </Badge>
               </div>
@@ -482,11 +403,11 @@
                   </div>
                   <div>
                     <dt class="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-400">{{ t('backlog.field.created') }}</dt>
-                    <dd class="mt-1 font-mono text-xs text-slate-200 tabular-nums">{{ formatIsoTime(selectedBacklogItem.created_at) }}</dd>
+                    <dd class="mt-1 font-mono text-xs text-slate-200 tabular-nums">{{ formatIsoTime(selectedBacklogItem.created_at, lang) }}</dd>
                   </div>
                   <div>
                     <dt class="font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-400">{{ t('backlog.field.expires') }}</dt>
-                    <dd class="mt-1 font-mono text-xs text-slate-200 tabular-nums">{{ formatIsoTime(selectedBacklogItem.expires_at) }}</dd>
+                    <dd class="mt-1 font-mono text-xs text-slate-200 tabular-nums">{{ formatIsoTime(selectedBacklogItem.expires_at, lang) }}</dd>
                   </div>
                 </dl>
 
@@ -502,7 +423,7 @@
                     type="button"
                     :disabled="selectedBacklogItem.status === 'dispatched' || mutatingBacklogId === selectedBacklogItem.item_id"
                     class="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-brand-blue px-4 py-2 text-xs font-semibold text-white transition hover:bg-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 disabled:opacity-50 lg:min-h-[36px]"
-                    @click="openPromoteModal(selectedBacklogItem)"
+                    @click="promoteTarget = selectedBacklogItem"
                   >
                     <ArrowUpRightIcon class="h-4 w-4" aria-hidden="true" />
                     <span>{{ t('backlog.action.promote') }}</span>
@@ -565,174 +486,7 @@
                 @fence="fenceOrder"
               >
                 <template #dispatch="{ order }">
-                  <!-- Deterministic Triage action for QUEUED / PENDING orders -->
-                  <div
-                    v-if="order.status === 'QUEUED' || order.status === 'PENDING'"
-                    class="space-y-2 rounded-xl border border-botex-800 bg-botex-950/60 p-4"
-                  >
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <span class="font-mono text-xs font-semibold uppercase tracking-wider text-slate-300">
-                        {{ t('orders.triage.button') }}
-                      </span>
-                      <button
-                        type="button"
-                        :disabled="triagingOrderId === order.order_id || mutatingOrderId === order.order_id"
-                        class="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-botex-700 bg-botex-800 px-3 py-1.5 text-xs font-medium text-slate-100 transition hover:bg-botex-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/60 disabled:opacity-50 lg:min-h-[36px]"
-                        @click="runOrderTriage(order.order_id)"
-                      >
-                        <Loader2Icon v-if="triagingOrderId === order.order_id" class="h-3.5 w-3.5 animate-spin text-cyan-300" aria-hidden="true" />
-                        <SparklesIcon v-else class="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
-                        <span>{{ triagingOrderId === order.order_id ? t('orders.triage.running') : t('orders.triage.button') }}</span>
-                      </button>
-                    </div>
-                    <p
-                      v-if="triageErrorByOrder[order.order_id]"
-                      role="alert"
-                      class="rounded-lg border border-rose-700/50 bg-rose-950/40 px-3 py-2 font-mono text-xs text-rose-200"
-                    >
-                      {{ triageErrorByOrder[order.order_id] }}
-                    </p>
-                  </div>
-
-                  <!-- Triage outcome survives status transitions (e.g. auto_dispatch -> RUNNING) -->
-                  <div
-                    v-if="triageResultByOrder[order.order_id]"
-                    role="status"
-                    class="rounded-lg border border-sky-700/40 bg-sky-950/30 px-3 py-2 text-xs text-sky-100"
-                  >
-                    <p class="font-mono font-semibold">
-                      {{
-                        t('orders.triage.result')
-                          .replace('{decision}', triageResultByOrder[order.order_id].decision || '—')
-                          .replace('{bot}', triageResultByOrder[order.order_id].bot_slug || t('orders.triage.unassigned'))
-                      }}
-                    </p>
-                    <p v-if="triageResultByOrder[order.order_id].reason" class="mt-0.5 break-words text-slate-300">
-                      {{ triageResultByOrder[order.order_id].reason }}
-                    </p>
-                  </div>
-
-                  <!-- Inline dispatch controls for QUEUED orders -->
-                  <div v-if="order.status === 'QUEUED'" class="space-y-3 rounded-xl border border-botex-800 bg-botex-950/60 p-4">
-                    <div class="flex items-center justify-between gap-2 font-mono text-xs text-slate-300">
-                      <span class="font-semibold uppercase tracking-wider text-cyan-300">{{ t('orders.dispatch.title') }}</span>
-                      <span
-                        v-if="dispatchDraft(order).host_id && isHostInventoryLoading(dispatchDraft(order).host_id)"
-                        class="flex items-center gap-1.5 text-slate-400"
-                      >
-                        <Loader2Icon class="h-3 w-3 animate-spin text-cyan-400" aria-hidden="true" />
-                        <span>{{ t('orders.dispatch.loadingInventory') }}</span>
-                      </span>
-                    </div>
-
-                    <div class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                      <div>
-                        <label :for="`dispatch-host-${order.order_id}`" class="mb-1 block font-mono text-xs text-slate-400">
-                          {{ t('orders.host') }}
-                        </label>
-                        <select
-                          :id="`dispatch-host-${order.order_id}`"
-                          :value="dispatchDraft(order).host_id"
-                          class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 px-2.5 py-1.5 font-mono text-base text-slate-100 focus:border-cyan-500 focus:outline-none sm:text-xs lg:min-h-[36px]"
-                          @change="onDispatchHostSelect(order.order_id, ($event.target as HTMLSelectElement).value)"
-                        >
-                          <option value="">
-                            {{ dispatchHosts.length ? t('orders.dispatch.selectHost') : t('orders.dispatch.noHosts') }}
-                          </option>
-                          <option v-for="h in dispatchHosts" :key="h.host_id" :value="h.host_id">
-                            {{ h.host_id }}
-                          </option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label :for="`dispatch-ws-${order.order_id}`" class="mb-1 block font-mono text-xs text-slate-400">
-                          {{ t('orders.workspace') }}
-                        </label>
-                        <select
-                          :id="`dispatch-ws-${order.order_id}`"
-                          :value="dispatchDraft(order).workspace_id"
-                          :disabled="!dispatchDraft(order).host_id"
-                          class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 px-2.5 py-1.5 font-mono text-base text-slate-100 focus:border-cyan-500 focus:outline-none disabled:opacity-50 sm:text-xs lg:min-h-[36px]"
-                          @change="onDispatchFieldChange(order.order_id, 'workspace_id', ($event.target as HTMLSelectElement).value)"
-                        >
-                          <option value="">
-                            {{
-                              !dispatchDraft(order).host_id || dispatchWorkspacesForHost(dispatchDraft(order).host_id).length
-                                ? t('orders.dispatch.selectWorkspace')
-                                : t('orders.dispatch.noWorkspaces')
-                            }}
-                          </option>
-                          <option
-                            v-for="ws in dispatchWorkspacesForHost(dispatchDraft(order).host_id)"
-                            :key="ws.workspace_id"
-                            :value="ws.workspace_id"
-                          >
-                            {{ formatDispatchWorkspaceOption(ws) }}
-                          </option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label :for="`dispatch-harness-${order.order_id}`" class="mb-1 block font-mono text-xs text-slate-400">
-                          {{ t('orders.harness') }}
-                        </label>
-                        <select
-                          :id="`dispatch-harness-${order.order_id}`"
-                          :value="dispatchDraft(order).harness_id"
-                          :disabled="!dispatchDraft(order).host_id"
-                          class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 px-2.5 py-1.5 font-mono text-base text-slate-100 focus:border-cyan-500 focus:outline-none disabled:opacity-50 sm:text-xs lg:min-h-[36px]"
-                          @change="onDispatchFieldChange(order.order_id, 'harness_id', ($event.target as HTMLSelectElement).value)"
-                        >
-                          <option value="">
-                            {{
-                              !dispatchDraft(order).host_id || dispatchHarnessesForHost(dispatchDraft(order).host_id).length
-                                ? t('orders.dispatch.selectHarness')
-                                : t('orders.dispatch.noHarnesses')
-                            }}
-                          </option>
-                          <option
-                            v-for="h in dispatchHarnessesForHost(dispatchDraft(order).host_id)"
-                            :key="h.harness_id"
-                            :value="h.harness_id"
-                          >
-                            {{ formatDispatchHarnessOption(h) }}
-                          </option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <button
-                          type="button"
-                          :disabled="!canSubmitDispatch(order)"
-                          class="flex min-h-[44px] w-full items-center justify-center space-x-1.5 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-50 lg:min-h-[36px]"
-                          @click="submitOrderDispatch(order)"
-                        >
-                          <Loader2Icon
-                            v-if="dispatchingOrderId === order.order_id || mutatingOrderId === order.order_id"
-                            class="h-3.5 w-3.5 animate-spin"
-                            aria-hidden="true"
-                          />
-                          <SendIcon v-else class="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>
-                            {{
-                              dispatchingOrderId === order.order_id
-                                ? t('orders.dispatch.submitting')
-                                : t('orders.dispatch.submit')
-                            }}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <p
-                      v-if="dispatchErrorByOrder[order.order_id]"
-                      role="alert"
-                      class="rounded-lg border border-rose-700/50 bg-rose-950/40 px-2.5 py-1.5 font-mono text-xs text-rose-300"
-                    >
-                      {{ apiErrorMessage(dispatchErrorByOrder[order.order_id], t) }}
-                    </p>
-                  </div>
+                  <OrderDispatchPanel :order="order" />
                 </template>
               </WorkOrderDetailPanel>
             </div>
@@ -748,289 +502,27 @@
     </div>
 
     <!-- Create Task Modal -->
-    <Modal
+    <CreateTaskModal
       :is-open="showCreateModal"
-      :title="t('delegateTaskTitle')"
-      :subtitle="t('delegateTaskSub')"
-      max-width="2xl"
+      :task="newTask"
+      :executor-mode="selectedExecutorMode"
+      :connected-devices="connectedDevices"
+      :selected-device-key="selectedDeviceKey"
       @close="showCreateModal = false"
-    >
-      <form class="space-y-4 text-xs" @submit.prevent="handleCreateTask">
-        <!-- Task Prompt -->
-        <div>
-          <label for="task-spec" class="mb-1 block font-medium text-slate-200">{{ t('taskSpecLabel') }}</label>
-          <textarea
-            id="task-spec"
-            v-model="newTask.task"
-            rows="4"
-            :required="selectedExecutorMode !== 'device'"
-            :placeholder="t('taskSpecPlaceholder')"
-            class="w-full rounded-lg border border-botex-700 bg-botex-950 p-2.5 font-sans text-base text-slate-100 placeholder-slate-400 focus:border-cyan-500 focus:outline-none sm:text-xs"
-          ></textarea>
-        </div>
-
-        <!-- Executor & Model/Agent -->
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label for="task-executor" class="mb-1 block font-medium text-slate-200">{{ t('executorLabel') }}</label>
-            <select
-              id="task-executor"
-              v-model="selectedExecutorMode"
-              class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 p-2 text-base text-slate-100 lg:min-h-[36px] sm:text-xs"
-            >
-              <option value="botex">{{ t('executorBotex') }}</option>
-              <option value="device">
-                {{ t('executorDevice') }} ({{ connectedDevices.filter((d) => d.can_delegate).length }})
-              </option>
-            </select>
-          </div>
-
-          <div v-if="selectedExecutorMode === 'device'">
-            <label for="task-device" class="mb-1 block font-medium text-slate-200">{{ t('targetDeviceLabel') }}</label>
-            <select
-              id="task-device"
-              v-model="selectedDeviceKey"
-              class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 p-2 text-base text-slate-100 lg:min-h-[36px] sm:text-xs"
-            >
-              <option v-if="connectedDevices.length === 0" value="" disabled>{{ t('noDevicesConnected') }}</option>
-              <option
-                v-for="dev in connectedDevices"
-                :key="`${dev.device_id}:${dev.workspace_id}`"
-                :value="`${dev.device_id}:${dev.workspace_id}`"
-              >
-                {{ dev.device_id }} · {{ safeDeviceWorkspaceLabel(dev.workspace_id) }}{{ dev.can_delegate ? '' : ` (${t('tasks.device_locked')})` }}
-              </option>
-            </select>
-          </div>
-
-          <div v-else>
-            <span class="mb-1 block font-medium text-slate-200">{{ t('execModelLabel') }}</span>
-            <button
-              type="button"
-              class="flex min-h-[44px] w-full items-center justify-between rounded-lg border border-botex-700 bg-botex-950 px-3 py-2 text-left transition hover:bg-botex-900 lg:min-h-[36px]"
-              :aria-label="`${t('execModelLabel')}: ${newTask.model} (${newTask.provider || 'openrouter'})`"
-              @click="showModelSelector = true"
-            >
-              <div class="min-w-0 pr-2">
-                <div class="truncate font-mono text-xs text-slate-100">{{ newTask.model }}</div>
-                <div class="font-mono text-xs uppercase text-slate-400">{{ newTask.provider || 'openrouter' }}</div>
-              </div>
-              <span class="shrink-0 rounded border border-botex-700 bg-botex-800 px-2 py-0.5 font-mono text-xs text-cyan-300">
-                {{ t('tasks.browse_model') }}
-              </span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Optional Server-Side Recipe Selector (botex executor) -->
-        <div v-if="selectedExecutorMode === 'botex'">
-          <label for="task-recipe" class="mb-1 block font-medium text-slate-200">{{ t('tasks.recipe.label') }}</label>
-          <select
-            id="task-recipe"
-            v-model="newTask.recipe"
-            :disabled="loadingRecipes"
-            class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 p-2 text-base text-slate-100 disabled:opacity-50 sm:text-xs lg:min-h-[36px]"
-          >
-            <option value="">{{ loadingRecipes ? t('tasks.recipe.loading') : t('tasks.recipe.none') }}</option>
-            <option v-for="rec in availableRecipes" :key="rec.name" :value="rec.name">
-              {{ rec.name }}{{ rec.preferred_tier ? ` (${rec.preferred_tier})` : '' }}
-            </option>
-          </select>
-        </div>
-
-        <!-- Controlled Device Delegation Panel -->
-        <div v-if="selectedExecutorMode === 'device'" class="space-y-3 rounded-lg border border-botex-800 bg-botex-950 p-3">
-          <div v-if="!selectedDevice || !selectedDevice.can_delegate" class="font-mono text-xs text-amber-300">
-            {{ t('deviceOptInDisabled') }}
-          </div>
-          <template v-else>
-            <div>
-              <div class="mb-1 flex items-center justify-between">
-                <label for="task-device-skill" class="font-medium text-slate-200">{{ t('deviceSkillLabel') }}</label>
-                <Badge v-if="selectedDeviceSkill" :variant="selectedDeviceSkill.read_only ? 'success' : 'warning'">
-                  {{ selectedDeviceSkill.read_only ? t('deviceReadOnlyBadge') : t('deviceMutationBadge') }}
-                </Badge>
-              </div>
-              <select
-                id="task-device-skill"
-                v-model="deviceDelegateForm.skill"
-                class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-900 p-2 text-base text-slate-100 lg:min-h-[36px] sm:text-xs"
-              >
-                <option v-if="availableDeviceSkills.length === 0" value="" disabled>{{ t('deviceNoSkills') }}</option>
-                <option v-for="sk in availableDeviceSkills" :key="sk.name" :value="sk.name">
-                  {{ sk.name }}{{ sk.description ? ` — ${sk.description}` : '' }}
-                </option>
-              </select>
-              <p v-if="selectedDeviceSkill" class="mt-1 font-mono text-xs text-slate-400">
-                {{ t('deviceSkillDigest') }}: {{ selectedDeviceSkill.sha256.slice(0, 16) }}…
-              </p>
-            </div>
-
-            <div>
-              <label for="task-device-params" class="mb-1 block font-medium text-slate-200">{{ t('deviceParamsLabel') }}</label>
-              <textarea
-                id="task-device-params"
-                v-model="deviceDelegateForm.paramsJson"
-                rows="3"
-                placeholder="{}"
-                class="w-full rounded-lg border border-botex-700 bg-botex-900 p-2 font-mono text-base text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none sm:text-xs"
-              ></textarea>
-            </div>
-
-            <label class="inline-flex min-h-[44px] cursor-pointer items-center space-x-2 text-slate-200 lg:min-h-[36px]">
-              <input
-                v-model="deviceDelegateForm.requireApproval"
-                :disabled="selectedDeviceSkill ? !selectedDeviceSkill.read_only : false"
-                type="checkbox"
-                class="h-5 w-5 rounded border-botex-700 bg-botex-900 text-cyan-500"
-              />
-              <span>{{ t('deviceRequireApproval') }}</span>
-            </label>
-          </template>
-          <p v-if="deviceDelegateError" role="alert" class="font-mono text-xs text-rose-400">{{ apiErrorMessage(deviceDelegateError, t) }}</p>
-        </div>
-
-        <!-- Mode (botex executor only) -->
-        <div v-if="selectedExecutorMode === 'botex'" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label for="task-perm-mode" class="mb-1 block font-medium text-slate-200">{{ t('permModeLabel') }}</label>
-            <select
-              id="task-perm-mode"
-              v-model="newTask.mode"
-              class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 p-2 text-base text-slate-100 lg:min-h-[36px] sm:text-xs"
-            >
-              <option value="edit">{{ t('tasks.capability.edit') }}</option>
-              <option value="readonly">{{ t('tasks.capability.readonly') }}</option>
-              <option value="full">{{ t('tasks.capability.full') }}</option>
-              <option value="destructive">{{ t('tasks.capability.destructive') }}</option>
-            </select>
-          </div>
-        </div>
-
-        <!-- Capability Toggles (botex executor only) -->
-        <div v-if="selectedExecutorMode === 'botex'" class="space-y-2 rounded-lg border border-botex-800 bg-botex-950 p-3">
-          <span class="block font-mono text-xs font-semibold uppercase text-slate-300">
-            {{ t('tasks.capabilities_title') }}
-          </span>
-          <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            <label class="inline-flex min-h-[44px] cursor-pointer items-center space-x-2 text-slate-200 lg:min-h-[36px]">
-              <input v-model="newTask.allow_exec" type="checkbox" class="h-5 w-5 shrink-0 rounded border-botex-700 bg-botex-900 text-cyan-500" />
-              <span>{{ t('tasks.allow_exec') }}</span>
-            </label>
-            <label class="inline-flex min-h-[44px] cursor-pointer items-center space-x-2 text-slate-200 lg:min-h-[36px]">
-              <input v-model="newTask.allow_net" type="checkbox" class="h-5 w-5 shrink-0 rounded border-botex-700 bg-botex-900 text-cyan-500" />
-              <span>{{ t('tasks.allow_net') }}</span>
-            </label>
-            <label class="inline-flex min-h-[44px] cursor-pointer items-center space-x-2 text-slate-200 lg:min-h-[36px]">
-              <input v-model="newTask.allow_destructive" type="checkbox" class="h-5 w-5 shrink-0 rounded border-botex-700 bg-botex-900 text-rose-500" />
-              <span class="text-rose-300">{{ t('tasks.allow_destructive') }}</span>
-            </label>
-          </div>
-        </div>
-
-        <!-- Budget & Turns (botex executor only) -->
-        <div v-if="selectedExecutorMode === 'botex'" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Input
-            v-model="newTask.budget_limit_usd"
-            type="number"
-            :label="t('budgetLimitLabel')"
-            :placeholder="t('tasks.budget.placeholder')"
-            :hint="t('tasks.budget.hint')"
-          />
-          <Input
-            v-model="newTask.max_turns"
-            type="number"
-            :label="t('maxTurnsLabel')"
-            :placeholder="t('tasks.turns.placeholder')"
-            :hint="t('tasks.turns.hint')"
-          />
-        </div>
-      </form>
-
-      <template #footer>
-        <Button variant="secondary" size="sm" @click="showCreateModal = false">{{ t('cancel') }}</Button>
-        <Button
-          variant="primary"
-          size="sm"
-          :loading="tasksStore.isCreating"
-          @click="handleCreateTask"
-        >
-          {{ t('launchTask') }}
-        </Button>
-      </template>
-    </Modal>
+      @open-model-selector="showModelSelector = true"
+      @refresh-devices="refreshConnectedDevices"
+      @task-created="onTaskCreated"
+      @update:executor-mode="selectedExecutorMode = $event"
+      @update:selected-device-key="selectedDeviceKey = $event"
+    />
 
     <!-- Promote Backlog Item Modal -->
-    <Modal
-      :is-open="Boolean(promoteTarget)"
-      :title="t('backlog.promote.title')"
-      max-width="md"
+    <PromoteBacklogModal
+      :target="promoteTarget"
+      :busy="Boolean(promoteTarget && mutatingBacklogId === promoteTarget.item_id)"
       @close="promoteTarget = null"
-    >
-      <form v-if="promoteTarget" class="space-y-4" @submit.prevent="confirmPromoteBacklog">
-        <p class="rounded-lg border border-amber-500/30 bg-amber-950/30 p-3 text-xs leading-relaxed text-amber-100">
-          {{ t('backlog.promote.consequence') }}
-        </p>
-
-        <div>
-          <label for="promote-goal" class="mb-1 block font-mono text-xs font-semibold uppercase tracking-wider text-slate-300">
-            {{ t('backlog.promote.goal') }}
-          </label>
-          <textarea
-            id="promote-goal"
-            v-model="promoteForm.goal"
-            rows="3"
-            required
-            :placeholder="t('backlog.promote.goal_placeholder')"
-            class="w-full rounded-lg border border-botex-700 bg-botex-950 px-3 py-2 text-base text-slate-100 placeholder:text-slate-400 focus:border-sky-400 focus:outline-none sm:text-xs"
-          ></textarea>
-        </div>
-
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label for="promote-workspace" class="mb-1 block font-mono text-xs font-semibold uppercase tracking-wider text-slate-300">
-              {{ t('backlog.promote.workspace') }}
-            </label>
-            <input
-              id="promote-workspace"
-              v-model="promoteForm.workspace_id"
-              type="text"
-              :placeholder="t('backlog.promote.workspace_placeholder')"
-              class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 px-3 py-1.5 font-mono text-base text-slate-100 placeholder:text-slate-400 focus:border-sky-400 focus:outline-none sm:text-xs lg:min-h-[36px]"
-            />
-          </div>
-
-          <div>
-            <label for="promote-mode" class="mb-1 block font-mono text-xs font-semibold uppercase tracking-wider text-slate-300">
-              {{ t('backlog.promote.mode') }}
-            </label>
-            <select
-              id="promote-mode"
-              v-model="promoteForm.mode"
-              class="min-h-[44px] w-full rounded-lg border border-botex-700 bg-botex-950 px-3 py-1.5 text-base text-slate-100 focus:border-sky-400 focus:outline-none sm:text-xs lg:min-h-[36px]"
-            >
-              <option value="readonly">{{ t('backlog.promote.mode.readonly') }}</option>
-              <option value="edit">{{ t('backlog.promote.mode.edit') }}</option>
-              <option value="destructive">{{ t('backlog.promote.mode.destructive') }}</option>
-              <option value="full">{{ t('backlog.promote.mode.full') }}</option>
-            </select>
-          </div>
-        </div>
-      </form>
-
-      <template #footer>
-        <Button variant="secondary" size="sm" @click="promoteTarget = null">{{ t('cancel') }}</Button>
-        <Button
-          variant="primary"
-          size="sm"
-          :disabled="!promoteForm.goal.trim()"
-          :loading="Boolean(promoteTarget && mutatingBacklogId === promoteTarget.item_id)"
-          @click="confirmPromoteBacklog"
-        >
-          {{ t('backlog.promote.confirm') }}
-        </Button>
-      </template>
-    </Modal>
+      @confirm="confirmPromoteBacklog"
+    />
 
     <!-- Reconcile Stale WorkOrders Confirmation (Step B after dry_run preview) -->
     <ConfirmDialog
@@ -1089,7 +581,6 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useTasksStore } from '../stores/tasks'
 import { useChatStore } from '../stores/chat'
-import { useApprovalsStore } from '../stores/approvals'
 import { useSwarmStore } from '../stores/swarm'
 import { useI18n } from '../i18n'
 import { parseHashQuery, parseHashRoute } from '../utils/hashRoute'
@@ -1098,23 +589,25 @@ import type {
   BacklogStatus,
   CatalogModel,
   ConnectedDeviceInfo,
-  ConnectedDeviceSkill,
-  HostHarnessInfo,
-  HostWorkspace,
-  RecipeInfo,
   TaskCreateRequest,
   TaskDetail,
-  WorkOrderDispatchPayload,
-  WorkOrderInfo,
-  WorkOrderTriageResponse
+  WorkOrderInfo
 } from '../api/types'
 import { api } from '../api/client'
-import Modal from '../components/common/Modal.vue'
 import ConfirmDialog from '../components/common/ConfirmDialog.vue'
-import Button from '../components/common/Button.vue'
 import Badge from '../components/common/Badge.vue'
-import Input from '../components/common/Input.vue'
 import ModelSelectorModal from '../components/chat/ModelSelectorModal.vue'
+import BacklogRail, {
+  backlogBadgeVariant,
+  backlogStatusIcon,
+  backlogStatusLabel,
+  formatIsoTime,
+  parseBacklogPayload,
+  type BacklogFilter
+} from '../components/tasks/BacklogRail.vue'
+import CreateTaskModal from '../components/tasks/CreateTaskModal.vue'
+import OrderDispatchPanel from '../components/tasks/OrderDispatchPanel.vue'
+import PromoteBacklogModal, { type PromoteBacklogFormPayload } from '../components/tasks/PromoteBacklogModal.vue'
 import TaskDetailPanel from '../components/tasks/TaskDetailPanel.vue'
 import WorkOrderDetailPanel from '../components/tasks/WorkOrderDetailPanel.vue'
 import {
@@ -1130,19 +623,14 @@ import {
 import {
   ArrowLeft as ArrowLeftIcon,
   ArrowUpRight as ArrowUpRightIcon,
-  CheckCircle2 as CheckCircle2Icon,
   ChevronDown as ChevronDownIcon,
-  Clock as ClockIcon,
   Cpu as CpuIcon,
   Loader2 as Loader2Icon,
-  PauseCircle as PauseCircleIcon,
   Plus as PlusIcon,
   RefreshCw as RefreshCwIcon,
   Search as SearchIcon,
-  Send as SendIcon,
   Sparkles as SparklesIcon,
-  Trash2 as Trash2Icon,
-  XCircle as XCircleIcon
+  Trash2 as Trash2Icon
 } from 'lucide-vue-next'
 
 const HISTORY_PAGE = 10
@@ -1152,14 +640,12 @@ const OPAQUE_WS_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 
 const tasksStore = useTasksStore()
 const chatStore = useChatStore()
-const approvalsStore = useApprovalsStore()
 const swarmStore = useSwarmStore()
 const { tasks, currentTask } = storeToRefs(tasksStore)
 const {
   orders,
   loadingOrders,
   mutatingOrderId,
-  triagingOrderId,
   reconcilingOrders,
   error: swarmError,
   backlogItems,
@@ -1190,27 +676,12 @@ function onTabKeydown(e: KeyboardEvent): void {
 
 // --- Personal Backlog --------------------------------------------------------
 
-type BacklogFilter = BacklogStatus | 'all'
-
-const backlogFilterOptions: ReadonlyArray<{ value: BacklogFilter; labelKey: string }> = [
-  { value: 'pending', labelKey: 'backlog.filter.pending' },
-  { value: 'all', labelKey: 'backlog.filter.all' },
-  { value: 'dispatched', labelKey: 'backlog.filter.dispatched' },
-  { value: 'deferred', labelKey: 'backlog.filter.deferred' },
-  { value: 'dismissed', labelKey: 'backlog.filter.dismissed' }
-]
-
 const backlogStatusFilter = ref<BacklogFilter>('pending')
 const quickBacklogText = ref('')
 const selectedBacklogId = ref<string>('')
 const deleteBacklogTarget = ref<BacklogItem | null>(null)
 const promoteTarget = ref<BacklogItem | null>(null)
 const promoteSuccessOrderId = ref<string | null>(null)
-const promoteForm = ref<{ goal: string; workspace_id: string; mode: string }>({
-  goal: '',
-  workspace_id: '',
-  mode: 'readonly'
-})
 
 const pendingBacklogCount = computed(
   () => backlogItems.value.filter((item) => item.status === 'pending').length
@@ -1225,64 +696,12 @@ const selectedBacklogItem = computed<BacklogItem | null>(
   () => backlogItems.value.find((item) => item.item_id === selectedBacklogId.value) ?? null
 )
 
-function parseBacklogPayload(item: BacklogItem): Record<string, unknown> {
-  if (item.parsed_work_order && typeof item.parsed_work_order === 'object') {
-    return item.parsed_work_order
-  }
-  const raw = item.parsed_work_order_json
-  if (raw && typeof raw === 'object') return raw
-  if (typeof raw === 'string' && raw.trim()) {
-    try {
-      const parsed = JSON.parse(raw)
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>
-      }
-    } catch {
-      return {}
-    }
-  }
-  return {}
-}
-
 const selectedBacklogParsedPreview = computed<string>(() => {
   if (!selectedBacklogItem.value) return ''
   const parsed = parseBacklogPayload(selectedBacklogItem.value)
   if (Object.keys(parsed).length === 0) return ''
   return JSON.stringify(parsed, null, 2)
 })
-
-function backlogBadgeVariant(status: string): BadgeVariant {
-  if (status === 'dispatched') return 'success'
-  if (status === 'pending') return 'warning'
-  if (status === 'deferred') return 'info'
-  return 'default'
-}
-
-function backlogStatusIcon(status: string) {
-  if (status === 'dispatched') return CheckCircle2Icon
-  if (status === 'pending') return ClockIcon
-  if (status === 'deferred') return PauseCircleIcon
-  return XCircleIcon
-}
-
-function backlogStatusLabel(status: string): string {
-  const key = `backlog.status.${status}`
-  const translated = t(key)
-  return translated === key ? status : translated
-}
-
-function formatIsoTime(raw?: string | null): string {
-  if (!raw) return '—'
-  const d = new Date(raw)
-  if (Number.isNaN(d.getTime())) return raw
-  const sameDay = d.toDateString() === new Date().toDateString()
-  return d.toLocaleString(
-    lang.value === 'pl' ? 'pl-PL' : 'en-US',
-    sameDay
-      ? { hour: '2-digit', minute: '2-digit' }
-      : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
-  )
-}
 
 function selectBacklogItem(itemId: string): void {
   selectedBacklogId.value = itemId
@@ -1308,36 +727,10 @@ async function setBacklogStatus(itemId: string, status: BacklogStatus): Promise<
   await swarmStore.updateBacklogItem(itemId, { status })
 }
 
-function openPromoteModal(item: BacklogItem): void {
-  const parsed = parseBacklogPayload(item)
-  const parsedGoal = typeof parsed.goal === 'string' && parsed.goal.trim() ? parsed.goal.trim() : ''
-  const parsedWs =
-    typeof parsed.workspace_id === 'string' && parsed.workspace_id.trim()
-      ? parsed.workspace_id.trim()
-      : ''
-  const parsedMode =
-    typeof parsed.mode_request === 'string' &&
-    ['readonly', 'edit', 'destructive', 'full'].includes(parsed.mode_request.trim())
-      ? parsed.mode_request.trim()
-      : 'readonly'
-  promoteForm.value = {
-    goal: parsedGoal || item.transcript_masked || item.item_id,
-    workspace_id: parsedWs || item.workspace_id || item.repo_hint || '',
-    mode: parsedMode
-  }
-  promoteTarget.value = item
-}
-
-async function confirmPromoteBacklog(): Promise<void> {
+async function confirmPromoteBacklog(payload: PromoteBacklogFormPayload): Promise<void> {
   const item = promoteTarget.value
-  if (!item || !promoteForm.value.goal.trim()) return
-  const res = await swarmStore.promoteBacklogToOrder(item, {
-    payload: {
-      goal: promoteForm.value.goal.trim(),
-      workspace_id: promoteForm.value.workspace_id.trim(),
-      mode_request: promoteForm.value.mode
-    }
-  })
+  if (!item) return
+  const res = await swarmStore.promoteBacklogToOrder(item, { payload: { goal: payload.goal, workspace_id: payload.workspace_id, mode_request: payload.mode_request } })
   if (res.ok && res.order_id) {
     promoteTarget.value = null
     promoteSuccessOrderId.value = res.order_id
@@ -1526,6 +919,11 @@ function selectTask(id: string): void {
   void tasksStore.fetchTask(id)
 }
 
+function onTaskCreated(id: string): void {
+  selectTask(id)
+  mobileDetailOpen.value = true
+}
+
 async function selectOrder(orderId: string): Promise<void> {
   swarmStore.selectOrder(orderId)
   syncSelectionHash()
@@ -1593,36 +991,14 @@ async function refreshCurrent(): Promise<void> {
   else await swarmStore.fetchBacklog()
 }
 
-// --- WorkOrder Triage, 2-Step Stale Reconcile & Recipes ---------------------
+// --- 2-Step Stale Reconcile --------------------------------------------------
 
-const triageResultByOrder = ref<Record<string, WorkOrderTriageResponse>>({})
-const triageErrorByOrder = ref<Record<string, string>>({})
 const reconcileCandidates = ref<string[]>([])
 const reconcileNotice = ref<string | null>(null)
-const availableRecipes = ref<RecipeInfo[]>([])
-const loadingRecipes = ref<boolean>(false)
-const recipesLoaded = ref<boolean>(false)
 
 const reconcileConfirmBody = computed(() =>
   t('orders.reconcile.confirm_body').replace('{count}', String(reconcileCandidates.value.length))
 )
-
-async function runOrderTriage(orderId: string): Promise<void> {
-  const { [orderId]: _prevErr, ...restErr } = triageErrorByOrder.value
-  triageErrorByOrder.value = restErr
-  const res = await swarmStore.triageWorkOrder(orderId)
-  if (res.ok && res.triage) {
-    triageResultByOrder.value = {
-      ...triageResultByOrder.value,
-      [orderId]: res.triage
-    }
-  } else if (!res.ok && res.message) {
-    triageErrorByOrder.value = {
-      ...triageErrorByOrder.value,
-      [orderId]: res.message
-    }
-  }
-}
 
 async function previewReconcileOrders(): Promise<void> {
   reconcileNotice.value = null
@@ -1651,20 +1027,6 @@ async function confirmReconcileOrders(): Promise<void> {
       : t('orders.reconcile.done').replace('{cancelled}', String(cancelledCount))
 }
 
-async function loadRecipesOnce(): Promise<void> {
-  if (recipesLoaded.value || loadingRecipes.value) return
-  loadingRecipes.value = true
-  try {
-    const list = await api.listRecipes()
-    availableRecipes.value = Array.isArray(list) ? list : []
-    recipesLoaded.value = true
-  } catch {
-    availableRecipes.value = []
-  } finally {
-    loadingRecipes.value = false
-  }
-}
-
 // --- WorkOrder lifecycle -----------------------------------------------------
 
 async function pauseOrder(order: WorkOrderInfo) {
@@ -1685,195 +1047,6 @@ async function fenceOrder(order: WorkOrderInfo) {
   if (!window.confirm(prompt)) return
   await swarmStore.fenceOrder(order.order_id, { expected_epoch: order.epoch, reason: 'fenced from cockpit' })
 }
-
-// --- WorkOrder dispatch (host inventory) -------------------------------------
-
-interface DispatchHostOption {
-  host_id: string
-  healthy: boolean
-}
-
-const dispatchDraftByOrder = ref<Record<string, WorkOrderDispatchPayload>>({})
-const dispatchErrorByOrder = ref<Record<string, string>>({})
-const dispatchingOrderId = ref<string | null>(null)
-
-const dispatchHosts = computed<DispatchHostOption[]>(() => {
-  const seen = new Map<string, DispatchHostOption>()
-  for (const dev of swarmStore.devices) {
-    if (!dev.device_id) continue
-    const prev = seen.get(dev.device_id)
-    if (!prev) {
-      seen.set(dev.device_id, { host_id: dev.device_id, healthy: Boolean(dev.healthy) })
-    } else if (dev.healthy) {
-      prev.healthy = true
-    }
-  }
-  return Array.from(seen.values())
-})
-
-function dispatchDraft(order: WorkOrderInfo): WorkOrderDispatchPayload {
-  const existing = dispatchDraftByOrder.value[order.order_id]
-  if (existing) return existing
-  const presetHost =
-    order.host_id && dispatchHosts.value.some((h) => h.host_id === order.host_id) ? order.host_id : ''
-  return { host_id: presetHost, workspace_id: '', harness_id: '' }
-}
-
-function isHostInventoryLoading(hostId: string): boolean {
-  if (!hostId) return false
-  return swarmStore.loadingWorkspacesHost.has(hostId) || swarmStore.loadingHarnessHost.has(hostId)
-}
-
-function dispatchWorkspacesForHost(hostId: string): HostWorkspace[] {
-  if (!hostId) return []
-  const reported = swarmStore.workspacesByHost[hostId] || []
-  const liveWsIds = new Set(
-    swarmStore.devices
-      .filter((d) => d.device_id === hostId && d.workspace_id && OPAQUE_WS_ID_RE.test(d.workspace_id))
-      .map((d) => d.workspace_id)
-  )
-  const out: HostWorkspace[] = []
-  const blockedIds = new Set<string>()
-  for (const ws of reported) {
-    if (!OPAQUE_WS_ID_RE.test(ws.workspace_id)) continue
-    if (ws.state !== 'enrolled') {
-      blockedIds.add(ws.workspace_id)
-      continue
-    }
-    if (ws.connected || liveWsIds.has(ws.workspace_id)) {
-      out.push(ws)
-    }
-  }
-  for (const wsId of liveWsIds) {
-    if (blockedIds.has(wsId) || out.some((w) => w.workspace_id === wsId)) continue
-    out.push({
-      workspace_id: wsId,
-      label: wsId,
-      state: 'enrolled',
-      connected: true,
-      last_seen: ''
-    })
-  }
-  return out
-}
-
-function dispatchHarnessesForHost(hostId: string): HostHarnessInfo[] {
-  if (!hostId) return []
-  return (swarmStore.harnessesByHost[hostId] || []).filter((h) => h.status !== 'offline')
-}
-
-function formatDispatchLimitNum(val: number): string {
-  return Number.isInteger(val) ? String(val) : val.toFixed(2).replace(/\.?0+$/, '')
-}
-
-function formatDispatchWorkspaceOption(ws: HostWorkspace): string {
-  const title = ws.label || ws.workspace_id
-  return `${title} (${ws.workspace_id})`
-}
-
-function formatDispatchHarnessOption(h: HostHarnessInfo): string {
-  const lim = h.limits
-  if (lim && typeof lim.remaining === 'number' && typeof lim.limit === 'number') {
-    const unit = lim.unit && lim.unit !== 'unknown' ? ` ${lim.unit}` : ''
-    return `${h.harness_id} (${formatDispatchLimitNum(lim.remaining)}/${formatDispatchLimitNum(lim.limit)}${unit})`
-  }
-  if (lim && typeof lim.used === 'number' && typeof lim.limit === 'number') {
-    const rem = Math.max(0, lim.limit - lim.used)
-    const unit = lim.unit && lim.unit !== 'unknown' ? ` ${lim.unit}` : ''
-    return `${h.harness_id} (${formatDispatchLimitNum(rem)}/${formatDispatchLimitNum(lim.limit)}${unit})`
-  }
-  return h.harness_id
-}
-
-function syncDefaultHostSelections(orderId: string, hostId: string): void {
-  const current = dispatchDraftByOrder.value[orderId]
-  if (!current || current.host_id !== hostId) return
-  const workspaces = dispatchWorkspacesForHost(hostId)
-  const harnesses = dispatchHarnessesForHost(hostId)
-  const nextWs =
-    current.workspace_id && workspaces.some((w) => w.workspace_id === current.workspace_id)
-      ? current.workspace_id
-      : workspaces[0]?.workspace_id ?? ''
-  const nextHarness =
-    current.harness_id && harnesses.some((h) => h.harness_id === current.harness_id)
-      ? current.harness_id
-      : harnesses[0]?.harness_id ?? ''
-  dispatchDraftByOrder.value = {
-    ...dispatchDraftByOrder.value,
-    [orderId]: { host_id: hostId, workspace_id: nextWs, harness_id: nextHarness }
-  }
-}
-
-async function onDispatchHostSelect(orderId: string, hostId: string): Promise<void> {
-  const { [orderId]: _err, ...restErrors } = dispatchErrorByOrder.value
-  dispatchErrorByOrder.value = restErrors
-  dispatchDraftByOrder.value = {
-    ...dispatchDraftByOrder.value,
-    [orderId]: { host_id: hostId, workspace_id: '', harness_id: '' }
-  }
-  if (!hostId) return
-  await Promise.all([swarmStore.fetchHostWorkspaces(hostId), swarmStore.fetchHostHarnesses(hostId)])
-  syncDefaultHostSelections(orderId, hostId)
-}
-
-function onDispatchFieldChange(
-  orderId: string,
-  field: 'workspace_id' | 'harness_id',
-  value: string
-): void {
-  const order = orders.value.find((o) => o.order_id === orderId)
-  const base = order ? dispatchDraft(order) : { host_id: '', workspace_id: '', harness_id: '' }
-  const { [orderId]: _err, ...restErrors } = dispatchErrorByOrder.value
-  dispatchErrorByOrder.value = restErrors
-  dispatchDraftByOrder.value = {
-    ...dispatchDraftByOrder.value,
-    [orderId]: { ...base, [field]: value }
-  }
-}
-
-function canSubmitDispatch(order: WorkOrderInfo): boolean {
-  if (order.status !== 'QUEUED') return false
-  if (mutatingOrderId.value === order.order_id || dispatchingOrderId.value === order.order_id) return false
-  const draft = dispatchDraft(order)
-  return Boolean(draft.host_id && draft.workspace_id && draft.harness_id)
-}
-
-async function submitOrderDispatch(order: WorkOrderInfo): Promise<void> {
-  const draft = dispatchDraft(order)
-  if (!draft.host_id || !draft.workspace_id || !draft.harness_id) return
-  const { [order.order_id]: _err, ...restErrors } = dispatchErrorByOrder.value
-  dispatchErrorByOrder.value = restErrors
-  dispatchingOrderId.value = order.order_id
-  try {
-    const res = await swarmStore.dispatchOrder(order.order_id, {
-      host_id: draft.host_id,
-      workspace_id: draft.workspace_id,
-      harness_id: draft.harness_id
-    })
-    if (!res.ok) {
-      dispatchErrorByOrder.value = {
-        ...dispatchErrorByOrder.value,
-        [order.order_id]: res.message || t('orders.dispatch.error')
-      }
-    }
-  } finally {
-    dispatchingOrderId.value = null
-  }
-}
-
-watch(
-  [orders, dispatchHosts],
-  ([orderList, hosts]) => {
-    for (const order of orderList) {
-      if (order.status !== 'QUEUED') continue
-      if (dispatchDraftByOrder.value[order.order_id]) continue
-      if (order.host_id && hosts.some((h) => h.host_id === order.host_id)) {
-        void onDispatchHostSelect(order.order_id, order.host_id)
-      }
-    }
-  },
-  { immediate: true }
-)
 
 let preserveMobileDetailOnTabChange = false
 
@@ -1903,7 +1076,7 @@ async function refreshOrders() {
   await Promise.all([swarmStore.fetchOrders(), swarmStore.fetchHosts()])
 }
 
-// --- Task creation & device delegation ---------------------------------------
+// --- Task creation & connected devices ---------------------------------------
 
 const newTask = ref<TaskCreateRequest>({
   task: chatStore.pendingTaskDraft || '',
@@ -1925,53 +1098,6 @@ const newTask = ref<TaskCreateRequest>({
 const selectedExecutorMode = ref<'botex' | 'device'>('botex')
 const connectedDevices = ref<ConnectedDeviceInfo[]>([])
 const selectedDeviceKey = ref<string>('')
-const deviceDelegateForm = ref<{ skill: string; paramsJson: string; requireApproval: boolean }>({
-  skill: '',
-  paramsJson: '{}',
-  requireApproval: false
-})
-const deviceDelegateError = ref<string>('')
-
-const selectedDevice = computed<ConnectedDeviceInfo | null>(() => {
-  return (
-    connectedDevices.value.find(
-      (d) => `${d.device_id}:${d.workspace_id}` === selectedDeviceKey.value
-    ) || null
-  )
-})
-
-const availableDeviceSkills = computed<ConnectedDeviceSkill[]>(() => {
-  return selectedDevice.value?.capabilities?.delegation?.skills || []
-})
-
-const selectedDeviceSkill = computed<ConnectedDeviceSkill | null>(() => {
-  return (
-    availableDeviceSkills.value.find((s) => s.name === deviceDelegateForm.value.skill) || null
-  )
-})
-
-watch(selectedDevice, (dev) => {
-  if (!dev) {
-    deviceDelegateForm.value.skill = ''
-    return
-  }
-  const skills = dev.capabilities?.delegation?.skills || []
-  if (skills.length > 0 && !skills.some((s) => s.name === deviceDelegateForm.value.skill)) {
-    deviceDelegateForm.value.skill = skills[0].name
-  }
-})
-
-watch(selectedDeviceSkill, (sk) => {
-  if (sk && !sk.read_only) {
-    deviceDelegateForm.value.requireApproval = true
-  }
-})
-
-watch(selectedExecutorMode, (val) => {
-  if (val === 'botex') {
-    newTask.value.executor = val
-  }
-})
 
 async function refreshConnectedDevices() {
   try {
@@ -1989,17 +1115,8 @@ async function refreshConnectedDevices() {
 function openDeviceDelegateModal(dev: ConnectedDeviceInfo) {
   selectedDeviceKey.value = `${dev.device_id}:${dev.workspace_id}`
   selectedExecutorMode.value = 'device'
-  deviceDelegateError.value = ''
   showCreateModal.value = true
 }
-
-watch(showCreateModal, (open) => {
-  if (open) {
-    deviceDelegateError.value = ''
-    refreshConnectedDevices()
-    void loadRecipesOnce()
-  }
-})
 
 onMounted(() => {
   lgQuery?.addEventListener('change', onLgChange)
@@ -2051,98 +1168,6 @@ function retryTask(task: TaskDetail) {
     task: task.request.task || task.task || newTask.value.task
   }
   showCreateModal.value = true
-}
-
-function hasForbiddenCommandKey(obj: unknown, depth = 0): boolean {
-  if (depth > 8 || !obj || typeof obj !== 'object') return false
-  if (Array.isArray(obj)) {
-    return obj.some((item) => hasForbiddenCommandKey(item, depth + 1))
-  }
-  const blocked = new Set([
-    'command',
-    'cmd',
-    'shell',
-    'script',
-    'code',
-    'eval',
-    'exec',
-    'argv',
-    'args',
-    'powershell',
-    'pwsh',
-    'bash'
-  ])
-  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
-    if (blocked.has(k.normalize('NFKC').trim().toLowerCase()) || hasForbiddenCommandKey(v, depth + 1)) {
-      return true
-    }
-  }
-  return false
-}
-
-async function handleCreateTask() {
-  if (selectedExecutorMode.value === 'device') {
-    deviceDelegateError.value = ''
-    const dev = selectedDevice.value
-    const sk = selectedDeviceSkill.value
-    if (!dev || !dev.can_delegate || !sk) {
-      deviceDelegateError.value = t('deviceOptInDisabled')
-      return
-    }
-    let parsedParams: Record<string, unknown> = {}
-    try {
-      const rawText = (deviceDelegateForm.value.paramsJson || '{}').trim() || '{}'
-      const parsed = JSON.parse(rawText)
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        deviceDelegateError.value = t('tasks.params.not_object')
-        return
-      }
-      if (hasForbiddenCommandKey(parsed)) {
-        deviceDelegateError.value = t('tasks.params.forbidden_key')
-        return
-      }
-      parsedParams = parsed as Record<string, unknown>
-    } catch {
-      deviceDelegateError.value = t('tasks.params.invalid_json')
-      return
-    }
-    try {
-      const res = await api.delegateToDevice({
-        device_id: dev.device_id,
-        workspace_id: dev.workspace_id,
-        skill: sk.name,
-        sha256: sk.sha256,
-        params: parsedParams,
-        task: newTask.value.task.trim(),
-        require_approval: deviceDelegateForm.value.requireApproval
-      })
-      showCreateModal.value = false
-      selectTask(res.task_id)
-      mobileDetailOpen.value = true
-      await tasksStore.fetchTasks()
-      await tasksStore.fetchTask(res.task_id)
-      if (res.approval_required) {
-        await approvalsStore.fetchApprovals(res.task_id)
-      }
-    } catch (err: unknown) {
-      const apiErr = err as { detail?: unknown; message?: unknown }
-      deviceDelegateError.value = String(apiErr.detail || apiErr.message || t('tasks.delegation_failed'))
-    }
-    return
-  }
-
-  if (!newTask.value.task.trim()) return
-  const createdId = await tasksStore.createTask({
-    ...newTask.value,
-    executor: 'botex',
-    budget_limit_usd: Number(newTask.value.budget_limit_usd),
-    max_turns: Number(newTask.value.max_turns)
-  })
-  if (createdId) {
-    showCreateModal.value = false
-    selectTask(createdId)
-    mobileDetailOpen.value = true
-  }
 }
 
 // --- Class helpers -----------------------------------------------------------

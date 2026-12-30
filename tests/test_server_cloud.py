@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -3489,6 +3490,476 @@ def test_swarm_rest_mutations_emit_ws_events(client, monkeypatch, tmp_path):
     assert r_msg.status_code == 201
     assert events[-1][0] == "channel_message"
     assert events[-1][1]["channel_id"] == "chan-ws"
+
+
+# ---------------------------------------------------------------------------
+# Plan 172: Operator-approved Edge enrollment
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def edge_enroll_client(monkeypatch, tmp_path):
+    """Strict-auth client with an isolated device-token store and enrollment registry."""
+    from botex.core.device_tokens import DeviceTokenStore
+
+    monkeypatch.delenv("BOTEX_ACCESS_TOKEN_HASH", raising=False)
+    monkeypatch.delenv("BOTEX_AGENT_TOKEN_HASH", raising=False)
+    monkeypatch.setenv("BOTEX_ACCESS_TOKEN", "op-token-172")
+    monkeypatch.setenv("BOTEX_AGENT_TOKEN", "agent-token-172-a")
+    monkeypatch.setattr(server_cloud, "_EDGE_ENROLL_TIMEOUT_S", 5.0)
+    monkeypatch.setattr(server_cloud, "_EDGE_ENROLL_RETRIEVAL_WINDOW_S", 30.0)
+    store = DeviceTokenStore(tmp_path / "enroll_tokens.json")
+    monkeypatch.setattr(server_cloud, "_edge_token_store", lambda: store)
+    server_cloud._ENROLL_REQUESTS.clear()
+    server_cloud._GATEWAY_RATE_LIMITER.reset()
+
+    with TestClient(app) as test_client:
+        yield SimpleNamespace(
+            client=test_client,
+            store=store,
+            operator_token="op-token-172",
+            agent_token="agent-token-172-a",
+        )
+
+    enrollment_ids = list(server_cloud._ENROLL_REQUESTS)
+    server_cloud._ENROLL_REQUESTS.clear()
+    for enrollment_id in enrollment_ids:
+        default_approval_manager.clear_task(f"enroll_{enrollment_id}")
+
+
+def _edge_enroll_headers(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _edge_operator_browser_headers(client: TestClient, token: str) -> dict:
+    issue = client.post(
+        "/api/auth/gate",
+        headers={"Authorization": f"Bearer {token}", "Origin": "http://testserver"},
+    )
+    assert issue.status_code == 200
+    cookie_val = issue.cookies.get("botex_gate")
+    assert cookie_val
+    return {
+        "Authorization": f"Bearer {token}",
+        "Origin": "http://testserver",
+        "Cookie": f"botex_gate={cookie_val}",
+    }
+
+
+def _post_edge_enroll(
+    client: TestClient,
+    token: str,
+    device_id: str,
+    workspace_id: str,
+    **overrides,
+):
+    body = {
+        "device_id": device_id,
+        "workspace_id": workspace_id,
+        "label": "Enrollment test host",
+        "reason": "operator-mediated onboarding",
+    }
+    body.update(overrides)
+    return client.post(
+        "/api/edge/enroll-requests",
+        headers=_edge_enroll_headers(token),
+        json=body,
+    )
+
+
+def _decide_edge_enroll(
+    client: TestClient,
+    operator_token: str,
+    action_id: str,
+    approved: bool,
+):
+    return client.post(
+        f"/api/approvals/{action_id}/decide",
+        headers=_edge_operator_browser_headers(client, operator_token),
+        json={"approved": approved, "reason": "test decision"},
+    )
+
+
+def _wait_edge_enroll_status(
+    client: TestClient,
+    enrollment_id: str,
+    headers: dict,
+    expected: str,
+    timeout_s: float = 3.0,
+) -> dict:
+    deadline = time.monotonic() + timeout_s
+    last = "no response"
+    while time.monotonic() < deadline:
+        resp = client.get(f"/api/edge/enroll-requests/{enrollment_id}", headers=headers)
+        last = f"{resp.status_code}: {resp.text[:300]}"
+        if resp.status_code == 200:
+            data = resp.json()
+            if data.get("status") == expected:
+                return data
+        time.sleep(0.02)
+    pytest.fail(f"enrollment {enrollment_id} did not reach {expected}; last={last}")
+
+
+def test_edge_enroll_request_creates_high_risk_approval_without_token_material(
+    edge_enroll_client,
+):
+    env = edge_enroll_client
+    resp = _post_edge_enroll(env.client, env.agent_token, "dev_contract", "ws_contract")
+    assert resp.status_code == 201, resp.text
+    created = resp.json()
+    assert created["ok"] is True
+    assert created["status"] == "pending"
+    enrollment_id = created["enrollment_id"]
+    action_id = created["action_id"]
+    assert action_id
+
+    list_resp = env.client.get(
+        f"/api/approvals?task_id=enroll_{enrollment_id}",
+        headers=_edge_enroll_headers(env.agent_token),
+    )
+    assert list_resp.status_code == 200
+    rows = list_resp.json()["pending_actions"]
+    assert len(rows) == 1
+    action = rows[0]
+    assert action["action_id"] == action_id
+    assert action["tool_name"] == "edge_enroll"
+    assert action["risk_level"] == "high"
+    assert isinstance(action["timeout_s"], (int, float))
+    assert action["timeout_s"] > 0
+    assert action["params"]["scopes"] == [
+        "task_pull:ws_contract",
+        "result_push:ws_contract",
+    ]
+    assert action["params"]["ttl_s"] == 30 * 24 * 3600
+    preview = action["preview"]
+    assert preview.startswith("Edge host enrollment request\n")
+    assert "Device: dev_contract" in preview
+    assert "Workspace: ws_contract" in preview
+    assert "Scopes: task_pull:ws_contract, result_push:ws_contract" in preview
+    assert "TTL: 30d" in preview
+    assert "Label: Enrollment test host" in preview
+    assert "Reason: operator-mediated onboarding" in preview
+    assert "Requested by: agent" in preview
+    assert "btxd_" not in list_resp.text
+    assert "btxd_" not in json.dumps(action)
+
+
+def test_edge_enroll_operator_approval_mints_and_requester_retrieves_exactly_once(
+    edge_enroll_client,
+):
+    env = edge_enroll_client
+    resp = _post_edge_enroll(env.client, env.agent_token, "dev_once", "ws_once")
+    assert resp.status_code == 201, resp.text
+    created = resp.json()
+    enrollment_id = created["enrollment_id"]
+
+    decide = _decide_edge_enroll(
+        env.client, env.operator_token, created["action_id"], approved=True
+    )
+    assert decide.status_code == 200, decide.text
+
+    first = _wait_edge_enroll_status(
+        env.client,
+        enrollment_id,
+        _edge_enroll_headers(env.agent_token),
+        "approved",
+    )
+    token = first.get("token", "")
+    assert token.startswith("btxd_")
+    assert first["token_available"] is True
+    assert (
+        env.store.verify_token(
+            token,
+            required_scopes=["task_pull:ws_once", "result_push:ws_once"],
+        )
+        is not None
+    )
+
+    second = env.client.get(
+        f"/api/edge/enroll-requests/{enrollment_id}",
+        headers=_edge_enroll_headers(env.agent_token),
+    )
+    assert second.status_code == 200
+    assert "token" not in second.json()
+    assert second.json()["token_available"] is False
+
+    serialized_action = json.dumps(default_approval_manager.get_action(created["action_id"]) or {})
+    assert token not in serialized_action
+    assert "btxd_" not in serialized_action
+
+
+def test_edge_enroll_retrieval_is_principal_bound_and_operator_gets_status_only(
+    edge_enroll_client, monkeypatch
+):
+    env = edge_enroll_client
+    resp = _post_edge_enroll(env.client, env.agent_token, "dev_bound", "ws_bound")
+    assert resp.status_code == 201, resp.text
+    created = resp.json()
+    enrollment_id = created["enrollment_id"]
+    decide = _decide_edge_enroll(
+        env.client, env.operator_token, created["action_id"], approved=True
+    )
+    assert decide.status_code == 200, decide.text
+
+    operator_headers = _edge_operator_browser_headers(env.client, env.operator_token)
+    operator_view = _wait_edge_enroll_status(
+        env.client, enrollment_id, operator_headers, "approved"
+    )
+    assert operator_view["token_available"] is True
+    assert "token" not in operator_view
+
+    monkeypatch.setenv("BOTEX_AGENT_TOKEN", "agent-token-172-b")
+    different_agent = env.client.get(
+        f"/api/edge/enroll-requests/{enrollment_id}",
+        headers=_edge_enroll_headers("agent-token-172-b"),
+    )
+    assert different_agent.status_code == 404
+
+    operator_again = env.client.get(
+        f"/api/edge/enroll-requests/{enrollment_id}", headers=operator_headers
+    )
+    assert operator_again.status_code == 200
+    assert "token" not in operator_again.json()
+
+    monkeypatch.setenv("BOTEX_AGENT_TOKEN", env.agent_token)
+    requester = env.client.get(
+        f"/api/edge/enroll-requests/{enrollment_id}",
+        headers=_edge_enroll_headers(env.agent_token),
+    )
+    assert requester.status_code == 200
+    assert requester.json()["token"].startswith("btxd_")
+
+
+def test_edge_enroll_rejection_mints_nothing(edge_enroll_client):
+    env = edge_enroll_client
+    initial_count = len(env.store.list_tokens())
+    resp = _post_edge_enroll(env.client, env.agent_token, "dev_reject", "ws_reject")
+    assert resp.status_code == 201, resp.text
+    created = resp.json()
+
+    decide = _decide_edge_enroll(
+        env.client, env.operator_token, created["action_id"], approved=False
+    )
+    assert decide.status_code == 200, decide.text
+    rejected = _wait_edge_enroll_status(
+        env.client,
+        created["enrollment_id"],
+        _edge_enroll_headers(env.agent_token),
+        "rejected",
+    )
+    assert rejected["token_available"] is False
+    assert "token" not in rejected
+    assert len(env.store.list_tokens()) == initial_count
+
+
+def test_edge_enroll_scope_validation_and_ttl_clamps(edge_enroll_client):
+    env = edge_enroll_client
+    bad_scope_sets = [
+        ["task_pull:*"],
+        ["unknown_kind:ws_val"],
+        ["task_pull:other_ws"],
+        ["task_pull:ws_val", "work_order_create:*"],
+        ["task_pull"],
+    ]
+    for scopes in bad_scope_sets:
+        bad = _post_edge_enroll(
+            env.client,
+            env.agent_token,
+            "dev_val",
+            "ws_val",
+            scopes=scopes,
+        )
+        assert bad.status_code == 400, bad.text
+    assert server_cloud._ENROLL_REQUESTS == {}
+
+    low = _post_edge_enroll(
+        env.client,
+        env.agent_token,
+        "dev_ttl_low",
+        "ws_ttl",
+        ttl_s=1,
+    )
+    assert low.status_code == 201, low.text
+    low_action_id = low.json()["action_id"]
+    low_rows = env.client.get(
+        f"/api/approvals?task_id=enroll_{low.json()['enrollment_id']}",
+        headers=_edge_enroll_headers(env.agent_token),
+    ).json()["pending_actions"]
+    assert low_rows[0]["params"]["ttl_s"] == 300
+    reject_low = _decide_edge_enroll(env.client, env.operator_token, low_action_id, False)
+    assert reject_low.status_code == 200
+
+    high = _post_edge_enroll(
+        env.client,
+        env.agent_token,
+        "dev_ttl_high",
+        "ws_ttl",
+        ttl_s=90 * 24 * 3600,
+    )
+    assert high.status_code == 201, high.text
+    high_created = high.json()
+    high_rows = env.client.get(
+        f"/api/approvals?task_id=enroll_{high_created['enrollment_id']}",
+        headers=_edge_enroll_headers(env.agent_token),
+    ).json()["pending_actions"]
+    assert high_rows[0]["params"]["ttl_s"] == 30 * 24 * 3600
+    approve_high = _decide_edge_enroll(
+        env.client, env.operator_token, high_created["action_id"], True
+    )
+    assert approve_high.status_code == 200
+    _wait_edge_enroll_status(
+        env.client,
+        high_created["enrollment_id"],
+        _edge_enroll_headers(env.agent_token),
+        "approved",
+    )
+    minted = next(row for row in env.store.list_tokens() if row["device_id"] == "dev_ttl_high")
+    lifetime = minted["expires_at"] - minted["issued_at"]
+    assert abs(lifetime - 30 * 24 * 3600) < 2.0
+
+
+def test_edge_enroll_dedupe_409_and_per_principal_pending_limit_429(edge_enroll_client):
+    env = edge_enroll_client
+    first = _post_edge_enroll(env.client, env.agent_token, "dev_dupe", "ws_dupe")
+    assert first.status_code == 201, first.text
+    first_id = first.json()["enrollment_id"]
+
+    duplicate = _post_edge_enroll(env.client, env.agent_token, "dev_dupe", "ws_dupe")
+    assert duplicate.status_code == 409
+    detail = duplicate.json()["detail"]
+    assert detail["error"] == "duplicate_enrollment_request"
+    assert detail["enrollment_id"] == first_id
+
+    for index in range(4):
+        resp = _post_edge_enroll(
+            env.client,
+            env.agent_token,
+            f"dev_rate_{index}",
+            "ws_rate",
+        )
+        assert resp.status_code == 201, resp.text
+
+    sixth = _post_edge_enroll(env.client, env.agent_token, "dev_rate_5", "ws_rate")
+    assert sixth.status_code == 429
+    assert len(server_cloud._ENROLL_REQUESTS) == 5
+
+
+def test_edge_enroll_approval_masks_secret_and_token_shaped_free_text(edge_enroll_client):
+    env = edge_enroll_client
+    secret_key = "sk-or-v1-abcdef1234567890abcdef1234567890"
+    token_shape = "btxd_0123456789abcdef." + "A" * 43
+    resp = _post_edge_enroll(
+        env.client,
+        env.agent_token,
+        "dev_mask",
+        "ws_mask",
+        label=f"label with {secret_key}",
+        reason=f"reason with {secret_key} and pasted {token_shape}",
+    )
+    assert resp.status_code == 201, resp.text
+    enrollment_id = resp.json()["enrollment_id"]
+    list_resp = env.client.get(
+        f"/api/approvals?task_id=enroll_{enrollment_id}",
+        headers=_edge_enroll_headers(env.agent_token),
+    )
+    assert list_resp.status_code == 200
+    assert secret_key not in list_resp.text
+    assert token_shape not in list_resp.text
+    assert "btxd_" not in list_resp.text
+    action = list_resp.json()["pending_actions"][0]
+    assert "[REDACTED]" in action["preview"]
+    assert secret_key not in json.dumps(action)
+    assert "btxd_" not in json.dumps(action)
+
+
+def test_edge_enroll_retrieval_window_expiry_wipes_slot(edge_enroll_client, monkeypatch):
+    env = edge_enroll_client
+    monkeypatch.setattr(server_cloud, "_EDGE_ENROLL_RETRIEVAL_WINDOW_S", 0.15)
+    resp = _post_edge_enroll(env.client, env.agent_token, "dev_expire", "ws_expire")
+    assert resp.status_code == 201, resp.text
+    created = resp.json()
+    decide = _decide_edge_enroll(
+        env.client, env.operator_token, created["action_id"], approved=True
+    )
+    assert decide.status_code == 200
+
+    operator_headers = _edge_operator_browser_headers(env.client, env.operator_token)
+    approved = _wait_edge_enroll_status(
+        env.client,
+        created["enrollment_id"],
+        operator_headers,
+        "approved",
+    )
+    assert "token" not in approved
+    time.sleep(0.25)
+    late = env.client.get(
+        f"/api/edge/enroll-requests/{created['enrollment_id']}",
+        headers=_edge_enroll_headers(env.agent_token),
+    )
+    assert late.status_code == 200
+    assert late.json()["status"] == "approved"
+    assert late.json()["token_available"] is False
+    assert "token" not in late.json()
+    assert server_cloud._ENROLL_REQUESTS[created["enrollment_id"]]["_token_slot"] is None
+
+
+def test_edge_enroll_approval_timeout_expires_without_mint(edge_enroll_client, monkeypatch):
+    env = edge_enroll_client
+    monkeypatch.setattr(server_cloud, "_EDGE_ENROLL_TIMEOUT_S", 0.15)
+    initial_count = len(env.store.list_tokens())
+    resp = _post_edge_enroll(env.client, env.agent_token, "dev_timeout", "ws_timeout")
+    assert resp.status_code == 201, resp.text
+    enrollment_id = resp.json()["enrollment_id"]
+    expired = _wait_edge_enroll_status(
+        env.client,
+        enrollment_id,
+        _edge_enroll_headers(env.agent_token),
+        "expired",
+    )
+    assert expired["token_available"] is False
+    assert len(env.store.list_tokens()) == initial_count
+
+
+def test_edge_enroll_zero_friction_local_requester_can_retrieve(client, monkeypatch, tmp_path):
+    """Local no-auth mode uses the fixed sentinel credential semantics defined for Plan 172."""
+    from botex.core.device_tokens import DeviceTokenStore
+
+    for name in (
+        "BOTEX_ACCESS_TOKEN",
+        "BOTEX_ACCESS_TOKEN_HASH",
+        "BOTEX_AGENT_TOKEN",
+        "BOTEX_AGENT_TOKEN_HASH",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    store = DeviceTokenStore(tmp_path / "local_enroll_tokens.json")
+    monkeypatch.setattr(server_cloud, "_edge_token_store", lambda: store)
+    monkeypatch.setattr(server_cloud, "_EDGE_ENROLL_TIMEOUT_S", 5.0)
+    monkeypatch.setattr(server_cloud, "_EDGE_ENROLL_RETRIEVAL_WINDOW_S", 30.0)
+    server_cloud._ENROLL_REQUESTS.clear()
+    enrollment_id = ""
+    try:
+        resp = client.post(
+            "/api/edge/enroll-requests",
+            json={"device_id": "dev_local", "workspace_id": "ws_local"},
+        )
+        assert resp.status_code == 201, resp.text
+        created = resp.json()
+        enrollment_id = created["enrollment_id"]
+        decide = client.post(
+            f"/api/approvals/{created['action_id']}/decide",
+            json={"approved": True, "reason": "local approve"},
+        )
+        assert decide.status_code == 200, decide.text
+        first = _wait_edge_enroll_status(client, enrollment_id, {}, "approved")
+        assert first["token"].startswith("btxd_")
+        second = client.get(f"/api/edge/enroll-requests/{enrollment_id}")
+        assert second.status_code == 200
+        assert "token" not in second.json()
+    finally:
+        enrollment_ids = list(server_cloud._ENROLL_REQUESTS)
+        server_cloud._ENROLL_REQUESTS.clear()
+        for item_id in enrollment_ids:
+            default_approval_manager.clear_task(f"enroll_{item_id}")
 
 
 # ---------------------------------------------------------------------------

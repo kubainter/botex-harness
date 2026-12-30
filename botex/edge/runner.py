@@ -2933,11 +2933,13 @@ class EdgeRunner:
                 raw_paths if isinstance(raw_paths, list) else [],
             )
         if tool_name not in self.caps.allowed_tools:
+            if tool_name in ("edge_verify", "edge_rollback"):
+                return self._edge_cap_denied(tool_name, args, "tool_not_allowed")
             return _err(f"tool '{tool_name}' exceeds edge capabilities")
         if tool_name == "run_command" and not self.caps.allow_exec:
             return _err("run_command exceeds edge capabilities (allow_exec=false)")
         if tool_name in ("edge_verify", "edge_rollback") and not self.caps.allow_edge_verify:
-            return _err(f"{tool_name} exceeds edge capabilities (allow_edge_verify=false)")
+            return self._edge_cap_denied(tool_name, args, "capability_disabled")
         if tool_name in _DESTRUCTIVE_TOOLS and not self.caps.allow_destructive:
             return _err(f"{tool_name} exceeds edge capabilities (allow_destructive=false)")
 
@@ -3056,6 +3058,14 @@ class EdgeRunner:
             "taint": taint if taint is not None else {"blocked": [], "warnings": []},
             "error_code": error_code,
         }
+
+    def _edge_cap_denied(
+        self, tool_name: str, args: Dict[str, Any], error_code: str
+    ) -> Dict[str, Any]:
+        """Schema-compliant §3.3/§3.4 capability-gate denial for verify tools."""
+        if tool_name == "edge_verify":
+            return self._edge_verify_blocked(str(args.get("verify_id") or "").strip(), error_code)
+        return {"ok": False, "restored_paths": [], "error_code": error_code}
 
     async def _handle_edge_verify(self, args: Dict[str, Any], task_id: str) -> Dict[str, Any]:
         """First-class async ``edge_verify`` handler (Plan 035 / EDGE_VERIFY_SPEC.md)."""

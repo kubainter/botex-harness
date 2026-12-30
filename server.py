@@ -1096,11 +1096,15 @@ async def get_task_status(
             await _persist_task_entry(task_id, entry)
             return result
         if time.monotonic() >= deadline:
+            poll_timed_out = (max(0, min(int(timeout_s), 600)) > 0) and (
+                time.monotonic() >= deadline
+            )
             return {
                 "ok": True,
                 "task_id": task_id,
                 "status": entry["status"],
-                "deadline_expires": True,
+                "poll_timed_out": poll_timed_out,
+                "deadline_expires": poll_timed_out,
             }
         await asyncio.sleep(1.5)
 
