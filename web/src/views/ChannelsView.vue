@@ -450,7 +450,7 @@
                 id="channel-sender"
                 v-model="senderSlug"
                 :aria-label="t('channels.compose.sender')"
-                class="min-h-[34px] rounded-md bg-botex-900 border border-botex-700 text-slate-100 text-base sm:text-xs font-mono px-2 py-1 max-w-[180px] sm:max-w-xs transition-colors focus:outline-none focus:ring-1 focus:ring-brand-blue focus:border-brand-blue"
+                class="min-h-[44px] lg:min-h-[34px] rounded-md bg-botex-900 border border-botex-700 text-slate-100 text-base sm:text-xs font-mono px-2 py-1 max-w-[180px] sm:max-w-xs transition-colors focus:outline-none focus:ring-1 focus:ring-brand-blue focus:border-brand-blue"
               >
                 <option value="operator">{{ t('channels.compose.senderOperator') }}</option>
                 <option v-for="slug in senderOptions" :key="slug" :value="slug">{{ slug }}</option>
@@ -462,7 +462,7 @@
                 type="text"
                 :placeholder="t('channels.compose.senderCustomLabel')"
                 :aria-label="t('channels.compose.senderCustomLabel')"
-                class="flex-1 min-w-0 min-h-[34px] rounded-md bg-botex-950 border border-botex-700 text-slate-100 placeholder-slate-400 text-base sm:text-xs font-mono px-2 py-1 transition-colors focus:outline-none focus:ring-1 focus:ring-brand-blue focus:border-brand-blue"
+                class="flex-1 min-w-0 min-h-[44px] lg:min-h-[34px] rounded-md bg-botex-950 border border-botex-700 text-slate-100 placeholder-slate-400 text-base sm:text-xs font-mono px-2 py-1 transition-colors focus:outline-none focus:ring-1 focus:ring-brand-blue focus:border-brand-blue"
               >
             </div>
             <div class="flex items-end gap-2">

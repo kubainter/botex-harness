@@ -10,12 +10,12 @@
         </div>
         <div class="min-w-0">
           <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <span class="text-sm font-semibold text-slate-100 font-mono break-all">{{ action.tool_name }}</span>
+            <span class="text-sm font-semibold text-slate-100 font-mono break-words">{{ action.tool_name }}</span>
             <Badge :variant="riskBadgeVariant">{{ riskLabel }}</Badge>
           </div>
           <p class="text-xs text-slate-300 mt-0.5 break-words">
-            ID: <span class="font-mono text-slate-200 break-all">{{ action.action_id }}</span>
-            <span v-if="action.task_id" class="ml-2">{{ t('approval.task') }} <span class="font-mono text-slate-200 break-all">{{ action.task_id }}</span></span>
+            ID: <span class="font-mono text-slate-200 break-words">{{ action.action_id }}</span>
+            <span v-if="action.task_id" class="ml-2">{{ t('approval.task') }} <span class="font-mono text-slate-200 break-words">{{ action.task_id }}</span></span>
           </p>
         </div>
       </div>
@@ -24,7 +24,7 @@
       <button
         v-if="!compact"
         type="button"
-        class="min-h-[36px] inline-flex items-center text-xs text-cyan-300 hover:text-cyan-200 underline underline-offset-2"
+        class="min-h-[44px] lg:min-h-[36px] inline-flex items-center text-xs text-cyan-300 hover:text-cyan-200 underline underline-offset-2"
         @click="$emit('inspect', action)"
       >
         {{ t('approvalInspect') }}
@@ -46,8 +46,8 @@
       <div v-else-if="plainPreview" class="rounded-lg bg-botex-950 border border-botex-800 p-3 font-mono text-xs text-slate-200 overflow-y-auto max-h-36">
         <pre class="m-0 whitespace-pre-wrap break-words">{{ plainPreview }}</pre>
       </div>
-      <div v-else-if="action.params?.command" class="rounded-lg bg-botex-950 border border-botex-800 p-3 font-mono text-xs text-cyan-300">
-        <span class="text-slate-400 mr-2">$</span>{{ action.params.command }}
+      <div v-else-if="action.params?.command" class="rounded-lg bg-botex-950 border border-botex-800 p-3 font-mono text-xs text-cyan-300 min-w-0 max-w-full">
+        <span class="text-slate-400 mr-2">$</span><span class="min-w-0 max-w-full whitespace-pre-wrap break-words">{{ action.params.command }}</span>
       </div>
       <div v-else class="rounded-lg bg-botex-950 border border-botex-800 p-2 text-xs font-mono text-slate-300 overflow-x-auto max-h-36">
         <pre class="m-0 whitespace-pre-wrap break-words">{{ JSON.stringify(action.params, null, 2) }}</pre>

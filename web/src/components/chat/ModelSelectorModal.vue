@@ -94,7 +94,7 @@
                   role="tab"
                   :aria-selected="activeProvider === pTab.id"
                   :class="[
-                    'min-h-[40px] lg:min-h-[36px] px-2.5 py-1 rounded-md text-xs font-mono font-medium whitespace-nowrap transition border flex items-center space-x-1.5 shrink-0',
+                    'min-h-[44px] lg:min-h-[36px] px-2.5 py-1 rounded-md text-xs font-mono font-medium whitespace-nowrap transition border flex items-center space-x-1.5 shrink-0',
                     activeProvider === pTab.id
                       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/50 font-semibold'
                       : 'bg-botex-950 text-slate-400 border-botex-800 hover:border-botex-700 hover:text-white'
@@ -124,7 +124,7 @@
                   role="tab"
                   :aria-selected="activeCategory === tab.id"
                   :class="[
-                    'min-h-[40px] lg:min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition border flex items-center space-x-1.5 shrink-0',
+                    'min-h-[44px] lg:min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition border flex items-center space-x-1.5 shrink-0',
                     activeCategory === tab.id
                       ? 'bg-sky-500/15 text-sky-300 border-sky-500/50 font-semibold'
                       : 'bg-botex-950 text-slate-300 border-botex-800 hover:border-botex-700 hover:text-white'
