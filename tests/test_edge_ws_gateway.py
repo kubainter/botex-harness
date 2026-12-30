@@ -1605,7 +1605,16 @@ def test_workspace_drift_handler_validation_and_reconciliation(tmp_path, monkeyp
 
     reconcile_calls = []
 
-    def _fake_reconcile(ws_dir, *, project, base_sha, head_sha, changed_files, truncated=False):
+    def _fake_reconcile(
+        ws_dir,
+        *,
+        project,
+        base_sha,
+        head_sha,
+        changed_files,
+        truncated=False,
+        commit_subjects=None,
+    ):
         reconcile_calls.append(
             {
                 "ws_dir": ws_dir,
@@ -1614,6 +1623,7 @@ def test_workspace_drift_handler_validation_and_reconciliation(tmp_path, monkeyp
                 "head_sha": head_sha,
                 "changed_files": list(changed_files),
                 "truncated": truncated,
+                "commit_subjects": list(commit_subjects or []),
             }
         )
         return {
@@ -1842,3 +1852,117 @@ def test_edge_collect_workspace_drift_and_wire_manifest_no_leak(tmp_path):
     assert "root" not in manifest[0]
     assert "caps_overrides" not in manifest[0]
     assert "local_admin" not in manifest[0]
+
+
+def test_workspace_drift_includes_masked_capped_commit_subjects(tmp_path, monkeypatch):
+    from botex.core import swarm_store
+    from botex.ops import memory_reconciliation as mr
+    from botex.server.server_cloud import _validate_edge_drift_commit_subjects
+
+    # (a) Validator: None -> [] (legacy Edge daemons), non-list -> []
+    assert _validate_edge_drift_commit_subjects(None) == []
+    assert _validate_edge_drift_commit_subjects("not-a-list") == []
+    assert _validate_edge_drift_commit_subjects(["", "   ", 42, None]) == []
+
+    # Caps at 20 items
+    many = [f"abc1234 commit number {i}" for i in range(25)]
+    assert len(_validate_edge_drift_commit_subjects(many)) == 20
+
+    # Strips ASCII control chars and truncates to 120 chars
+    ctrl = "abc1234 fix\x00\x1b the\x7f thing"
+    cleaned = _validate_edge_drift_commit_subjects([ctrl])
+    assert len(cleaned) == 1
+    assert not any(ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F for ch in cleaned[0])
+    long_subject = "abc1234 " + ("x" * 200)
+    assert len(_validate_edge_drift_commit_subjects([long_subject])[0]) <= 120
+
+    # Masks secrets (GitHub PAT style token)
+    secret = "abc1234 add token ghp_A1b2C3d4E5f6G7h8I9j0"
+    masked = _validate_edge_drift_commit_subjects([secret])
+    assert "ghp_A1b2C3d4E5f6G7h8I9j0" not in masked[0]
+    assert "[REDACTED]" in masked[0]
+
+    # (b) Cloud handler forwards validated subjects; legacy frames omitting the
+    # key still reconcile with [].
+    db_file = tmp_path / "subjects_swarm.db"
+    monkeypatch.setenv("BOTEX_SWARM_STORE_DB", str(db_file))
+    monkeypatch.setenv("BOTEX_WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setattr(swarm_store, "_swarm_store_db_path", lambda: db_file)
+    swarm_store.close_swarm_store_dbs()
+
+    reconcile_calls = []
+
+    def _fake_reconcile(
+        ws_dir,
+        *,
+        project,
+        base_sha,
+        head_sha,
+        changed_files,
+        truncated=False,
+        commit_subjects=None,
+    ):
+        reconcile_calls.append({"project": project, "commit_subjects": list(commit_subjects or [])})
+        return {
+            "ok": True,
+            "entries_added": 1,
+            "entries_updated": 0,
+            "pending_count": 1,
+            "truncated": truncated,
+        }
+
+    monkeypatch.setattr(mr, "reconcile_project_changes", _fake_reconcile)
+
+    class _DummyWS:
+        async def send_json(self, _payload):
+            pass
+
+    sess = server_cloud._EdgeSession(
+        websocket=_DummyWS(),
+        token_record=None,
+        device_id="dev-edge-2",
+        workspace_id="ws_c3d4e5f6",
+        capabilities={},
+    )
+    sess.workspace_projects["ws_c3d4e5f6"] = "witcher3"
+
+    async def _run():
+        res = await server_cloud._handle_edge_workspace_drift_frame(
+            sess,
+            {
+                "type": "workspace_drift",
+                "workspace_id": "ws_c3d4e5f6",
+                "project": "witcher3",
+                "status": "ok",
+                "base_sha": "1111111",
+                "head_sha": "2222222",
+                "changed_files": ["src/a.py"],
+                "commit_subjects": ["abc1234 fix ghp_A1b2C3d4E5f6G7h8I9j0", "", 99],
+            },
+        )
+        assert res["ok"] is True
+        assert len(reconcile_calls) == 1
+        subjects = reconcile_calls[0]["commit_subjects"]
+        assert len(subjects) == 1
+        assert "ghp_A1b2C3d4E5f6G7h8I9j0" not in subjects[0]
+        assert "[REDACTED]" in subjects[0]
+
+        # Legacy frame without commit_subjects -> [] forwarded, still reconciles
+        legacy = await server_cloud._handle_edge_workspace_drift_frame(
+            sess,
+            {
+                "type": "workspace_drift",
+                "workspace_id": "ws_c3d4e5f6",
+                "project": "witcher3",
+                "status": "ok",
+                "base_sha": "3333333",
+                "head_sha": "4444444",
+                "changed_files": ["src/b.py"],
+            },
+        )
+        assert legacy["ok"] is True
+        assert len(reconcile_calls) == 2
+        assert reconcile_calls[1]["commit_subjects"] == []
+
+    asyncio.run(_run())
+    swarm_store.close_swarm_store_dbs()

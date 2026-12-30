@@ -6898,6 +6898,36 @@ def _validate_edge_drift_changed_files(raw_files: Any) -> Optional[List[str]]:
     return out
 
 
+_EDGE_DRIFT_MAX_COMMIT_SUBJECTS = 20
+_EDGE_DRIFT_MAX_SUBJECT_CHARS = 120
+_EDGE_DRIFT_CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+
+
+def _validate_edge_drift_commit_subjects(raw: Any) -> List[str]:
+    """Sanitize Edge-reported one-line commit subjects (Plan 175 Step 2).
+
+    Backward-compatible with older Edge daemons: ``None`` (key absent) yields
+    ``[]``. Non-list input also yields ``[]``. Each string item is capped to
+    the first 20 entries, stripped of ASCII control chars, run through
+    ``mask_secrets`` and truncated to 120 chars; empty results are dropped.
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        return []
+    out: List[str] = []
+    for item in raw[:_EDGE_DRIFT_MAX_COMMIT_SUBJECTS]:
+        if not isinstance(item, str):
+            continue
+        s = _EDGE_DRIFT_CTRL_RE.sub(" ", item).strip()
+        if not s:
+            continue
+        s = mask_secrets(s)[:_EDGE_DRIFT_MAX_SUBJECT_CHARS]
+        if s:
+            out.append(s)
+    return out
+
+
 async def _handle_edge_workspace_drift_frame(
     session: "_EdgeSession",
     frame: Dict[str, Any],
@@ -6981,6 +7011,8 @@ async def _handle_edge_workspace_drift_frame(
             "error": "invalid_changed_files",
         }
 
+    validated_subjects = _validate_edge_drift_commit_subjects(frame.get("commit_subjects"))
+
     truncated = bool(frame.get("truncated", False))
 
     async with session._drift_lock:
@@ -7013,6 +7045,7 @@ async def _handle_edge_workspace_drift_frame(
                 head_sha=head_sha,
                 changed_files=validated_files,
                 truncated=truncated,
+                commit_subjects=validated_subjects,
             )
             if not rec_res.get("ok"):
                 return {

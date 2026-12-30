@@ -1903,6 +1903,7 @@ class CuratorService:
                 note_body=body,
                 changed_files=changed_files,
                 classification=str(entry.get("classification") or ""),
+                commit_subjects=list(entry.get("commit_subjects") or []),
             )
             try:
                 raw_resp = await self._infer_reconciliation_triage(prompt)
@@ -1924,9 +1925,26 @@ class CuratorService:
                     resolve_queue_entry(ws, queue_id, resolution="still_valid", reason=reason)
                 stats["still_valid"] += 1
             elif verdict == "uncertain":
+                escalated = False
                 if not dry_run:
-                    record_queue_attempt(ws, queue_id)
-                stats["deferred"] += 1
+                    attempts = record_queue_attempt(ws, queue_id)
+                    attempt_num = (
+                        attempts
+                        if isinstance(attempts, int) and not isinstance(attempts, bool)
+                        else int(entry.get("attempt_count") or 0) + 1
+                    )
+                    if attempt_num >= 3:
+                        resolve_queue_entry(
+                            ws,
+                            queue_id,
+                            resolution="flagged_review",
+                            reason=f"uncertain_after_{attempt_num}_attempts: {reason}",
+                        )
+                        escalated = True
+                if escalated:
+                    stats["flagged_review"] += 1
+                else:
+                    stats["deferred"] += 1
             elif verdict == "stale":
                 kind = str(meta.get("kind") or "").strip().lower()
                 raw_conf = meta.get("confidence", 1.0)

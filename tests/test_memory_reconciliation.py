@@ -654,3 +654,90 @@ def test_reconcile_project_changes_without_git_and_truncated(tmp_path, monkeypat
     loaded = mr.load_queue(str(tmp_path))
     assert loaded["truncated"] is True
     assert loaded["changed_files"] == ["scripts/combat.ws"]
+
+
+def test_reconcile_project_changes_persists_commit_subjects_and_attempt_count(
+    tmp_path, monkeypatch
+):
+    """Plan 175 Step 3: sanitized subjects persist/merge, attempts increment, map reads open items."""
+    monkeypatch.setattr(
+        mr,
+        "scan_memory_implications",
+        lambda _ws, files, project="", now=None: [
+            {
+                "memory_id": "mem_subj",
+                "title": "Subject note",
+                "status": "pending",
+                "classification": "needs_review",
+                "reason_codes": ["file_match"],
+                "evidence_files": list(files),
+                "memory_tags": [],
+                "memory_scope": "local",
+                "scope_bindings": {},
+                "created_at": "2026-12-29T10:00:00+00:00",
+                "due_at": "2026-12-30T10:00:00+00:00",
+            }
+        ],
+    )
+    t0 = datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc)
+    subjects = ["bad\x01subject", ""] + [f"feat: change {i}" for i in range(25)]
+    res = mr.reconcile_project_changes(
+        str(tmp_path),
+        project="botex",
+        base_sha="aaa1111",
+        head_sha="bbb2222",
+        changed_files=[
+            "botex/server/chat.py",
+            "botex/server/ws.py",
+            "botex/ops/curator.py",
+            "botex/memory/memory.py",
+            "botex/tools/security.py",
+            "botex/server/api.py",
+        ],
+        commit_subjects=subjects,
+        now=t0,
+    )
+    assert res["ok"] is True
+    entry = mr.load_queue(str(tmp_path))["entries"][0]
+    assert entry["commit_subjects"][0] == "badsubject"
+    assert len(entry["commit_subjects"]) == 20
+    assert all(len(s) <= 120 for s in entry["commit_subjects"])
+
+    # Merge into the existing pending entry unions subjects, keeping newer ones first, capped at 20.
+    res2 = mr.reconcile_project_changes(
+        str(tmp_path),
+        project="botex",
+        base_sha="bbb2222",
+        head_sha="ccc3333",
+        changed_files=["botex/server/chat.py"],
+        commit_subjects=["feat: change 19", "fix: fresh subject"],
+        now=t0 + timedelta(hours=1),
+    )
+    assert res2["entries_updated"] == 1
+    merged = mr.load_queue(str(tmp_path))["entries"][0]["commit_subjects"]
+    assert len(merged) == 20
+    assert merged[:2] == ["feat: change 19", "fix: fresh subject"]
+    assert "badsubject" in merged
+
+    # record_queue_attempt bumps attempt_count and returns the new int count.
+    qid = entry["queue_id"]
+    assert mr.record_queue_attempt(str(tmp_path), qid) == 1
+    assert mr.record_queue_attempt(str(tmp_path), qid) == 2
+    assert mr.record_queue_attempt(str(tmp_path), "missing_qid") == 0
+    assert mr.load_queue(str(tmp_path))["entries"][0]["attempt_count"] == 2
+
+    # Map covers pending entries with evidence capped at 5 ...
+    merged_entry = mr.load_queue(str(tmp_path))["entries"][0]
+    pmap = mr.get_pending_reconciliation_map(str(tmp_path))
+    assert pmap == {"mem_subj": merged_entry["evidence_files"][:5]}
+
+    # ... and flagged_review resolutions.
+    mr.resolve_queue_entry(str(tmp_path), qid, resolution="flagged_review", reason="hitl_required")
+    assert mr.get_pending_reconciliation_map(str(tmp_path)) == {
+        "mem_subj": merged_entry["evidence_files"][:5]
+    }
+
+    # Corrupt queue degrades to an empty map.
+    queue_path = tmp_path / ".botex" / "curator" / "memory_reconciliation_queue.json"
+    queue_path.write_text("{not-json", encoding="utf-8")
+    assert mr.get_pending_reconciliation_map(str(tmp_path)) == {}

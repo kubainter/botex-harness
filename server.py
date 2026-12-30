@@ -1466,6 +1466,9 @@ async def save_memory(
     project: Annotated[
         Optional[str], Field(description="Project slug (e.g. 'swarm', 'botex').")
     ] = None,
+    expires: Annotated[
+        str, Field(description="Optional ISO-8601 expiry date (YYYY-MM-DD) for temporary notes.")
+    ] = "",
     origin: Annotated[
         str,
         Field(description="'<agent>@<host>'; reserved claims (human/curator/operator) rejected."),
@@ -1501,6 +1504,7 @@ async def save_memory(
         scope=scope,
         confidence=confidence,
         project=project,
+        expires=(expires.strip() or None),
         status=effective_status,
     )
     norm_proj = str(res.get("project") or project or "").strip() if isinstance(res, dict) else ""
