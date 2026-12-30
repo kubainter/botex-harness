@@ -64,27 +64,36 @@ def classify_lessons(workspace_dir: str = ".", scope: str = "all") -> Dict[str, 
         content = str(entry.get("content") or "")
 
         # Read the full note for origin/tags/compiled_truth metadata.
+        # Fail-closed: if full note metadata cannot be read, treat as protected
+        # rather than risking false deprecation on incomplete search metadata.
         meta: Dict[str, Any] = {}
         read = memory.read_memory(
             workspace_dir=workspace_dir,
             memory_id=mid,
             scope=entry_scope,
         )
-        if read.get("ok"):
+        read_ok = bool(read.get("ok"))
+        if read_ok:
             meta = read.get("metadata") or {}
 
         origin = str(meta.get("origin") or meta.get("source") or "").strip().lower()
         raw_tags = meta.get("tags")
         if raw_tags is None:
             raw_tags = entry.get("tags") or []
-        lower_tags = {str(t).strip().lower() for t in raw_tags if str(t).strip()}
+        lower_tags = {str(t).strip().lower().lstrip("#") for t in raw_tags if str(t).strip()}
         compiled_truth = bool(meta.get("compiled_truth")) or bool(entry.get("compiled_truth"))
+        protected_tags = set(_STALENESS_PROTECTED) | {
+            "swarm-constitution",
+            "compiled-truth",
+            "compiled_truth",
+            "envfact",
+        }
 
         if (
-            compiled_truth
+            not read_ok
+            or compiled_truth
             or origin in _STALENESS_PROTECTED
-            or bool(lower_tags & set(_STALENESS_PROTECTED))
-            or "envfact" in lower_tags
+            or bool(lower_tags & protected_tags)
         ):
             bucket = "protected"
         elif is_low_value_lesson_note(

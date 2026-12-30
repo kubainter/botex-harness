@@ -291,8 +291,7 @@ def build_reconciliation_triage_prompt(
     """Construct an untrusted-delimited triage prompt for a queued reconciliation entry."""
     import json
 
-    from botex.security import wrap_untrusted_content
-    from botex.tools.security import mask_secrets
+    from botex.tools.security import mask_secrets, wrap_untrusted_content
 
     safe_meta = {
         "id": str(note_meta.get("id") or ""),
@@ -363,8 +362,7 @@ def build_cross_note_audit_prompt(
     """Construct an untrusted-delimited prompt for one older/newer same-project note pair."""
     import json
 
-    from botex.security import wrap_untrusted_content
-    from botex.tools.security import mask_secrets
+    from botex.tools.security import mask_secrets, wrap_untrusted_content
 
     def _safe_meta(meta: dict) -> dict:
         return {
