@@ -147,7 +147,7 @@ def test_pending_action_contract_risk_and_timeout():
     assert read["risk_level"] == "low"
     assert unknown["risk_level"] == "high"
 
-    for invalid_timeout in (0.0, -1.0, float("nan"), float("inf"), True):
+    for invalid_timeout in (0.0, -1.0, float("nan"), float("inf"), True, "12.5"):
         direct = PendingAction(
             action_id="act-direct-timeout",
             task_id="task-contract",
@@ -170,6 +170,8 @@ def test_pending_action_contract_risk_and_timeout():
         ("read_url", "medium"),
         ("edge_delegate:custom-skill", "high"),
         ("totally_new_plugin_tool", "high"),
+        ("", "high"),
+        (None, "high"),
     ],
 )
 def test_approval_risk_classifier_representative_tools(tool_name, expected):

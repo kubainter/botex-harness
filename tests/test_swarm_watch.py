@@ -743,6 +743,23 @@ def test_broadcast_approval_request_uses_real_contract_keys_and_bounded_summary(
     assert command_frame["title"] == "Wymagane zatwierdzenie: run_command"
     assert command_frame["summary"] == "pytest -q"
 
+    dev.frames.clear()
+    legacy_exec_action = SimpleNamespace(
+        to_dict=lambda: {
+            "action_id": "act_legacy_exec",
+            "tool_name": "exec_command",
+            "params": {"command": "npm test"},
+        }
+    )
+
+    async def _run_legacy_exec() -> None:
+        server_cloud._broadcast_approval_request(legacy_exec_action)
+
+    asyncio.run(_run_legacy_exec())
+    legacy_exec_frame = dev.frames[0][0]
+    assert legacy_exec_frame["title"] == "Wymagane zatwierdzenie: exec_command"
+    assert legacy_exec_frame["summary"] == "npm test"
+
 
 def test_rest_policy_endpoints_auth_validation_and_persistence() -> None:
     policy_path = Path(_policy_path_env())

@@ -18,6 +18,11 @@ describe('approval preview contract', () => {
     expect(patchPreviewForAction(action)).toContain('+++ Replace Block +++')
   })
 
+  it('keeps patch previews out of the plain-text fallback', () => {
+    const action = { tool_name: 'apply_patch', params: {}, preview: patchPreview }
+    expect(plainPreviewForAction(action)).toBe('')
+  })
+
   it('tolerates preview_diff only as a legacy fallback', () => {
     const legacy = { tool_name: 'apply_patch', params: {}, preview_diff: patchPreview }
     expect(approvalPreviewText(legacy)).toBe(patchPreview)

@@ -116,9 +116,13 @@ describe('Approvals Inspect flow and deep links', () => {
     expect(dialog!.textContent).toContain('pending')
     expect(dialog!.textContent).toContain('Timeout')
     expect(dialog!.textContent).toContain('42 s')
+    const nestedInspect = Array.from(dialog!.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Inspect'
+    )
+    expect(nestedInspect).toBeUndefined()
   })
 
-  it.each([0, -2])('omits absent or non-positive optional metadata from the modal (%s s)', async (timeoutS) => {
+  it.each([0, -2, null])('omits invalid optional timeout metadata from the modal (%s)', async (timeoutS) => {
     const action = approvalAction('act_invalid_metadata', {
       created_at: Number.NaN,
       timeout_s: timeoutS
@@ -138,6 +142,46 @@ describe('Approvals Inspect flow and deep links', () => {
     expect(dialog!.textContent).not.toContain('Created')
     expect(dialog!.textContent).not.toContain('Timeout')
     expect(dialog!.textContent).not.toContain(`${timeoutS} s`)
+  })
+
+  it('uses localized Polish metadata labels in the modal', async () => {
+    setUiLang('pl')
+    const action = approvalAction('act_polish_metadata')
+    const { host } = mountHarness([action])
+    await flush()
+
+    const inspectButton = Array.from(host.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Pełny podgląd'
+    ) as HTMLButtonElement | undefined
+    expect(inspectButton).toBeTruthy()
+    inspectButton!.click()
+    await flush()
+
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog).toBeTruthy()
+    expect(dialog!.textContent).toContain('Akceptacja operatora')
+    expect(dialog!.textContent).toContain('Utworzono')
+    expect(dialog!.textContent).toContain('Limit czasu')
+  })
+
+  it('keeps long approval identifiers inside wrapping modal content', async () => {
+    const longId = `act_${'x'.repeat(118)}`
+    const action = approvalAction(longId)
+    const { host } = mountHarness([action])
+    await flush()
+
+    const inspectButton = Array.from(host.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Inspect'
+    ) as HTMLButtonElement | undefined
+    inspectButton!.click()
+    await flush()
+
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog).toBeTruthy()
+    const idNode = Array.from(dialog!.querySelectorAll('span')).find((node) => node.textContent === longId)
+    expect(idNode).toBeTruthy()
+    expect(idNode!.className).toContain('break-all')
+    expect(idNode!.closest('p')?.className).toContain('break-words')
   })
 
   it('renders missing risk metadata as inferred high risk instead of safe', async () => {
