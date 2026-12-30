@@ -396,6 +396,8 @@ export const en: Record<string, string> = {
   'chat.compact.notice.session_busy': 'Session is busy — try compacting again after the current reply.',
   'chat.compact.notice.insufficient_turns': 'Not enough earlier turns to compact yet.',
   'chat.compact.notice.error': 'Could not compact context. Older messages remain intact.',
+  'chat.scroll.jumpToLatest': 'Jump to latest',
+  'chat.scroll.newMessages': '{n} new',
   'chat.aborted': '*[Stopped by user]*',
   'chat.reasoning.generating': 'Generating reasoning trace...',
   'chat.reasoning.title': 'Reasoning trace',

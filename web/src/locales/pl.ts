@@ -396,6 +396,8 @@ export const pl: Record<string, string> = {
   'chat.compact.notice.session_busy': 'Sesja jest zajęta — spróbuj ponownie po zakończeniu odpowiedzi.',
   'chat.compact.notice.insufficient_turns': 'Za mało wcześniejszych tur do kompaktowania.',
   'chat.compact.notice.error': 'Nie udało się skompresować kontekstu. Starsze wiadomości są nienaruszone.',
+  'chat.scroll.jumpToLatest': 'Przejdź do najnowszych',
+  'chat.scroll.newMessages': '{n} nowych',
   'chat.aborted': '*[Zatrzymano przez użytkownika]*',
   'chat.reasoning.generating': 'Generowanie toku myślenia...',
   'chat.reasoning.title': 'Tok rozumowania',

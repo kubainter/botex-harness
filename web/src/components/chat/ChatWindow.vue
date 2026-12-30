@@ -267,7 +267,8 @@
     </div>
 
     <!-- Messages List / Structured Empty State -->
-    <div ref="scrollContainer" role="log" :aria-label="t('chat.history')" class="flex-1 overflow-y-auto overscroll-contain p-3 sm:p-5 space-y-3">
+    <div class="relative flex-1 min-h-0">
+    <div ref="scrollContainer" role="log" :aria-label="t('chat.history')" class="h-full overflow-y-auto overscroll-contain p-3 sm:p-5 space-y-3" @scroll="onScroll">
       <div
         v-if="messages.length === 0"
         class="min-h-full flex flex-col items-center justify-center p-4 sm:p-8"
@@ -331,6 +332,26 @@
         :key="msg.id"
         :message="msg"
       />
+    </div>
+
+    <div
+      v-if="!isPinnedToBottom || unseenCount > 0"
+      aria-live="polite"
+      class="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-3"
+    >
+      <button
+        type="button"
+        class="pointer-events-auto min-h-[44px] lg:min-h-[34px] inline-flex items-center gap-1.5 rounded-full border border-sky-500/40 bg-botex-900/95 hover:bg-botex-800 px-3.5 py-1.5 text-xs font-medium text-sky-200 shadow-lg backdrop-blur transition focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70"
+        @click="jumpToLatest()"
+      >
+        <ArrowDownIcon class="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        <span>{{ t('chat.scroll.jumpToLatest') }}</span>
+        <span
+          v-if="unseenCount > 0"
+          class="rounded-full bg-sky-500/20 border border-sky-400/40 px-1.5 py-px font-mono text-[11px] text-sky-100"
+        >{{ t('chat.scroll.newMessages').replace('{n}', String(unseenCount)) }}</span>
+      </button>
+    </div>
     </div>
 
     <!-- Input Bar -->
@@ -449,7 +470,8 @@ import {
   Eye as EyeIcon,
   Square as SquareIcon,
   Minimize2 as Minimize2Icon,
-  Loader2 as Loader2Icon
+  Loader2 as Loader2Icon,
+  ArrowDown as ArrowDownIcon
 } from 'lucide-vue-next'
 
 const emit = defineEmits<{
@@ -608,6 +630,9 @@ async function handleSend() {
     return
   }
   inputText.value = ''
+  // Sending is an explicit intent to follow the conversation: pin before the
+  // streaming promise so the operator's own message and the reply stay visible.
+  jumpToLatest()
   await chatStore.sendMessage(text)
 }
 
@@ -698,7 +723,7 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   }
 }
 
-const { scrollToBottom } = useChatAutoScroll(scrollContainer, sessionId, messages)
+const { isPinnedToBottom, unseenCount, onScroll, jumpToLatest } = useChatAutoScroll(scrollContainer, sessionId, messages)
 
 onMounted(() => {
   window.addEventListener('keydown', handleGlobalKeydown)
@@ -710,7 +735,7 @@ onMounted(() => {
     }
   }
   if (messages.value.length > 0) {
-    void scrollToBottom()
+    jumpToLatest()
   }
 })
 
