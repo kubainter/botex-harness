@@ -1,0 +1,162 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { createApp, defineComponent, nextTick } from 'vue'
+import { createPinia, setActivePinia, storeToRefs } from 'pinia'
+import type { PendingAction } from '../api/types'
+import { api } from '../api/client'
+import { setUiLang } from '../i18n'
+import { useApprovalsStore } from '../stores/approvals'
+import ApprovalsView from '../views/ApprovalsView.vue'
+import ApprovalModal from '../components/approvals/ApprovalModal.vue'
+
+vi.mock('../api/ws', () => ({
+  wsManager: {
+    onApproval: vi.fn(() => () => {})
+  }
+}))
+
+const cleanups: Array<() => void> = []
+
+function approvalAction(actionId: string, overrides: Partial<PendingAction> = {}): PendingAction {
+  return {
+    action_id: actionId,
+    task_id: 'task-contract',
+    tool_name: 'apply_patch',
+    risk_level: 'medium',
+    params: { path: 'src/example.ts' },
+    preview: [
+      'File: src/example.ts',
+      '--- Search Block ---',
+      '- const enabled = false',
+      '+++ Replace Block +++',
+      '+ const enabled = true'
+    ].join('\n'),
+    timeout_s: 42,
+    created_at: 1767225600,
+    status: 'pending',
+    ...overrides
+  }
+}
+
+const Harness = defineComponent({
+  components: { ApprovalsView, ApprovalModal },
+  setup() {
+    const approvalsStore = useApprovalsStore()
+    const { activeModalAction } = storeToRefs(approvalsStore)
+    return { activeModalAction, closeModal: approvalsStore.closeModal }
+  },
+  template: `
+    <div>
+      <ApprovalsView />
+      <ApprovalModal
+        :is-open="Boolean(activeModalAction)"
+        :action="activeModalAction"
+        @close="closeModal"
+      />
+    </div>
+  `
+})
+
+async function flush(): Promise<void> {
+  await Promise.resolve()
+  await nextTick()
+  await Promise.resolve()
+  await nextTick()
+}
+
+function mountHarness(actions: PendingAction[]) {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  vi.spyOn(api, 'listApprovals').mockResolvedValue({ pending_actions: actions, count: actions.length })
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const app = createApp(Harness)
+  app.use(pinia)
+  app.mount(host)
+  const store = useApprovalsStore()
+  cleanups.push(() => {
+    app.unmount()
+    host.remove()
+  })
+  return { host, store }
+}
+
+describe('Approvals Inspect flow and deep links', () => {
+  beforeEach(() => {
+    setUiLang('en')
+    window.location.hash = ''
+    vi.restoreAllMocks()
+  })
+
+  afterEach(() => {
+    while (cleanups.length) cleanups.pop()?.()
+    window.location.hash = ''
+    vi.restoreAllMocks()
+  })
+
+  it('non-compact Inspect opens the existing global approval modal with metadata', async () => {
+    const action = approvalAction('act_inspect')
+    const { host, store } = mountHarness([action])
+    await flush()
+
+    const inspectButton = Array.from(host.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Inspect'
+    ) as HTMLButtonElement | undefined
+    expect(inspectButton).toBeTruthy()
+    inspectButton!.click()
+    await flush()
+
+    expect(store.activeModalAction?.action_id).toBe('act_inspect')
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog).toBeTruthy()
+    expect(dialog!.textContent).toContain('Operator Approvals')
+    expect(dialog!.textContent).toContain('Created')
+    expect(dialog!.textContent).toContain('Status')
+    expect(dialog!.textContent).toContain('pending')
+    expect(dialog!.textContent).toContain('Timeout')
+    expect(dialog!.textContent).toContain('42 s')
+  })
+
+  it('opens a valid approval deep link after fetch without changing the hash', async () => {
+    window.location.hash = '#approvals?id=act_deep'
+    const { store } = mountHarness([approvalAction('act_deep')])
+    await flush()
+
+    expect(store.activeModalAction?.action_id).toBe('act_deep')
+    expect(window.location.hash).toBe('#approvals?id=act_deep')
+  })
+
+  it('responds to hashchange while mounted and silently ignores invalid ids', async () => {
+    window.location.hash = '#approvals'
+    const { store } = mountHarness([approvalAction('act_first'), approvalAction('act_second')])
+    await flush()
+    expect(store.activeModalAction).toBeNull()
+
+    window.location.hash = '#approvals?id=act_second'
+    window.dispatchEvent(new Event('hashchange'))
+    await flush()
+    expect(store.activeModalAction?.action_id).toBe('act_second')
+
+    store.closeModal()
+    window.location.hash = '#approvals?id=act%20invalid'
+    window.dispatchEvent(new Event('hashchange'))
+    await flush()
+    expect(store.activeModalAction).toBeNull()
+    expect(window.location.hash).toBe('#approvals?id=act%20invalid')
+  })
+
+  it('removes the hashchange listener on unmount', async () => {
+    window.location.hash = '#approvals'
+    const { store } = mountHarness([approvalAction('act_late')])
+    await flush()
+    expect(store.activeModalAction).toBeNull()
+
+    while (cleanups.length) cleanups.pop()?.()
+    window.location.hash = '#approvals?id=act_late'
+    window.dispatchEvent(new Event('hashchange'))
+    await flush()
+
+    expect(store.activeModalAction).toBeNull()
+  })
+})

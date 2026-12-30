@@ -72,6 +72,35 @@ POLICY_TOOL_MAP: Dict[ApprovalPolicy, Set[str]] = {
     },
 }
 
+HIGH_RISK_APPROVAL_TOOLS = set(POLICY_TOOL_MAP[ApprovalPolicy.HIGH_RISK]) | {
+    "workspace_unfreeze",
+}
+MEDIUM_RISK_APPROVAL_TOOLS = (
+    set(POLICY_TOOL_MAP[ApprovalPolicy.MUTATIONS]) - set(POLICY_TOOL_MAP[ApprovalPolicy.HIGH_RISK])
+) | {"read_url"}
+LOW_RISK_APPROVAL_TOOLS = {
+    "read_file",
+    "read_file_lines",
+    "get_file_outline",
+    "list_dir",
+    "read_scratchpad",
+    "read_memory",
+    "recall_memory",
+    "channel_messages",
+    "channel_post",
+}
+
+
+def _classify_action_risk(tool_name: str) -> str:
+    tool = str(tool_name or "").strip()
+    if tool in HIGH_RISK_APPROVAL_TOOLS:
+        return "high"
+    if tool in MEDIUM_RISK_APPROVAL_TOOLS:
+        return "medium"
+    if tool in LOW_RISK_APPROVAL_TOOLS:
+        return "low"
+    return "high"
+
 
 @dataclass
 class PendingAction:
@@ -82,6 +111,7 @@ class PendingAction:
     tool_name: str
     params: Dict[str, Any]
     preview: str
+    timeout_s: Optional[float] = None
     created_at: float = field(default_factory=time.time)
     status: ActionStatus = ActionStatus.PENDING
     decision_reason: str = ""
@@ -96,6 +126,8 @@ class PendingAction:
             "tool_name": self.tool_name,
             "params": self.params,
             "preview": mask_secrets(self.preview),
+            "risk_level": _classify_action_risk(self.tool_name),
+            "timeout_s": self.timeout_s,
             "created_at": self.created_at,
             "status": self.status.value,
             "decision_reason": mask_secrets(self.decision_reason),
@@ -268,6 +300,7 @@ class ApprovalManager:
             tool_name=tool_name,
             params=params,
             preview=preview,
+            timeout_s=timeout if timeout and timeout > 0 else None,
             _future=future,
         )
 

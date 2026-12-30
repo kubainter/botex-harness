@@ -2,20 +2,20 @@
   <div class="rounded-xl border border-botex-700 bg-botex-900 p-4 shadow-lg transition-all hover:border-slate-600">
     <!-- Header -->
     <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-      <div class="flex items-center space-x-2.5">
-        <div :class="['p-2 rounded-lg', riskIconBg]" aria-hidden="true">
+      <div class="flex min-w-0 items-center space-x-2.5">
+        <div :class="['p-2 rounded-lg shrink-0', riskIconBg]" aria-hidden="true">
           <ShieldAlertIcon v-if="isHighRisk" class="w-4 h-4 text-rose-300" />
           <AlertTriangleIcon v-else-if="isMutation" class="w-4 h-4 text-amber-300" />
           <ShieldCheckIcon v-else class="w-4 h-4 text-emerald-300" />
         </div>
-        <div>
-          <div class="flex items-center space-x-2">
-            <span class="text-sm font-semibold text-slate-100 font-mono">{{ action.tool_name }}</span>
-            <Badge :variant="riskBadgeVariant">{{ action.risk_level }}</Badge>
+        <div class="min-w-0">
+          <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <span class="text-sm font-semibold text-slate-100 font-mono break-all">{{ action.tool_name }}</span>
+            <Badge :variant="riskBadgeVariant">{{ riskLabel }}</Badge>
           </div>
-          <p class="text-xs text-slate-300 mt-0.5">
-            ID: <span class="font-mono text-slate-200">{{ action.action_id }}</span>
-            <span v-if="action.task_id" class="ml-2">{{ t('approval.task') }} <span class="font-mono text-slate-200">{{ action.task_id }}</span></span>
+          <p class="text-xs text-slate-300 mt-0.5 break-words">
+            ID: <span class="font-mono text-slate-200 break-all">{{ action.action_id }}</span>
+            <span v-if="action.task_id" class="ml-2">{{ t('approval.task') }} <span class="font-mono text-slate-200 break-all">{{ action.task_id }}</span></span>
           </p>
         </div>
       </div>
@@ -27,7 +27,7 @@
         class="min-h-[36px] inline-flex items-center text-xs text-cyan-300 hover:text-cyan-200 underline underline-offset-2"
         @click="$emit('inspect', action)"
       >
-        {{ locale === 'pl' ? 'Pełny podgląd' : 'Inspect' }}
+        {{ t('approvalInspect') }}
       </button>
     </div>
 
@@ -36,18 +36,21 @@
       {{ action.description }}
     </div>
 
-    <!-- Unified Diff or Command Preview -->
+    <!-- Patch diff or bounded canonical preview -->
     <div class="mb-4">
       <DiffViewer
-        v-if="action.preview_diff"
-        :diff="action.preview_diff"
+        v-if="patchPreview"
+        :diff="patchPreview"
         :title="`Patch Preview (${action.params?.path || action.params?.file_path || 'file'})`"
       />
+      <div v-else-if="plainPreview" class="rounded-lg bg-botex-950 border border-botex-800 p-3 font-mono text-xs text-slate-200 overflow-y-auto max-h-36">
+        <pre class="m-0 whitespace-pre-wrap break-words">{{ plainPreview }}</pre>
+      </div>
       <div v-else-if="action.params?.command" class="rounded-lg bg-botex-950 border border-botex-800 p-3 font-mono text-xs text-cyan-300">
         <span class="text-slate-400 mr-2">$</span>{{ action.params.command }}
       </div>
       <div v-else class="rounded-lg bg-botex-950 border border-botex-800 p-2 text-xs font-mono text-slate-300 overflow-x-auto max-h-36">
-        <pre class="m-0">{{ JSON.stringify(action.params, null, 2) }}</pre>
+        <pre class="m-0 whitespace-pre-wrap break-words">{{ JSON.stringify(action.params, null, 2) }}</pre>
       </div>
     </div>
 
@@ -124,6 +127,8 @@ import type { PendingAction } from '../../api/types'
 import { useI18n } from '../../i18n'
 import Badge from '../common/Badge.vue'
 import DiffViewer from '../common/DiffViewer.vue'
+import { patchPreviewForAction, plainPreviewForAction } from '../../utils/approvalPreview'
+import { normalizeApprovalRisk } from '../../utils/approvalRisk'
 import {
   ShieldAlert as ShieldAlertIcon,
   AlertTriangle as AlertTriangleIcon,
@@ -154,8 +159,20 @@ const showRejectInput = ref(false)
 const rejectionReason = ref('')
 const isDeciding = ref(false)
 
-const isHighRisk = computed(() => props.action.risk_level === 'HIGH_RISK')
-const isMutation = computed(() => props.action.risk_level === 'MUTATIONS')
+const patchPreview = computed(() => patchPreviewForAction(props.action))
+const plainPreview = computed(() => plainPreviewForAction(props.action))
+const riskInfo = computed(() => normalizeApprovalRisk(props.action.risk_level))
+const isHighRisk = computed(() => riskInfo.value.level === 'high')
+const isMutation = computed(() => riskInfo.value.level === 'medium')
+const riskLabel = computed(() => {
+  const key = isHighRisk.value
+    ? 'approvalRiskHigh'
+    : isMutation.value
+      ? 'approvalRiskMedium'
+      : 'approvalRiskLow'
+  const base = t(key)
+  return riskInfo.value.inferred ? `${base} · ${t('approvalRiskInferred')}` : base
+})
 
 const riskIconBg = computed(() => {
   if (isHighRisk.value) return 'bg-rose-950/60 border border-rose-800/60'

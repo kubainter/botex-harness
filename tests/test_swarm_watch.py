@@ -654,6 +654,51 @@ def test_broadcast_approval_request_emits_masked_watch_event(monkeypatch) -> Non
     assert _SK not in json.dumps(frame)
 
 
+def test_broadcast_approval_request_uses_real_contract_keys_and_bounded_summary(
+    monkeypatch,
+) -> None:
+    (dev,) = _emit_setup(monkeypatch, [_FakeEdgeSession("dev1")])
+    preview = f"first line with {_SK}\nsecond line " + "x" * 300
+    action = SimpleNamespace(
+        to_dict=lambda: {
+            "action_id": "act_real",
+            "tool_name": "apply_patch",
+            "preview": preview,
+            "params": {"command": "fallback must not win"},
+        }
+    )
+
+    async def _run() -> None:
+        server_cloud._broadcast_approval_request(action)
+
+    asyncio.run(_run())
+
+    frame = dev.frames[0][0]
+    assert frame["title"] == "Wymagane zatwierdzenie: apply_patch"
+    assert frame["summary"].startswith("first line with [REDACTED] second line")
+    assert "\n" not in frame["summary"]
+    assert len(frame["summary"]) <= 240
+    assert frame["deep_link_hash"] == "#approvals?id=act_real"
+    assert _SK not in json.dumps(frame)
+
+    dev.frames.clear()
+    command_action = SimpleNamespace(
+        to_dict=lambda: {
+            "action_id": "act_command",
+            "tool_name": "run_command",
+            "params": {"command": "pytest -q"},
+        }
+    )
+
+    async def _run_command() -> None:
+        server_cloud._broadcast_approval_request(command_action)
+
+    asyncio.run(_run_command())
+    command_frame = dev.frames[0][0]
+    assert command_frame["title"] == "Wymagane zatwierdzenie: run_command"
+    assert command_frame["summary"] == "pytest -q"
+
+
 def test_rest_policy_endpoints_auth_validation_and_persistence() -> None:
     policy_path = Path(_policy_path_env())
     with TestClient(server_cloud.app) as client:
