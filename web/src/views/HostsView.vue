@@ -102,7 +102,7 @@
               <button
                 v-if="pill.skillNames"
                 type="button"
-                class="inline-flex items-center min-h-[32px] px-2 py-0.5 rounded-full text-xs tracking-wide border bg-botex-950 text-slate-300 border-botex-700 hover:border-cyan-700 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
+                class="inline-flex items-center min-h-[44px] lg:min-h-[32px] px-2 py-0.5 rounded-full text-xs tracking-wide border bg-botex-950 text-slate-300 border-botex-700 hover:border-cyan-700 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
                 :aria-expanded="expandedSkillHosts.has(host.device_id)"
                 @click="toggleSkillList(host.device_id)"
               >

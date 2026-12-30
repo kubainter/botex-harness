@@ -23,19 +23,20 @@
       ]"
     >
       <!-- Sender & metadata header -->
-      <div class="flex items-center justify-between gap-3 mb-1.5 text-xs text-slate-300 border-b border-botex-800 pb-1 select-none">
-        <div class="flex items-center space-x-2">
-          <span class="font-semibold" :class="isUser ? 'text-sky-300' : 'text-slate-100'">
+      <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mb-1.5 text-xs text-slate-300 border-b border-botex-800 pb-1 select-none">
+        <div class="flex min-w-0 max-w-full items-center gap-2">
+          <span class="font-semibold shrink-0" :class="isUser ? 'text-sky-300' : 'text-slate-100'">
             {{ isUser ? 'Operator' : 'BoteX' }}
           </span>
           <span
             v-if="!isUser && message.model"
-            class="text-xs px-1.5 py-0.5 rounded bg-botex-950 border border-botex-800 text-slate-300 font-mono"
+            class="text-xs px-1.5 py-0.5 rounded bg-botex-950 border border-botex-800 text-slate-300 font-mono min-w-0 truncate"
+            :title="message.model"
           >
             {{ message.model }}
           </span>
         </div>
-        <div class="flex items-center space-x-2">
+        <div class="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
           <span class="text-xs text-slate-400 font-mono">
             {{ formattedTime }}
           </span>
