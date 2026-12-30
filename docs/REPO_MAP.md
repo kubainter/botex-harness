@@ -10,7 +10,7 @@
   (local + global/swarm), Skill Vault, and a Vue 3 + Vite PWA frontend (`web/`).
 - **Runtime & Stack:** Python `>=3.13,<3.15` (`openai`, `mcp`, `fastapi`, `httpx2`,
   `websockets`, `sse-starlette`), Vue 3 + TypeScript + Pinia + Tailwind in `web/`.
-- **Codebase footprint:** 120 Python modules (`server.py` + `botex/`), 184 test files (`tests/`).
+- **Codebase footprint:** 121 Python modules (`server.py` + `botex/`), 186 test files (`tests/`).
 - **Change flow:** `local changes -> PR -> merge to main -> deploy to VPS` (never patch VPS
   directly; `web/src/**` must never expose internal backend paths or config keys).
 - **Verification commands:** `ruff check .`, `ruff format --check .`,
@@ -25,10 +25,10 @@ targeted + integration tests.
 
 | Module | File | Imported By (modules) | Direct Tests |
 |---|---|---:|---:|
-| `botex.tools.security` | `botex/tools/security.py` | 60 | 12 |
+| `botex.tools.security` | `botex/tools/security.py` | 61 | 12 |
 | `botex.server.config` | `botex/server/config.py` | 35 | 42 |
-| `botex.memory` | `botex/memory/__init__.py` | 15 | 31 |
-| `botex.memory.memory` | `botex/memory/memory.py` | 12 | 11 |
+| `botex.memory` | `botex/memory/__init__.py` | 16 | 33 |
+| `botex.memory.memory` | `botex/memory/memory.py` | 13 | 13 |
 | `botex.providers.analytics` | `botex/providers/analytics.py` | 12 | 11 |
 | `botex.core.swarm_store` | `botex/core/swarm_store.py` | 10 | 27 |
 | `botex.providers` | `botex/providers/__init__.py` | 10 | 21 |
@@ -111,10 +111,10 @@ targeted + integration tests.
 
 | File | Key Public Symbols | Tests |
 |---|---|---|
-| `botex/memory/__init__.py` | — | `test_botex.py`, `test_challenger_m7_concurrency.py`, `test_context_guard.py`, `test_ct_hygiene.py`, +27 more |
+| `botex/memory/__init__.py` | — | `test_botex.py`, `test_challenger_m7_concurrency.py`, `test_context_guard.py`, `test_cross_note_audit.py`, +29 more |
 | `botex/memory/curator.py` | — | `test_curator.py` |
 | `botex/memory/embeddings.py` | `EmbeddingEngine`, `is_fastembed_available`, `get_engine`, `embed_text`, `embed_texts` | `test_embeddings.py` |
-| `botex/memory/memory.py` | `get_swarm_memory_dir`, `get_recall_config`, `iter_fenced_regions`, `mask_fenced_lines`, `extract_wikilinks`, `extract_implicit_links`, `+22 more` | `test_challenger_m7_empirical.py`, `test_curator.py`, `test_curator_f7.py`, `test_curator_taxonomy.py`, +7 more |
+| `botex/memory/memory.py` | `get_swarm_memory_dir`, `get_recall_config`, `iter_fenced_regions`, `mask_fenced_lines`, `extract_wikilinks`, `extract_implicit_links`, `+22 more` | `test_challenger_m7_empirical.py`, `test_cross_note_audit.py`, `test_curator.py`, `test_curator_f7.py`, +9 more |
 | `botex/memory/obsidian.py` | `generate_graph_config`, `generate_app_config`, `generate_core_plugins_config`, `init_obsidian_vault`, `export_graph_index_markdown` | `test_obsidian_edge_cases.py`, `test_obsidian_graph.py` |
 | `botex/memory/truth_proposals.py` | `create_proposal`, `has_proposal_for_cluster`, `list_proposals`, `decide_proposal`, `version_stats`, `evaluate_auto_gate`, `+1 more` | `test_ct_hygiene.py`, `test_curator_f7.py`, `test_memory_v2.py`, `test_truth_proposals.py` |
 | `botex/memory/worker_bridge.py` | `worker_read_memory`, `worker_recall_memory` | `test_edge_ws_gateway.py`, `test_worker_memory_tools.py` |
@@ -124,12 +124,13 @@ targeted + integration tests.
 | File | Key Public Symbols | Tests |
 |---|---|---|
 | `botex/ops/__init__.py` | — | `test_catalog_maintenance.py`, `test_dynamic_candidates_engine.py`, `test_dynamic_candidates_night_pulse.py`, `test_edge_ws_gateway.py`, +3 more |
-| `botex/ops/curator/__init__.py` | — | `test_brief_curator.py`, `test_catalog_maintenance.py`, `test_channel_synthesis_timeout.py`, `test_ct_hygiene.py`, +12 more |
+| `botex/ops/curator/__init__.py` | — | `test_brief_curator.py`, `test_catalog_maintenance.py`, `test_channel_synthesis_timeout.py`, `test_cross_note_audit.py`, +13 more |
 | `botex/ops/curator/brief_curator.py` | `is_brief_curator_inflight`, `refresh_bot_brief` | `test_brief_curator.py` |
 | `botex/ops/curator/channel_synthesis.py` | `synthesize_channel`, `run_channel_synthesis_once` | `test_channel_synthesis_timeout.py`, `test_mcp_channel_tools.py`, `test_swarm_channel_lifecycle.py` |
+| `botex/ops/curator/cross_note_audit.py` | `pair_hash`, `select_cross_note_pairs`, `parse_cross_note_verdict`, `run_cross_note_audit` | `test_cross_note_audit.py` |
 | `botex/ops/curator/ct_hygiene.py` | `run_ct_hygiene` | `test_ct_hygiene.py` |
-| `botex/ops/curator/curator_service.py` | `CuratorResult`, `CuratorLock`, `CuratorService`, `check_active_agent_tasks`, `get_curator_status`, `run_curation_async`, `+1 more` | `test_curator.py`, `test_curator_and_migration_f4.py`, `test_curator_f7.py`, `test_idle_layers_l1.py`, +2 more |
-| `botex/ops/curator/prompts.py` | `build_curator_user_prompt`, `build_recall_user_prompt`, `build_compiled_truth_user_prompt`, `build_recall_briefing_user_prompt`, `build_reconciliation_triage_prompt` | `test_curator_and_migration_f4.py`, `test_recall_briefing.py`, `test_recall_curator.py` |
+| `botex/ops/curator/curator_service.py` | `CuratorResult`, `CuratorLock`, `CuratorService`, `check_active_agent_tasks`, `get_curator_status`, `run_curation_async`, `+1 more` | `test_cross_note_audit.py`, `test_curator.py`, `test_curator_and_migration_f4.py`, `test_curator_f7.py`, +3 more |
+| `botex/ops/curator/prompts.py` | `build_curator_user_prompt`, `build_recall_user_prompt`, `build_compiled_truth_user_prompt`, `build_recall_briefing_user_prompt`, `build_reconciliation_triage_prompt`, `build_cross_note_audit_prompt` | `test_cross_note_audit.py`, `test_curator_and_migration_f4.py`, `test_recall_briefing.py`, `test_recall_curator.py` |
 | `botex/ops/curator/recall_briefing.py` | `parse_briefing_header`, `compute_inputs_hash`, `select_briefing_projects`, `validate_briefing_body`, `compile_project_briefing`, `run_briefing_compilation`, `+5 more` | `test_recall_briefing.py`, `test_recall_briefing_serving.py` |
 | `botex/ops/curator/recall_curator.py` | `synthesize_recall` | `test_recall_curator.py`, `test_recall_observability.py`, `test_tracing_wiring.py` |
 | `botex/ops/curator/tag_taxonomy.py` | `canonicalize_tags`, `normalize_vault_tags`, `soft_deprecate_stale_notes` | `test_curator_taxonomy.py`, `test_memory_freshness_and_decay.py`, `test_memory_pagination_and_projects.py`, `test_memory_v2.py` |

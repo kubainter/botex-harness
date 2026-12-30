@@ -36,8 +36,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from botex import memory, obsidian
 from botex.config import resolve_workspace
 from botex.ops.curator import recall_briefing
+from botex.ops.curator.cross_note_audit import run_cross_note_audit
 from botex.ops.curator.prompts import (
     COMPILED_TRUTH_SYSTEM_PROMPT,
+    CROSS_NOTE_AUDIT_SYSTEM_PROMPT,
     CURATOR_SYSTEM_PROMPT,
     RECALL_BRIEFING_SYSTEM_PROMPT,
     RECONCILIATION_TRIAGE_SYSTEM_PROMPT,
@@ -1531,7 +1533,8 @@ class CuratorService:
         tax_stats = analysis.get("taxonomy_stats")
         stale_stats = analysis.get("staleness_stats")
         rec_stats = analysis.get("reconciliation_stats")
-        if tax_stats or stale_stats or rec_stats:
+        cross_stats = analysis.get("cross_note_stats")
+        if tax_stats or stale_stats or rec_stats or cross_stats:
             lines.append("### Higiena Taksonomii i Starzenia Wiedzy")
             if tax_stats:
                 lines.append(
@@ -1554,6 +1557,15 @@ class CuratorService:
                     f"flagged_review=**{rec_stats.get('flagged_review', 0)}**, "
                     f"skipped=**{rec_stats.get('skipped', 0)}**, "
                     f"deferred=**{rec_stats.get('deferred', 0)}**."
+                )
+            if cross_stats:
+                lines.append(
+                    f"- Cross-note audit: pairs_evaluated=**{cross_stats.get('pairs_evaluated', 0)}**, "
+                    f"duplicates=**{cross_stats.get('duplicates', 0)}**, "
+                    f"contradictions=**{cross_stats.get('contradictions', 0)}**, "
+                    f"supersessions=**{cross_stats.get('supersessions', 0)}**, "
+                    f"expires_suggested=**{cross_stats.get('expires_suggested', 0)}**, "
+                    f"deferred=**{cross_stats.get('deferred', 0)}**."
                 )
             lines.append("")
 
@@ -1742,18 +1754,14 @@ class CuratorService:
                 return out
         return None
 
-    async def _infer_reconciliation_triage(self, prompt: str) -> Optional[str]:
+    async def _infer_curator_json(self, prompt: str, *, system_prompt: str) -> Optional[str]:
         lanes = self._available_provider_lanes()
         if "local-bielik" in lanes:
-            out = await self._try_local_llm_inference(
-                prompt, system_prompt=RECONCILIATION_TRIAGE_SYSTEM_PROMPT
-            )
+            out = await self._try_local_llm_inference(prompt, system_prompt=system_prompt)
             if out:
                 return out
         if "nvidia" in lanes:
-            out = await self._try_nemotron_inference(
-                prompt, system_prompt=RECONCILIATION_TRIAGE_SYSTEM_PROMPT
-            )
+            out = await self._try_nemotron_inference(prompt, system_prompt=system_prompt)
             if out:
                 return out
         providers_cfg = self._load_providers_config()
@@ -1765,11 +1773,16 @@ class CuratorService:
                 prompt,
                 providers_cfg,
                 limiter=None,
-                system_prompt=RECONCILIATION_TRIAGE_SYSTEM_PROMPT,
+                system_prompt=system_prompt,
             )
             if out:
                 return out
         return None
+
+    async def _infer_reconciliation_triage(self, prompt: str) -> Optional[str]:
+        return await self._infer_curator_json(
+            prompt, system_prompt=RECONCILIATION_TRIAGE_SYSTEM_PROMPT
+        )
 
     @staticmethod
     def _parse_reconciliation_verdict(raw: Optional[str]) -> Tuple[Optional[str], str]:
@@ -3214,6 +3227,23 @@ class CuratorService:
                 except Exception as exc:
                     logger.warning("Memory reconciliation queue consumer notice: %s", exc)
 
+            # 3d. Bounded advisory-only cross-note consistency audit (Plan 176)
+            cross_note_stats: Dict[str, Any] = {}
+            if deadline is None or time.time() < deadline:
+                try:
+                    cross_note_stats = await run_cross_note_audit(
+                        str(self.ws_path),
+                        lambda p: self._infer_curator_json(
+                            p, system_prompt=CROSS_NOTE_AUDIT_SYSTEM_PROMPT
+                        ),
+                        scope=scope,
+                        max_pairs=10,
+                        dry_run=False,
+                        deadline=deadline,
+                    )
+                except Exception as exc:
+                    logger.warning("Cross-note audit cycle notice: %s", exc)
+
             # 4. Refresh Obsidian markdown graph index
             try:
                 obsidian.export_graph_index_markdown(workspace_dir=str(self.ws_path), scope=scope)
@@ -3391,6 +3421,7 @@ class CuratorService:
             analysis["taxonomy_stats"] = taxonomy_stats
             analysis["staleness_stats"] = staleness_stats
             analysis["reconciliation_stats"] = reconciliation_stats
+            analysis["cross_note_stats"] = cross_note_stats
 
             assess = _compute_health_assessment(health)
             duration = time.time() - start_time
