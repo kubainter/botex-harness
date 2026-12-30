@@ -255,7 +255,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         confirm_soft_deprecate=bool(args.confirm_soft_deprecate),
     )
     if not outcome.get("ok"):
-        print(f"error: {outcome.get('error')}", file=sys.stderr)
+        print(f"error: {mask_secrets(str(outcome.get('error') or ''))}", file=sys.stderr)
         return 1
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -263,14 +263,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
-    print(
+    report = mask_secrets(
         render_report(
             outcome["result"],
             apply=bool(outcome.get("apply")),
             deprecated_ids=outcome.get("deprecated_ids"),
-        ),
-        end="",
+        )
     )
+    print(report, end="")
     return 0
 
 
