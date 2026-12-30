@@ -514,7 +514,7 @@ async def test_run_botex_task_forwards_contrastive_failures_into_handoff(
         patch.object(engine, "check_model_price", return_value=(True, "")),
         patch.object(engine, "check_model_tools", return_value=(True, "")),
         patch.object(engine, "check_budget_limit", return_value=(False, 0.0)),
-        patch.object(engine, "extract_meta_lesson", return_value=None) as mock_extract,
+        patch.object(engine, "extract_meta_lesson", return_value=None, create=True) as mock_extract,
     ):
         res = await engine.run_botex_task(
             task="Repair foo.py",
@@ -529,7 +529,7 @@ async def test_run_botex_task_forwards_contrastive_failures_into_handoff(
     assert "Rejected Edits (do NOT repeat these):" in captured_handoffs[1]
     assert "botex/core/foo.py: SyntaxError: invalid syntax" in captured_handoffs[1]
     assert "rollback: no-progress loop (3 consecutive failed mutations)" in captured_handoffs[1]
-    mock_extract.assert_called_once()
+    mock_extract.assert_not_called()
 
 
 def test_inflight_checkpoint_persistence_masking_and_corrupt_tolerance(tmp_path: Path):

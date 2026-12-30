@@ -161,8 +161,8 @@ def normalize_vault_tags(
                     continue
                 orig_tags = _coerce_tags(meta.get("tags"))
                 lower_tags = {t.lower().lstrip("#") for t in orig_tags}
-                origin = str(meta.get("origin") or "").strip().lower()
-                if origin in _FREEZE_TAGS or (lower_tags & _FREEZE_TAGS):
+                origin = str(meta.get("origin") or meta.get("source") or "").strip().lower()
+                if origin in _STALENESS_PROTECTED or (lower_tags & _FREEZE_TAGS):
                     continue
 
                 orig_project = str(meta.get("project") or "").strip()
@@ -227,6 +227,8 @@ def soft_deprecate_stale_notes(
     scope: str = "all",
     receipt_ttl_days: int = 21,
     handoff_ttl_days: int = 45,
+    candidate_lesson_ttl_days: int = 30,
+    auto_lesson_ttl_days: int = 60,
     dry_run: bool = False,
     now_ts: float | None = None,
 ) -> dict[str, int]:
@@ -234,6 +236,8 @@ def soft_deprecate_stale_notes(
     ref_now = time.time() if now_ts is None else float(now_ts)
     receipt_cutoff = ref_now - (receipt_ttl_days * 86400.0)
     handoff_cutoff = ref_now - (handoff_ttl_days * 86400.0)
+    candidate_lesson_cutoff = ref_now - (candidate_lesson_ttl_days * 86400.0)
+    auto_lesson_cutoff = ref_now - (auto_lesson_ttl_days * 86400.0)
 
     records: list[dict[str, Any]] = []
     for mem_dir, scope_name in _iter_vault_dirs(workspace_dir, scope):
@@ -249,7 +253,7 @@ def soft_deprecate_stale_notes(
             kind = str(meta.get("kind") or "context").strip().lower()
             tags = _coerce_tags(meta.get("tags"))
             lower_tags = {t.lower().lstrip("#") for t in tags}
-            origin = str(meta.get("origin") or "").strip().lower()
+            origin = str(meta.get("origin") or meta.get("source") or "").strip().lower()
             compiled_truth = bool(meta.get("compiled_truth"))
             mtime = _note_mtime(meta, file_p)
             expires_val = meta.get("expires")
@@ -281,9 +285,11 @@ def soft_deprecate_stale_notes(
     deprecated_receipts = 0
     superseded_handoffs = 0
     needs_review_count = 0
+    deprecated_stale_candidates = 0
+    stale_auto_lessons = 0
 
     for rec in records:
-        if rec["status"] != "active":
+        if rec["status"] not in ("active", "candidate"):
             continue
         if rec["compiled_truth"]:
             continue
@@ -304,6 +310,40 @@ def soft_deprecate_stale_notes(
                 expired_notes += 1
             else:
                 logger.warning("Failed to soft-deprecate expired note %s", rec["id"])
+            continue
+
+        if rec["status"] == "candidate":
+            if (
+                rec["kind"] == "lesson"
+                and "envfact" not in rec["lower_tags"]
+                and rec["mtime"] < candidate_lesson_cutoff
+            ):
+                deprecated_stale_candidates += 1
+                if not dry_run:
+                    memory.set_memory_status(
+                        workspace_dir=workspace_dir,
+                        memory_id=rec["id"],
+                        status="deprecated",
+                        reason=f"Curator unconfirmed candidate TTL (>{candidate_lesson_ttl_days}d)",
+                        scope=rec["scope"],
+                    )
+            continue
+
+        if rec["status"] == "active" and rec["kind"] == "lesson":
+            if (
+                "meta-harness" in rec["lower_tags"]
+                and "envfact" not in rec["lower_tags"]
+                and rec["mtime"] < auto_lesson_cutoff
+            ):
+                stale_auto_lessons += 1
+                if not dry_run:
+                    memory.set_memory_status(
+                        workspace_dir=workspace_dir,
+                        memory_id=rec["id"],
+                        status="deprecated",
+                        reason=f"Curator stale auto-lesson TTL (>{auto_lesson_ttl_days}d)",
+                        scope=rec["scope"],
+                    )
             continue
 
         if rec["kind"] == "decision":
@@ -355,4 +395,6 @@ def soft_deprecate_stale_notes(
         "deprecated_receipts": deprecated_receipts,
         "superseded_handoffs": superseded_handoffs,
         "needs_review_count": needs_review_count,
+        "deprecated_stale_candidates": deprecated_stale_candidates,
+        "stale_auto_lessons": stale_auto_lessons,
     }

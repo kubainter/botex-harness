@@ -145,7 +145,6 @@ try:
     from .meta_harness import (
         SpiralTracker,
         classify_task_taxonomy,
-        extract_meta_lesson,
         get_relevant_meta_lessons,
         is_infra_failure,
         pack_lessons_within_budget,
@@ -223,7 +222,6 @@ except (ImportError, ValueError):
     from meta_harness import (
         SpiralTracker,
         classify_task_taxonomy,
-        extract_meta_lesson,
         get_relevant_meta_lessons,
         is_infra_failure,
         pack_lessons_within_budget,
@@ -2724,36 +2722,6 @@ async def run_botex_task(
         )
         if prev_real is not None:
             last_result["fallback_from"] = prev_real["model"]
-        if last_result.get("ok") and prev_real is not None:
-            try:
-                tax = classify_task_taxonomy(task, files)
-                fail_m = str(prev_real.get("model") or "")
-                succ_m = str(attempts[-1].get("model") or "")
-                fail_reason = str(
-                    prev_real.get("status") or prev_real.get("failure_kind") or "model_failed"
-                )
-                if not is_infra_failure(
-                    prev_real.get("failure_kind"),
-                    str(prev_real.get("status") or ""),
-                ):
-                    fb_edge_sub, fb_edge_ws = parse_edge_workspace_key(
-                        _executor_workspace_key(tool_executor, Path(workspace_dir))
-                    )
-                    extract_meta_lesson(
-                        task_id=str(attempts[-1].get("task_id") or ""),
-                        taxonomy=tax,
-                        error_summary=f"Model {fail_m} failed with {fail_reason}",
-                        recovery_strategy=f"Switched to fallback model {succ_m}",
-                        workspace_dir=workspace_dir,
-                        failed_model=fail_m,
-                        successful_model=succ_m,
-                        failure_kind=str(prev_real.get("failure_kind") or ""),
-                        files_touched=list(last_result.get("files_touched") or []),
-                        edge_sub=fb_edge_sub,
-                        workspace_id=fb_edge_ws,
-                    )
-            except Exception:
-                pass
     return last_result
 
 
@@ -5003,65 +4971,9 @@ async def _run_botex_task_once_impl(
                     except Exception as exc:
                         sys.stderr.write(f"Snapshot pruning skipped: {exc}\n")
 
-                # Contrastive episodic lessons (PR 2): deterministic emission
-                # on recovery from syntax rejections, verify fail->pass, or
-                # stagnation — always quarantined as local candidates.
-                if syntax_rejections > 0:
-                    try:
-                        extract_meta_lesson(
-                            task_id=task_id,
-                            taxonomy=tax,
-                            error_summary=f"In-memory syntax rejection: {last_syntax_error}",
-                            recovery_strategy="Model corrected patch syntax in subsequent turn",
-                            workspace_dir=root_path,
-                            successful_model=model,
-                            files_touched=list(files_touched),
-                            edge_sub=edge_sub,
-                            workspace_id=edge_ws_id,
-                        )
-                    except Exception:
-                        pass
-                if verify_failures > 0:
-                    try:
-                        extract_meta_lesson(
-                            task_id=task_id,
-                            taxonomy=tax,
-                            error_summary=(
-                                f"verify_command failed {verify_failures}x before passing"
-                            ),
-                            recovery_strategy=(
-                                "Model inspected verification output and repaired the "
-                                "workspace until verify_command passed"
-                            ),
-                            workspace_dir=root_path,
-                            successful_model=model,
-                            files_touched=list(files_touched),
-                            edge_sub=edge_sub,
-                            workspace_id=edge_ws_id,
-                        )
-                    except Exception:
-                        pass
-                if max_failed_mutations > 0 or max_stagnant_turns >= 2:
-                    try:
-                        extract_meta_lesson(
-                            task_id=task_id,
-                            taxonomy=tax,
-                            error_summary=(
-                                f"Stagnation recovered: {max_failed_mutations} failed "
-                                f"mutation(s), {max_stagnant_turns} stagnant turn(s)"
-                            ),
-                            recovery_strategy=(
-                                "Model changed strategy and completed the task after "
-                                "repeated failed mutations"
-                            ),
-                            workspace_dir=root_path,
-                            successful_model=model,
-                            files_touched=list(files_touched),
-                            edge_sub=edge_sub,
-                            workspace_id=edge_ws_id,
-                        )
-                    except Exception:
-                        pass
+                # Generic syntax/verify/stagnation recovery telemetry is tracked
+                # in analytics; actionable environment lessons continue through
+                # persist_envfacts_lessons below.
                 if task_cmd_log:
                     try:
                         persist_envfacts_lessons(

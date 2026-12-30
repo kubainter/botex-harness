@@ -937,12 +937,23 @@ def _write_analytics_entry(
         fh.write(json.dumps(entry) + "\n")
 
 
+def _lesson_body(context: str = "Deterministic fixture failure", provenance: str = "") -> str:
+    body = (
+        "### Lesson Learned (test)\n"
+        "- **Effective Resolution:** Apply the documented repair with explicit verification.\n"
+        f"- **Context/Error:** {context}\n"
+    )
+    if provenance:
+        body += f"{provenance}\n"
+    return body
+
+
 def _seed_lesson(ws: Path, memory_id: str, *, status: str = "candidate", confidence=0.9, **over):
     kw = {
         "workspace_dir": str(ws),
         "memory_id": memory_id,
         "title": f"Lesson {memory_id}",
-        "content": f"Body of {memory_id}.",
+        "content": _lesson_body(),
         "kind": "lesson",
         "status": status,
         "confidence": confidence,
@@ -2472,3 +2483,94 @@ def test_render_beacon_markdown_includes_reconciliation_stats(tmp_path):
     assert "Reconciliation queue drain:" in md
     assert "claimed=**5**" in md
     assert "flagged_review=**1**" in md
+
+
+def test_promote_candidate_lessons_evaluates_global_scope_and_skips_tautologies(
+    tmp_path, monkeypatch
+):
+    """Plan 174: global candidates promote using global vault-native confirmations,
+    while low-value tautological candidates are skipped via skipped_low_value."""
+    from botex.memory import memory as mem_mod
+
+    ws = tmp_path / "ws_global_promo"
+    ws.mkdir(parents=True)
+    global_dir = tmp_path / "global_mem"
+    global_dir.mkdir(parents=True)
+    monkeypatch.setattr(mem_mod, "get_global_memory_dir", lambda: global_dir)
+
+    res_good = save_memory(
+        workspace_dir=str(ws),
+        memory_id="lesson_global_good",
+        title="Isolate SQLite swarm DB on Windows pytest",
+        content=(
+            "- **Context/Error:** Edge daemon holds SQLite lock on Windows.\n"
+            "- **Effective Resolution:** Set BOTEX_SWARM_STORE_DB to a temp path before pytest.\n"
+            "source: devin session orig-global-1"
+        ),
+        kind="lesson",
+        tags=["lesson", "testing"],
+        scope="global",
+        status="candidate",
+        confidence=0.9,
+    )
+    assert res_good["ok"] is True
+
+    for idx in range(4):
+        c_res = save_memory(
+            workspace_dir=str(ws),
+            memory_id=f"conf_global_{idx}",
+            title=f"Confirm global lesson {idx}",
+            content=f"confirms: [[lesson_global_good]]\nsource: devin session gsess-{idx}",
+            kind="context",
+            tags=["confirmation"],
+            scope="global",
+            status="active",
+            confidence=0.9,
+        )
+        assert c_res["ok"] is True
+
+    res_noise = save_memory(
+        workspace_dir=str(ws),
+        memory_id="lesson_global_tautology",
+        title="Meta-Lesson [general]: In-memory syntax rejection",
+        content=(
+            "- **Context/Error:** In-memory syntax rejection: invalid syntax\n"
+            "- **Effective Resolution:** Model corrected patch syntax in subsequent turn\n"
+            "source: devin session orig-noise-1"
+        ),
+        kind="lesson",
+        tags=["lesson", "meta-harness"],
+        scope="global",
+        status="candidate",
+        confidence=0.95,
+    )
+    assert res_noise["ok"] is True
+    for idx in range(4):
+        save_memory(
+            workspace_dir=str(ws),
+            memory_id=f"conf_noise_{idx}",
+            title=f"Confirm noise {idx}",
+            content=f"confirms: [[lesson_global_tautology]]\nsource: devin session nsess-{idx}",
+            kind="context",
+            tags=["confirmation"],
+            scope="global",
+            status="active",
+            confidence=0.9,
+        )
+
+    stats = CuratorService(workspace_dir=str(ws)).promote_candidate_lessons(scope="all")
+    assert stats["promoted"] == 1
+    assert stats["promoted_ids"] == ["lesson_global_good"]
+    assert stats["skipped_low_value"] == 1
+    assert (
+        read_memory(workspace_dir=str(ws), memory_id="lesson_global_good", scope="global")[
+            "metadata"
+        ]["status"]
+        == "active"
+    )
+    assert (
+        read_memory(workspace_dir=str(ws), memory_id="lesson_global_tautology", scope="global")[
+            "metadata"
+        ]["status"]
+        == "candidate"
+    )

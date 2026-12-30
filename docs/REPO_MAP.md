@@ -28,7 +28,7 @@ targeted + integration tests.
 | `botex.tools.security` | `botex/tools/security.py` | 60 | 12 |
 | `botex.server.config` | `botex/server/config.py` | 35 | 42 |
 | `botex.memory` | `botex/memory/__init__.py` | 15 | 31 |
-| `botex.memory.memory` | `botex/memory/memory.py` | 12 | 10 |
+| `botex.memory.memory` | `botex/memory/memory.py` | 12 | 11 |
 | `botex.providers.analytics` | `botex/providers/analytics.py` | 12 | 11 |
 | `botex.core.swarm_store` | `botex/core/swarm_store.py` | 10 | 27 |
 | `botex.providers` | `botex/providers/__init__.py` | 10 | 21 |
@@ -75,7 +75,7 @@ targeted + integration tests.
 | `botex/core/device_tokens.py` | `DeviceTokenRecord`, `DeviceTokenStore`, `default_device_token_store` | `test_device_tokens.py`, `test_edge_delegation_api.py`, `test_edge_integration.py`, `test_edge_qos_daemon.py`, +5 more |
 | `botex/core/engine.py` | `TwoTierLifoStack`, `resolve_deliverable_summary`, `prune_tool_history`, `run_botex_task` | `test_analytics.py`, `test_approval.py`, `test_blackbox_penal.py`, `test_botex.py`, +27 more |
 | `botex/core/events.py` | `EventKind`, `TaskEventEmitter`, `get_emitter`, `emitter_or_none`, `drop_emitter` | `test_analytics.py`, `test_containment_recall_gate.py`, `test_events.py`, `test_security_hardening.py`, +2 more |
-| `botex/core/meta_harness.py` | `SpiralTracker`, `classify_task_taxonomy`, `is_infra_failure`, `get_relevant_meta_lessons`, `extract_meta_lesson`, `pack_lessons_within_budget`, `+4 more` | `test_meta_harness.py`, `test_skill_triage_150.py` |
+| `botex/core/meta_harness.py` | `SpiralTracker`, `classify_task_taxonomy`, `is_infra_failure`, `is_low_value_lesson`, `is_low_value_lesson_note`, `get_relevant_meta_lessons`, `+6 more` | `test_meta_harness.py`, `test_skill_triage_150.py` |
 | `botex/core/review_preflight.py` | `ReviewPreflightResult`, `plan_review_shards`, `preflight_review_scope`, `review_preflight_payload` | `test_review_preflight.py` |
 | `botex/core/state.py` | `CanonicalAgentTurn`, `InFlightTaskState`, `save_inflight_checkpoint`, `load_inflight_checkpoints`, `clear_inflight_checkpoint` | `test_context_inclusion.py`, `test_edge_ws_gateway.py`, `test_state_checkpoint.py` |
 | `botex/core/swarm_store.py` | `migrate_swarm_store`, `get_swarm_store_conn`, `close_swarm_store_dbs`, `register_bot`, `get_bot`, `list_bots`, `+55 more` | `test_arena_routing.py`, `test_arena_runner.py`, `test_backlog_operator_scope.py`, `test_brief_curator.py`, +23 more |
@@ -114,7 +114,7 @@ targeted + integration tests.
 | `botex/memory/__init__.py` | — | `test_botex.py`, `test_challenger_m7_concurrency.py`, `test_context_guard.py`, `test_ct_hygiene.py`, +27 more |
 | `botex/memory/curator.py` | — | `test_curator.py` |
 | `botex/memory/embeddings.py` | `EmbeddingEngine`, `is_fastembed_available`, `get_engine`, `embed_text`, `embed_texts` | `test_embeddings.py` |
-| `botex/memory/memory.py` | `get_swarm_memory_dir`, `get_recall_config`, `iter_fenced_regions`, `mask_fenced_lines`, `extract_wikilinks`, `extract_implicit_links`, `+22 more` | `test_challenger_m7_empirical.py`, `test_curator_f7.py`, `test_curator_taxonomy.py`, `test_e2e_contracts.py`, +6 more |
+| `botex/memory/memory.py` | `get_swarm_memory_dir`, `get_recall_config`, `iter_fenced_regions`, `mask_fenced_lines`, `extract_wikilinks`, `extract_implicit_links`, `+22 more` | `test_challenger_m7_empirical.py`, `test_curator.py`, `test_curator_f7.py`, `test_curator_taxonomy.py`, +7 more |
 | `botex/memory/obsidian.py` | `generate_graph_config`, `generate_app_config`, `generate_core_plugins_config`, `init_obsidian_vault`, `export_graph_index_markdown` | `test_obsidian_edge_cases.py`, `test_obsidian_graph.py` |
 | `botex/memory/truth_proposals.py` | `create_proposal`, `has_proposal_for_cluster`, `list_proposals`, `decide_proposal`, `version_stats`, `evaluate_auto_gate`, `+1 more` | `test_ct_hygiene.py`, `test_curator_f7.py`, `test_memory_v2.py`, `test_truth_proposals.py` |
 | `botex/memory/worker_bridge.py` | `worker_read_memory`, `worker_recall_memory` | `test_edge_ws_gateway.py`, `test_worker_memory_tools.py` |

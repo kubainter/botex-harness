@@ -2380,7 +2380,7 @@ class CuratorService:
                 logger.debug("Analytics ledger unreadable for lesson promotion: %s", exc)
         return confirmations
 
-    def _vault_native_confirmation_counts(self) -> Dict[str, set]:
+    def _vault_native_confirmation_counts(self, scope: str = "all") -> Dict[str, set]:
         """Count distinct confirming provenance sessions per lesson from active
         vault notes tagged ``confirmation`` that wikilink the target lesson."""
         confirmations: Dict[str, set] = {}
@@ -2390,7 +2390,7 @@ class CuratorService:
                 query="",
                 tag="confirmation",
                 kind=None,
-                scope="local",
+                scope=scope,
                 status="active",
             )
         except Exception as exc:
@@ -2456,6 +2456,7 @@ class CuratorService:
         min_confidence: float = 0.8,
         min_confirmations: int = 2,
         promote_to_global: bool = False,
+        scope: str = "all",
     ) -> Dict[str, Any]:
         """Deterministically promote verified candidate lessons to active status.
 
@@ -2465,6 +2466,7 @@ class CuratorService:
         already-verified active lessons are additionally copied into the
         global swarm vault (opt-in; off by default).
         """
+        from botex.core.meta_harness import is_low_value_lesson_note
         from botex.tools.security import mask_secrets
 
         # NaN/inf bypass the "< min_confidence" gate, so parameters and note
@@ -2505,7 +2507,7 @@ class CuratorService:
                 query="",
                 kind="lesson",
                 status="candidate",
-                scope="local",
+                scope=scope,
             )
         except Exception as exc:
             logger.warning("Lesson promotion: candidate search failed: %s", exc)
@@ -2513,12 +2515,13 @@ class CuratorService:
 
         candidates = candidates_res.get("memories", []) if isinstance(candidates_res, dict) else []
         confirmations = self._lesson_confirmation_counts()
-        vault_confirmations = self._vault_native_confirmation_counts()
+        vault_confirmations = self._vault_native_confirmation_counts(scope=scope)
         stats: Dict[str, Any] = {
             "candidates": len(candidates),
             "promoted": 0,
             "promoted_global": 0,
             "skipped_human": 0,
+            "skipped_low_value": 0,
             "vault_native_confirmations": 0,
             "promoted_ids": [],
             "promoted_global_ids": [],
@@ -2533,6 +2536,9 @@ class CuratorService:
             # Defensive kind gate: only lessons are ever lifecycle-managed here.
             if str(entry.get("kind") or "lesson").strip().lower() != "lesson":
                 continue
+            entry_scope = (
+                "global" if str(entry.get("scope") or "").strip().lower() == "global" else "local"
+            )
             tags = entry.get("tags") or []
             if isinstance(tags, str):
                 tags = re.split(r"[\s,]+", tags)
@@ -2545,16 +2551,34 @@ class CuratorService:
                 stats["skipped_human"] += 1
                 continue
             origin = ""
+            full: Dict[str, Any] = {}
             try:
                 full = memory.read_memory(
-                    workspace_dir=str(self.ws_path), memory_id=lesson_id, scope="local"
+                    workspace_dir=str(self.ws_path), memory_id=lesson_id, scope=entry_scope
                 )
                 if full.get("ok"):
                     origin = _note_origin(full.get("metadata", {}))
             except Exception:
                 origin = ""
-            if origin == "human":
+                full = {}
+            if origin in {"human", "human-curated", "operator", "curator"}:
                 stats["skipped_human"] += 1
+                continue
+
+            note_title = str(
+                entry.get("title")
+                or ((full.get("metadata") or {}).get("title") if full.get("ok") else "")
+                or ""
+            )
+            note_content = str(
+                entry.get("content") or (full.get("content") if full.get("ok") else "") or ""
+            )
+            if is_low_value_lesson_note(
+                note_title,
+                note_content,
+                extra_tags=list(tag_lows),
+            ):
+                stats["skipped_low_value"] += 1
                 continue
 
             confidence = _entry_confidence(entry)
@@ -2579,7 +2603,7 @@ class CuratorService:
                 continue
 
             promoted = memory.set_memory_status(
-                str(self.ws_path), lesson_id, "active", scope="local"
+                str(self.ws_path), lesson_id, "active", scope=entry_scope
             )
             if not promoted:
                 logger.warning("Lesson promotion: status flip failed for %s", lesson_id)
@@ -2596,7 +2620,7 @@ class CuratorService:
                     section="Timeline",
                     new_content=audit_line,
                     append=True,
-                    scope="local",
+                    scope=entry_scope,
                 )
             except Exception as exc:
                 logger.debug("Lesson promotion: Timeline audit append failed: %s", exc)
