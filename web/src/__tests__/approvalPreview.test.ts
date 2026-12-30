@@ -58,6 +58,15 @@ describe('approval preview contract', () => {
     expect(patchPreviewForAction(action)).toBe('')
     expect(plainPreviewForAction(action)).toContain('Remote Skill: custom-skill')
   })
+
+  it('keeps a run_command preview that adds information beyond the command', () => {
+    const action = {
+      tool_name: 'run_command',
+      params: { command: 'npm test' },
+      preview: 'EXEC Command: npm test\nWorking directory: web'
+    }
+    expect(plainPreviewForAction(action)).toContain('Working directory: web')
+  })
 })
 
 describe('normalizeApprovalRisk', () => {

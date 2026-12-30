@@ -219,13 +219,21 @@ def test_request_approval_serializes_enforced_timeout():
                 params={"command": "pytest"},
                 timeout=0.0,
             )
+            negative_timeout_approved = await mgr.request_approval(
+                task_id="task-timeout",
+                tool_name="run_command",
+                params={"command": "pytest"},
+                timeout=-1.0,
+            )
         finally:
             mgr.remove_listener(on_action)
 
         assert approved is True
         assert zero_timeout_approved is True
+        assert negative_timeout_approved is True
         assert captured[0].timeout_s == 12.5
         assert captured[1].timeout_s is None
+        assert captured[2].timeout_s is None
 
     asyncio.run(run())
 

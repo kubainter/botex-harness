@@ -675,6 +675,30 @@ def test_broadcast_approval_request_legacy_summary_fallbacks(monkeypatch, legacy
     assert _SK not in json.dumps(frame)
 
 
+def test_broadcast_approval_request_defensive_identity_and_empty_summary_fallbacks(
+    monkeypatch,
+) -> None:
+    (dev,) = _emit_setup(monkeypatch, [_FakeEdgeSession("dev1")])
+
+    cases = [
+        ({"tool": "legacy_tool"}, "legacy_tool"),
+        ({"name": "legacy_name"}, "legacy_name"),
+        ({}, "akcja"),
+    ]
+    for payload, expected_tool in cases:
+        action = SimpleNamespace(to_dict=lambda data=payload: data)
+
+        async def _run(action=action) -> None:
+            server_cloud._broadcast_approval_request(action)
+
+        asyncio.run(_run())
+        frame = dev.frames[-1][0]
+        assert frame["title"] == f"Wymagane zatwierdzenie: {expected_tool}"
+        assert frame["summary"] == ""
+        assert frame["deep_link_hash"] == "#approvals"
+        assert frame["order_id"] == ""
+
+
 def test_broadcast_approval_request_uses_real_contract_keys_and_bounded_summary(
     monkeypatch,
 ) -> None:

@@ -118,10 +118,10 @@ describe('Approvals Inspect flow and deep links', () => {
     expect(dialog!.textContent).toContain('42 s')
   })
 
-  it('omits absent or non-positive optional metadata from the modal', async () => {
+  it.each([0, -2])('omits absent or non-positive optional metadata from the modal (%s s)', async (timeoutS) => {
     const action = approvalAction('act_invalid_metadata', {
       created_at: Number.NaN,
-      timeout_s: 0
+      timeout_s: timeoutS
     })
     const { host } = mountHarness([action])
     await flush()
@@ -137,7 +137,17 @@ describe('Approvals Inspect flow and deep links', () => {
     expect(dialog!.textContent).toContain('Status')
     expect(dialog!.textContent).not.toContain('Created')
     expect(dialog!.textContent).not.toContain('Timeout')
-    expect(dialog!.textContent).not.toContain('0 s')
+    expect(dialog!.textContent).not.toContain(`${timeoutS} s`)
+  })
+
+  it('renders missing risk metadata as inferred high risk instead of safe', async () => {
+    const action = approvalAction('act_inferred_risk')
+    delete action.risk_level
+    const { host } = mountHarness([action])
+    await flush()
+
+    expect(host.textContent).toContain('high risk · client-inferred')
+    expect(host.textContent).not.toContain('low risk')
   })
 
   it('opens a valid approval deep link after fetch without changing the hash', async () => {
