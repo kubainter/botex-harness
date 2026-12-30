@@ -6,6 +6,8 @@
 import { computed } from 'vue'
 import { marked } from 'marked'
 import { useI18n } from '../../i18n'
+import { escapeHtml } from '../../utils/htmlEscape'
+import { sanitizeMarkdownHtml } from '../../utils/sanitizeMarkdownHtml'
 
 const { t } = useI18n()
 
@@ -32,8 +34,8 @@ const CODE_REGION_RE = /(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>)/gi
 
 function linkifyWikilinks(html: string): string {
   return html.replace(WIKILINK_RE, (_match, target: string, label?: string) => {
-    const id = target.trim().replace(/"/g, '&quot;')
-    const text = (label || target).trim()
+    const id = escapeHtml(target.trim())
+    const text = escapeHtml((label || target).trim())
     return `<button type="button" data-wikilink="${id}" class="inline-flex items-center px-1.5 py-0 mx-0.5 rounded bg-cyan-950/70 border border-cyan-800/60 text-cyan-300 font-mono text-[0.85em] leading-5 hover:bg-cyan-900/60 hover:text-cyan-100 hover:border-cyan-600 transition-colors cursor-pointer align-baseline">[[${text}]]</button>`
   })
 }
@@ -62,7 +64,9 @@ function normalizeHeadingLevels(html: string): string {
 const renderedHtml = computed(() => {
   if (!props.content) return ''
   try {
-    let raw = marked.parse(props.content) as string
+    // First pass strips active/raw HTML and any markdown-supplied controls
+    // before the transformations below introduce trusted copy/wikilink buttons.
+    let raw = sanitizeMarkdownHtml(marked.parse(props.content) as string)
     raw = raw.replace(
       /<pre><code([^>]*)>([\s\S]*?)<\/code><\/pre>/gi,
       (_match, attrs, code) => {
@@ -89,9 +93,9 @@ const renderedHtml = computed(() => {
       .split(CODE_REGION_RE)
       .map((seg) => (/^<(?:pre|code)/i.test(seg) ? seg : linkifyWikilinks(seg)))
       .join('')
-    return raw
+    return sanitizeMarkdownHtml(raw, { allowTrustedControls: true })
   } catch (err) {
-    return `<pre class="whitespace-pre-wrap">${props.content}</pre>`
+    return `<pre class="whitespace-pre-wrap">${escapeHtml(props.content)}</pre>`
   }
 })
 
