@@ -699,6 +699,25 @@ def test_broadcast_approval_request_defensive_identity_and_empty_summary_fallbac
         assert frame["order_id"] == ""
 
 
+def test_broadcast_approval_request_ignores_non_dict_params(monkeypatch) -> None:
+    (dev,) = _emit_setup(monkeypatch, [_FakeEdgeSession("dev1")])
+    action = SimpleNamespace(
+        to_dict=lambda: {
+            "action_id": "act_bad_params",
+            "tool_name": "run_command",
+            "params": "not-a-dict",
+        }
+    )
+
+    async def _run() -> None:
+        server_cloud._broadcast_approval_request(action)
+
+    asyncio.run(_run())
+    frame = dev.frames[0][0]
+    assert frame["title"] == "Wymagane zatwierdzenie: run_command"
+    assert frame["summary"] == ""
+
+
 def test_broadcast_approval_request_uses_real_contract_keys_and_bounded_summary(
     monkeypatch,
 ) -> None:

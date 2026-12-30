@@ -144,6 +144,47 @@ describe('Approvals Inspect flow and deep links', () => {
     expect(dialog!.textContent).not.toContain(`${timeoutS} s`)
   })
 
+  it('omits missing status and invalid date metadata without inventing defaults', async () => {
+    const action = approvalAction('act_invalid_date', {
+      created_at: Number.MAX_VALUE,
+      timeout_s: 42
+    })
+    delete action.status
+    const { host } = mountHarness([action])
+    await flush()
+
+    const inspectButton = Array.from(host.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Inspect'
+    ) as HTMLButtonElement | undefined
+    inspectButton!.click()
+    await flush()
+
+    const dialog = document.body.querySelector('[role="dialog"]')
+    expect(dialog).toBeTruthy()
+    expect(dialog!.textContent).not.toContain('Created')
+    expect(dialog!.textContent).not.toContain('Status')
+    expect(dialog!.textContent).toContain('Timeout')
+  })
+
+  it('renders useful non-patch preview text inside the mounted card', async () => {
+    const action = approvalAction('act_plain_preview', {
+      tool_name: 'run_command',
+      risk_level: 'high',
+      params: { command: 'npm test' },
+      preview: 'EXEC Command: npm test\nWorking directory: web'
+    })
+    const { host } = mountHarness([action])
+    await flush()
+
+    expect(host.textContent).toContain('Working directory: web')
+    const plainPreview = Array.from(host.querySelectorAll('pre')).find((node) =>
+      node.textContent?.includes('Working directory: web')
+    )
+    expect(plainPreview).toBeTruthy()
+    expect(plainPreview!.className).toContain('whitespace-pre-wrap')
+    expect(plainPreview!.className).toContain('break-words')
+  })
+
   it('uses localized Polish metadata labels in the modal', async () => {
     setUiLang('pl')
     const action = approvalAction('act_polish_metadata')
