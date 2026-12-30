@@ -3833,6 +3833,14 @@ def _is_direct_operator_request(request: Request) -> bool:
     )
 
 
+def _require_operator_api_principal(request: Request) -> None:
+    if not _is_direct_operator_request(request):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: operator credential required",
+        )
+
+
 @app.post("/api/memory")
 async def post_memory(body: MemorySaveRequest, request: Request) -> Dict[str, Any]:
     """Save an entry to the Memory Vault.
@@ -8687,8 +8695,9 @@ async def vision_inspect_endpoint(body: VisionInspectRequest) -> Dict[str, Any]:
 
 
 @app.post("/api/edge/tokens", status_code=status.HTTP_201_CREATED)
-async def issue_edge_token(body: EdgeTokenIssueRequest) -> Dict[str, Any]:
+async def issue_edge_token(body: EdgeTokenIssueRequest, request: Request) -> Dict[str, Any]:
     """Issue a scoped per-device bearer token; only the SHA-256 hash is persisted."""
+    _require_operator_api_principal(request)
     store = _edge_token_store()
     try:
         ttl_val = body.ttl_s if body.ttl_s is not None else 30 * 24 * 3600
@@ -8712,8 +8721,9 @@ async def issue_edge_token(body: EdgeTokenIssueRequest) -> Dict[str, Any]:
 
 
 @app.post("/api/edge/tokens/upgrade")
-async def upgrade_edge_token(body: EdgeTokenUpgradeRequest) -> Dict[str, Any]:
+async def upgrade_edge_token(body: EdgeTokenUpgradeRequest, request: Request) -> Dict[str, Any]:
     """Atomically issue an upgraded token (incl. ``delegate_local:<ws>``) and revoke prior JTIs."""
+    _require_operator_api_principal(request)
     clean_dev = sanitize_identifier(body.device_id)
     clean_ws = sanitize_identifier(body.workspace_id)
     if (
@@ -8830,15 +8840,19 @@ async def upgrade_edge_token(body: EdgeTokenUpgradeRequest) -> Dict[str, Any]:
 
 
 @app.get("/api/edge/tokens")
-async def list_edge_tokens(include_revoked: bool = Query(default=True)) -> Dict[str, Any]:
+async def list_edge_tokens(
+    request: Request, include_revoked: bool = Query(default=True)
+) -> Dict[str, Any]:
     """List per-device tokens without exposing hashes or secrets."""
+    _require_operator_api_principal(request)
     store = _edge_token_store()
     return {"ok": True, "tokens": store.list_tokens(include_revoked=include_revoked)}
 
 
 @app.delete("/api/edge/tokens/{jti}")
-async def revoke_edge_token(jti: str) -> Dict[str, Any]:
+async def revoke_edge_token(jti: str, request: Request) -> Dict[str, Any]:
     """Revoke a device token by JTI and disconnect matching active WSS edge sessions."""
+    _require_operator_api_principal(request)
     clean_jti = sanitize_identifier(jti)
     if not clean_jti:
         raise HTTPException(

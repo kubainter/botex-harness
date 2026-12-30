@@ -4180,8 +4180,9 @@ def _cli_edge(argv: list[str]) -> None:
             if not bearer:
                 print(
                     err(
-                        "Cloud auth token missing: export BOTEX_ACCESS_TOKEN "
-                        "(this command reads the environment only, never .env)."
+                        "Cloud auth operator token missing: export BOTEX_ACCESS_TOKEN "
+                        "with the Cloud operator token (this command reads the environment only, "
+                        "never .env)."
                     ),
                     file=sys.stderr,
                 )

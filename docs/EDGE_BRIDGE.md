@@ -63,7 +63,7 @@ CI/CD (`.github/workflows/deploy.yml`) updates `botex-cloud.service` and restart
 
 ## 2. Issuing & Managing Device Tokens
 
-Device tokens are issued via `POST /api/edge/tokens` (authenticated with the Cloud `Authorization: Bearer <BOTEX_ACCESS_TOKEN>` header) or `DeviceTokenStore.issue_token(...)`:
+The Cloud token-lifecycle endpoints — `POST /api/edge/tokens`, `GET /api/edge/tokens`, `DELETE /api/edge/tokens/{jti}`, and `POST /api/edge/tokens/upgrade` — require the Cloud **operator** bearer credential in `Authorization: Bearer <BOTEX_ACCESS_TOKEN>`. Otherwise authenticated agent bearer tokens receive `403`; scoped `btxd_...` device tokens are Edge bridge credentials, not operator lifecycle credentials. Tokens may also be issued locally through `DeviceTokenStore.issue_token(...)`:
 
 ```json
 {
@@ -236,8 +236,8 @@ botex edge tokens upgrade --device-id <id> --workspace-id <ws_id> [--cloud-url h
 ```
 
 - Derives the Cloud HTTPS base URL from `--cloud-url` or `BOTEX_EDGE_SERVER` (`wss://host/api/edge/ws` → `https://host`; `ws://` → `http://`; port preserved, path and userinfo dropped).
-- Authenticates with the Cloud bearer token from the **`BOTEX_ACCESS_TOKEN` environment variable** (environment only — the command never reads `.env`).
-- Sends `POST /api/edge/tokens/upgrade` with `{"device_id", "workspace_id", "replace_jti", "label"}`; `replace_jti` is the JTI extracted from the locally stored token so Cloud can revoke the previous JTI atomically, and the upgraded token carries the `delegate_local:<workspace_id>` scope required by Section 4 skill delegation.
+- Authenticates with the Cloud **operator** bearer credential from the **`BOTEX_ACCESS_TOKEN` environment variable** (environment only — the command never reads `.env`). Agent bearer credentials cannot use this lifecycle endpoint.
+- Sends `POST /api/edge/tokens/upgrade` with `{"device_id", "workspace_id", "replace_jti", "label"}`; `replace_jti` is the JTI extracted from the locally stored token so Cloud can revoke the previous JTI atomically. The upgrade does not bypass scoped device authorization: it mints the existing scoped `btxd_...` device-token type with the `delegate_local:<workspace_id>` scope required by Section 4 skill delegation and revokes the prior JTI.
 - Stores the returned token in the isolated credential store and prints only the `old jti -> new jti` summary — raw token material is never displayed or logged.
 
 ### Harness `limits` telemetry

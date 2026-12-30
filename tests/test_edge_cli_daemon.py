@@ -395,6 +395,7 @@ def test_tokens_upgrade_requires_cloud_auth(
         ["tokens", "upgrade", "--device-id", DEV, "--workspace-id", WS_A], 2
     )
     assert "BOTEX_ACCESS_TOKEN" in err
+    assert "operator token" in err
     assert not calls
     assert load_edge_token(DEV, WS_A) == TOK_OLD
 
