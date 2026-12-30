@@ -221,7 +221,7 @@ describe('Approvals Inspect flow and deep links', () => {
     expect(dialog).toBeTruthy()
     const idNode = Array.from(dialog!.querySelectorAll('span')).find((node) => node.textContent === longId)
     expect(idNode).toBeTruthy()
-    expect(idNode!.className).toContain('break-all')
+    expect(idNode!.className).toContain('break-words')
     expect(idNode!.closest('p')?.className).toContain('break-words')
   })
 

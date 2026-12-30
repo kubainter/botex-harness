@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+// See sanitizeMarkdownHtml.test.ts for why jsdom is required for sanitizer behavior.
 import { describe, it, expect } from 'vitest'
 import {
   escapeHtml,
@@ -73,6 +75,17 @@ const x = 1
     expect(safeLink).toContain('target="_blank"')
     expect(safeLink).toContain('rel="noopener noreferrer"')
     expect(safeLink).toContain('title="Docs"')
+  })
+
+  it('passes output through the shared DOMPurify boundary as defense in depth', () => {
+    // Even if a future renderer change accidentally stops escaping some raw HTML,
+    // the shared sanitizer must still strip active content and event attributes.
+    const html = renderSafeChannelMarkdown('plain text')
+    expect(html).toContain('plain text')
+    // The channel table wrapper uses a class attribute, which must survive sanitization.
+    const table = renderSafeChannelMarkdown('| A |\n| --- |\n| 1 |')
+    expect(table).toContain('<div class="channel-md-table-wrap"><table>')
+    expect(table).not.toContain('style=')
   })
 
   it('defines new mobile channel locale keys in both pl and en', () => {

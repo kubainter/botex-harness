@@ -2,8 +2,8 @@
   <div class="rounded-xl border border-botex-700 bg-botex-900 p-4 transition-all hover:border-slate-600 space-y-3">
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div class="min-w-0 w-full sm:w-auto sm:flex-1">
-        <div class="flex flex-wrap items-center gap-2">
-          <h3 class="text-sm font-semibold text-slate-100">{{ entry.title }}</h3>
+        <div class="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+          <h3 class="text-sm font-semibold text-slate-100 min-w-0 max-w-full break-words">{{ entry.title }}</h3>
           <Badge :variant="kindBadgeVariant">{{ entry.kind }}</Badge>
           <span
             v-if="entry.compiled_truth"
@@ -14,11 +14,11 @@
           <button
             v-if="entry.project"
             type="button"
-            class="text-xs min-h-[36px] inline-flex items-center px-2.5 py-0.5 lg:min-h-0 lg:px-2 lg:py-0.5 rounded font-mono font-semibold bg-emerald-950/70 text-emerald-300 border border-emerald-700/60 hover:border-emerald-500 transition cursor-pointer"
+            class="text-xs min-h-[44px] max-w-full min-w-0 inline-flex items-center px-2.5 py-0.5 lg:min-h-0 lg:px-2 lg:py-0.5 rounded font-mono font-semibold bg-emerald-950/70 text-emerald-300 border border-emerald-700/60 hover:border-emerald-500 transition cursor-pointer"
             :title="locale === 'pl' ? 'Filtruj po tym projekcie' : 'Filter by this project'"
             @click="emit('select-project', entry.project)"
           >
-            <span aria-hidden="true">📁</span> {{ entry.project }}
+            <span aria-hidden="true">📁</span> <span class="min-w-0 max-w-full break-words text-left">{{ entry.project }}</span>
           </button>
           <span
             :class="[
@@ -96,11 +96,11 @@
         v-for="tag in entry.tags"
         :key="tag"
         type="button"
-        class="text-xs font-mono min-h-[36px] inline-flex items-center px-2.5 py-0.5 lg:min-h-0 lg:px-2 lg:py-0.5 rounded-md bg-botex-950 text-slate-300 border border-botex-800 hover:border-cyan-600 hover:text-cyan-300 transition cursor-pointer"
+        class="text-xs font-mono min-h-[44px] max-w-full min-w-0 inline-flex items-center px-2.5 py-0.5 lg:min-h-0 lg:px-2 lg:py-0.5 rounded-md bg-botex-950 text-slate-300 border border-botex-800 hover:border-cyan-600 hover:text-cyan-300 transition cursor-pointer"
         :title="locale === 'pl' ? 'Filtruj po tym tagu' : 'Filter by this tag'"
         @click="emit('select-tag', tag)"
       >
-        #{{ tag }}
+        <span class="min-w-0 max-w-full break-words text-left">#{{ tag }}</span>
       </button>
     </div>
 
@@ -111,11 +111,11 @@
         v-for="l in entry.links"
         :key="l"
         type="button"
-        class="min-h-[36px] inline-flex items-center px-2.5 py-0.5 lg:min-h-0 lg:px-2 lg:py-0.5 rounded bg-botex-950/80 border border-cyan-900/60 text-cyan-300 hover:bg-botex-800 hover:text-cyan-200 hover:border-cyan-600 transition cursor-pointer"
+        class="min-h-[44px] max-w-full min-w-0 inline-flex items-center px-2.5 py-0.5 lg:min-h-0 lg:px-2 lg:py-0.5 rounded bg-botex-950/80 border border-cyan-900/60 text-cyan-300 hover:bg-botex-800 hover:text-cyan-200 hover:border-cyan-600 transition cursor-pointer"
         :title="locale === 'pl' ? 'Otwórz powiązaną notatkę' : 'Open linked note'"
         @click="emit('select-link', l)"
       >
-        [[{{ l }}]]
+        <span class="min-w-0 max-w-full break-words text-left">[[{{ l }}]]</span>
       </button>
     </div>
 

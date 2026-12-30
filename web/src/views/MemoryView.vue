@@ -623,6 +623,7 @@ import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import MarkdownViewer from '../components/common/MarkdownViewer.vue'
 import Button from '../components/common/Button.vue'
 import Input from '../components/common/Input.vue'
+import { scheduleSigmaIdlePrefetch } from '../composables/useSigmaIdlePrefetch'
 import {
   Database as DatabaseIcon,
   Plus as PlusIcon,
@@ -881,6 +882,8 @@ onBeforeUnmount(() => {
   loadMoreObserver?.disconnect()
   loadMoreObserver = null
   if (actionNoticeTimer) clearTimeout(actionNoticeTimer)
+  cancelSigmaPrefetch?.()
+  cancelSigmaPrefetch = null
 })
 
 const filteredGraphNodes = computed(() => {
@@ -926,6 +929,8 @@ const graphProvenance = computed(() => {
   return map
 })
 
+let cancelSigmaPrefetch: (() => void) | null = null
+
 onMounted(() => {
   memoryStore.fetchProjects()
   memoryStore.fetchMemory()
@@ -935,6 +940,7 @@ onMounted(() => {
     // into graph mode with stale data/error — refetch to invalidate.
     memoryStore.fetchGraph()
   }
+  cancelSigmaPrefetch = scheduleSigmaIdlePrefetch()
 })
 
 
