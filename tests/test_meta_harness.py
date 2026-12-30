@@ -196,16 +196,160 @@ def test_is_infra_failure_gates_provider_noise_without_false_positives():
         "request_timeout",
         "auth_error",
         "provider_unavailable",
+        "turns_exhausted",
+        "max_turns",
+        "max_turns_reached",
+        "time_exhausted",
+        "stagnation",
+        "api_error",
+        "model_failed",
     ):
         assert is_infra_failure(kind) is True
 
     assert is_infra_failure(None, "HTTP 429 Too Many Requests") is True
     assert is_infra_failure("", "Request timed out after 30s") is True
     assert is_infra_failure("", "connection error resetting peer") is True
+    assert is_infra_failure("", "MAX_TURNS_REACHED after 12 turns") is True
+    assert is_infra_failure("", "Switched to fallback model x/y") is True
 
     assert is_infra_failure("syntax_error", "SyntaxError on port 1429") is False
-    assert is_infra_failure("stagnation", "exit code 4291") is False
+    assert is_infra_failure("verification_failed", "exit code 4291") is False
     assert is_infra_failure(None, "") is False
+
+
+def test_is_low_value_lesson_rejects_tautologies_and_model_failover(tmp_path):
+    """Production noise patterns never enter the vault as episodic lessons."""
+    from botex.core.meta_harness import extract_meta_lesson, is_low_value_lesson_note
+
+    noise_cases = (
+        (
+            "Model nvidia/nemotron-3-ultra-550b-a55b:free failed with MAX_TURNS",
+            "Use explicit schema validation before retrying",
+        ),
+        (
+            "Stagnation recovered: 1 failed mutation(s), 2 stagnant turn(s)",
+            "Use a different concrete implementation strategy after inspection",
+        ),
+        (
+            "In-memory syntax rejection: unexpected indent",
+            "Model corrected patch syntax in subsequent turn",
+        ),
+        (
+            "Provider-independent quality failure",
+            "Switched to fallback model nvidia/nemotron-3-ultra-550b-a55b:free",
+        ),
+    )
+    for error_summary, recovery_strategy in noise_cases:
+        assert (
+            extract_meta_lesson(
+                task_id="noise-test",
+                taxonomy="bugfix",
+                error_summary=error_summary,
+                recovery_strategy=recovery_strategy,
+                workspace_dir=tmp_path,
+            )
+            is None
+        )
+
+    tautology_note = (
+        "### Lesson Learned (bugfix)\n"
+        "- **Effective Resolution:** Model corrected patch syntax in subsequent turn\n"
+        "- **Context/Error:** In-memory syntax rejection: unexpected indent\n"
+    )
+    assert is_low_value_lesson_note("Meta-Lesson [bugfix]: syntax", tautology_note) is True
+
+    failover_note = (
+        "### Lesson Learned (general)\n"
+        "- **Effective Resolution:** Switched to fallback model nvidia/test\n"
+        "- **Context/Error:** Model nvidia/test failed with MAX_TURNS\n"
+    )
+    assert (
+        is_low_value_lesson_note(
+            "Meta-Lesson [general]: Model nvidia/test failed with MAX_TURNS",
+            failover_note,
+        )
+        is True
+    )
+
+    actionable_note = (
+        "### Lesson Learned (bugfix)\n"
+        "- **Effective Resolution:** Pass base_sha256 and re-read the file before patching\n"
+        "- **Context/Error:** Patch drifted on a concurrent edit\n"
+    )
+    assert is_low_value_lesson_note("Patch drift lesson", actionable_note) is False
+
+
+def test_extract_meta_lesson_preserves_envfact_and_actionable_lesson(tmp_path):
+    """Deterministic envfacts and concrete recoveries still persist as candidates."""
+    from botex.core.meta_harness import extract_meta_lesson
+    from botex.memory.memory import read_memory
+
+    envfact_id = extract_meta_lesson(
+        task_id="envfact-test",
+        taxonomy="test",
+        error_summary="python -m pytest denied by exec policy",
+        recovery_strategy="Use `pytest` direct",
+        workspace_dir=tmp_path,
+        extra_tags=["envfact", "envfact:formrepair"],
+        initial_confidence=0.5,
+    )
+    assert envfact_id is not None
+    envfact = read_memory(workspace_dir=str(tmp_path), memory_id=envfact_id, scope="local")
+    assert envfact["ok"] is True
+    assert envfact["metadata"]["status"] == "candidate"
+    assert envfact["metadata"]["confidence"] == 0.5
+    assert "envfact" in {str(t).lower() for t in envfact["metadata"]["tags"]}
+
+    actionable_id = extract_meta_lesson(
+        task_id="actionable-test",
+        taxonomy="bugfix",
+        error_summary="Patch drifted on a concurrent edit",
+        recovery_strategy="Pass base_sha256 and re-read the file before patching",
+        workspace_dir=tmp_path,
+    )
+    assert actionable_id is not None
+    actionable = read_memory(workspace_dir=str(tmp_path), memory_id=actionable_id, scope="local")
+    assert actionable["ok"] is True
+    assert actionable["metadata"]["status"] == "candidate"
+    assert actionable["metadata"]["confidence"] == 0.4
+
+
+def test_extract_meta_lesson_dedupes_identical_resolution(tmp_path):
+    """Equivalent resolutions dedupe in-scope and never demote an active lesson."""
+    from botex.core.meta_harness import extract_meta_lesson
+    from botex.memory.memory import read_memory, set_memory_status
+
+    first_id = extract_meta_lesson(
+        task_id="dedupe-1",
+        taxonomy="bugfix",
+        error_summary="First patch failed",
+        recovery_strategy="Use explicit atomic writes before retrying",
+        workspace_dir=tmp_path,
+    )
+    assert first_id is not None
+
+    second_id = extract_meta_lesson(
+        task_id="dedupe-2",
+        taxonomy="bugfix",
+        error_summary="A different patch failed",
+        recovery_strategy="use   explicit atomic\nwrites before retrying",
+        workspace_dir=tmp_path,
+    )
+    assert second_id == first_id
+    mem_dir = tmp_path / ".botex" / "memory"
+    assert len(list(mem_dir.glob("lesson_*.md"))) == 1
+
+    assert set_memory_status(str(tmp_path), first_id, "active", scope="local")
+    third_id = extract_meta_lesson(
+        task_id="dedupe-3",
+        taxonomy="bugfix",
+        error_summary="A third patch failed",
+        recovery_strategy="USE EXPLICIT ATOMIC WRITES BEFORE RETRYING",
+        workspace_dir=tmp_path,
+    )
+    assert third_id == first_id
+    note = read_memory(workspace_dir=str(tmp_path), memory_id=first_id, scope="local")
+    assert note["metadata"]["status"] == "active"
 
 
 def test_extract_meta_lesson_skips_infra_and_binds_path_prefixes(tmp_path):
@@ -414,7 +558,7 @@ def test_extract_meta_lesson_remote_edge_isolation(tmp_path):
                 task_id="loc1",
                 taxonomy="bugfix",
                 error_summary="Local failure",
-                recovery_strategy="Local fix",
+                recovery_strategy="Apply the local repair with explicit verification",
                 workspace_dir=ws,
             )
             note_local = read_memory(workspace_dir=str(ws), memory_id=id_local, scope="local")
@@ -549,7 +693,7 @@ async def test_engine_confidence_feedback_and_infra_skip(tmp_path, monkeypatch):
         patch.object(engine, "check_model_price", return_value=(True, "")),
         patch.object(engine, "check_model_tools", return_value=(True, "")),
         patch.object(engine, "check_budget_limit", return_value=(False, 0.0)),
-        patch.object(engine, "extract_meta_lesson") as mock_extract,
+        patch.object(engine, "extract_meta_lesson", create=True) as mock_extract,
     ):
         await engine.run_botex_task(
             task="Task with rate-limit fallback",

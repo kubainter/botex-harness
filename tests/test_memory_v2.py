@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from botex import memory
+from botex.ops.curator.tag_taxonomy import _parse_expires_ts
 from botex.ops.migrate_projects import SENTINEL_FILENAME, main, migrate_memory_dir
 
 
@@ -393,6 +394,75 @@ def test_resave_without_project_preserves_frontmatter(memory_dirs):
         project="media-gen",
     )
     assert res2["project"] == "media-gen"
+
+
+def test_save_memory_expires_valid_and_invalid(memory_dirs):
+    """save_memory validates first-class expires, preserves it on resave, and clears it explicitly."""
+    ws_dir, _ = memory_dirs
+    res = memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_expiry_date",
+        title="Temporary handoff",
+        content="Short-lived migration context.",
+        expires="2099-01-15",
+    )
+    assert res["ok"] is True
+    assert res["expires"] == "2099-01-15"
+    meta = memory.read_memory(workspace_dir=str(ws_dir), memory_id="mem_expiry_date")["metadata"]
+    assert meta["expires"] == "2099-01-15"
+    assert _parse_expires_ts(meta["expires"]) is not None
+
+    iso_res = memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_expiry_iso",
+        title="Temporary timestamped handoff",
+        content="Short-lived timestamped context.",
+        expires="2099-01-15T12:30:00+02:00",
+    )
+    assert iso_res["ok"] is True
+    assert iso_res["expires"] == "2099-01-15T10:30:00+00:00"
+    iso_meta = memory.read_memory(workspace_dir=str(ws_dir), memory_id="mem_expiry_iso")["metadata"]
+    assert iso_meta["expires"] == "2099-01-15T10:30:00+00:00"
+    assert _parse_expires_ts(iso_meta["expires"]) is not None
+
+    preserved = memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_expiry_date",
+        title="Temporary handoff v2",
+        content="Updated body.",
+    )
+    assert preserved["ok"] is True
+    assert preserved["expires"] == "2099-01-15"
+    preserved_meta = memory.read_memory(workspace_dir=str(ws_dir), memory_id="mem_expiry_date")[
+        "metadata"
+    ]
+    assert preserved_meta["expires"] == "2099-01-15"
+
+    cleared = memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_expiry_date",
+        title="Temporary handoff v3",
+        content="Cleared expiry body.",
+        expires="",
+    )
+    assert cleared["ok"] is True
+    assert "expires" not in cleared
+    cleared_meta = memory.read_memory(workspace_dir=str(ws_dir), memory_id="mem_expiry_date")[
+        "metadata"
+    ]
+    assert "expires" not in cleared_meta
+
+    bad = memory.save_memory(
+        workspace_dir=str(ws_dir),
+        memory_id="mem_expiry_bad",
+        title="Malformed expiry",
+        content="Must not be written.",
+        expires="2099/01/15",
+    )
+    assert bad["ok"] is False
+    assert bad["error"] == "Invalid expires format; expected YYYY-MM-DD or ISO-8601 timestamp."
+    assert "2099/01/15" not in bad["error"]
+    assert not (ws_dir / ".botex" / "memory" / "mem_expiry_bad.md").exists()
 
 
 def test_search_memory_project_filters(memory_dirs):

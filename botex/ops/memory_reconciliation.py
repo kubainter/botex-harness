@@ -18,10 +18,10 @@ import re
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from botex.memory import memory as _memory
-from botex.tools.security import mask_secrets
+from botex.tools.security import mask_secrets, sanitize_for_storage
 
 SCHEMA_VERSION = 1
 QUEUE_CAP = 100
@@ -693,19 +693,52 @@ def record_queue_attempt(
     queue_id: str,
     *,
     now: Optional[datetime] = None,
-) -> bool:
-    """Stamp ``last_attempt_at`` on a pending entry without changing its status."""
+) -> int:
+    """Stamp ``last_attempt_at`` and bump ``attempt_count`` on a pending entry.
+
+    Returns the new attempt count (``0`` when the entry is missing or no longer
+    pending). Status is never changed here.
+    """
     ref_now = _utc_now(now)
     queue = load_queue(workspace_dir)
-    updated = False
+    attempt_num = 0
     for entry in queue.get("entries") or []:
         if entry.get("queue_id") == queue_id and entry.get("status") == "pending":
             entry["last_attempt_at"] = ref_now.isoformat()
-            updated = True
+            entry["attempt_count"] = int(entry.get("attempt_count") or 0) + 1
+            attempt_num = int(entry["attempt_count"])
             break
-    if updated:
+    if attempt_num:
         _save_queue_atomic(workspace_dir, queue)
-    return updated
+    return attempt_num
+
+
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+
+
+def _sanitize_commit_subjects(
+    subjects: Optional[Sequence[str]],
+    *,
+    max_items: int = 20,
+    max_chars: int = 120,
+) -> List[str]:
+    """Sanitize commit subjects for safe queue persistence (Plan 175 Step 3).
+
+    Strips ASCII control characters, masks secrets, truncates each subject to
+    ``max_chars``, drops blanks, and preserves unique order up to ``max_items``.
+    """
+    cleaned: List[str] = []
+    seen: set[str] = set()
+    for raw in subjects or []:
+        text = _CONTROL_CHAR_RE.sub("", str(raw or ""))
+        text = sanitize_for_storage(text).strip()[:max_chars]
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        cleaned.append(text)
+        if len(cleaned) >= max_items:
+            break
+    return cleaned
 
 
 def resolve_queue_entry(
@@ -724,7 +757,7 @@ def resolve_queue_entry(
     ref_now = _utc_now(now)
     now_iso = ref_now.isoformat()
     today_key = ref_now.date().isoformat()
-    safe_reason = mask_secrets(str(reason or "").strip())[:240]
+    safe_reason = sanitize_for_storage(str(reason or "").strip())[:240]
 
     queue = load_queue(workspace_dir)
     per_day: Dict[str, int] = queue["metrics"]["queue_processed_per_day"]
@@ -822,6 +855,7 @@ def reconcile_project_changes(
     head_sha: str = "",
     changed_files: List[str],
     truncated: bool = False,
+    commit_subjects: Optional[List[str]] = None,
     now: Optional[datetime] = None,
 ) -> dict:
     """Queue memory reconciliation entries for pre-collected POSIX changed files.
@@ -838,6 +872,7 @@ def reconcile_project_changes(
             continue
         seen_files.add(norm)
         normalized_files.append(norm)
+    safe_commit_subjects = _sanitize_commit_subjects(commit_subjects)
 
     try:
         queue = load_queue(workspace_dir)
@@ -884,6 +919,7 @@ def reconcile_project_changes(
         if existing is None:
             cand["queue_id"] = _stable_queue_id(mid, base, head)
             cand["last_seen_at"] = now_iso
+            cand["commit_subjects"] = list(safe_commit_subjects)
             queue["entries"].append(cand)
             pending_by_mid[mid] = cand
             added += 1
@@ -901,12 +937,16 @@ def reconcile_project_changes(
             merged_reasons = sorted(
                 set(existing.get("reason_codes") or []).union(cand["reason_codes"])
             )
+            merged_subjects = _sanitize_commit_subjects(
+                list(safe_commit_subjects) + list(existing.get("commit_subjects") or [])
+            )
             existing.update(
                 {
                     "title": cand["title"],
                     "classification": best_cls,
                     "reason_codes": merged_reasons,
                     "evidence_files": merged_evidence,
+                    "commit_subjects": merged_subjects,
                     "memory_tags": cand["memory_tags"],
                     "memory_scope": cand["memory_scope"],
                     "scope_bindings": cand["scope_bindings"],
@@ -995,3 +1035,28 @@ def reconcile_deploy_memory(
         truncated=False,
         now=now,
     )
+
+
+def get_pending_reconciliation_map(workspace_dir: str) -> Dict[str, List[str]]:
+    """Read-only map of ``memory_id -> evidence_files[:5]`` for open reconciliation items.
+
+    Covers entries that are still ``pending`` as well as processed entries whose
+    ``resolution`` is ``flagged_review``. Degrades to an empty map on any error.
+    """
+    try:
+        queue = load_queue(workspace_dir)
+    except Exception:
+        return {}
+    result: Dict[str, List[str]] = {}
+    for entry in queue.get("entries") or []:
+        if not isinstance(entry, dict):
+            continue
+        status = str(entry.get("status") or "")
+        resolution = str(entry.get("resolution") or "")
+        if status != "pending" and resolution != "flagged_review":
+            continue
+        mid = str(entry.get("memory_id") or "")
+        if not mid:
+            continue
+        result[mid] = [str(p) for p in (entry.get("evidence_files") or [])][:5]
+    return result

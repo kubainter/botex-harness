@@ -100,6 +100,38 @@ _VALID_STATUSES_MAP: dict[str, str] = {
 }
 VALID_STATUSES = frozenset(_VALID_STATUSES_MAP.keys())
 
+_EXPIRES_INVALID_MSG = "Invalid expires format; expected YYYY-MM-DD or ISO-8601 timestamp."
+_EXPIRES_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_EXPIRES_DATETIME_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:[Zz]|[+-]\d{2}:?\d{2})?$"
+)
+
+
+def _normalize_expires(raw: Optional[str]) -> Optional[str]:
+    """Normalize an optional expiry date/datetime to a vault-safe UTC value."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    if _EXPIRES_DATE_RE.fullmatch(text):
+        try:
+            datetime.strptime(text, "%Y-%m-%d")
+        except ValueError:
+            raise ValueError(_EXPIRES_INVALID_MSG) from None
+        return text
+    if not _EXPIRES_DATETIME_RE.fullmatch(text):
+        raise ValueError(_EXPIRES_INVALID_MSG)
+    iso_text = f"{text[:-1]}+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        parsed = datetime.fromisoformat(iso_text)
+    except (TypeError, ValueError):
+        raise ValueError(_EXPIRES_INVALID_MSG) from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
 # Recall admission gate: OR-matching admits single-token
 # noise, so admission needs >=2 distinct matched tokens — a lone match only
 # passes when the token is not a common stop-word.
@@ -1084,6 +1116,7 @@ def save_memory(
     timeline: Optional[List[str]] = None,
     confidence: float = 1.0,
     project: Optional[str] = None,
+    expires: Optional[str] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
     """
@@ -1091,6 +1124,8 @@ def save_memory(
     the Memory Vault. Supports local workspace scope and global shared scope.
     Masks secrets and ensures directory isolation.
     ``confidence`` is a Hindsight-style certainty score clamped to [0.0, 1.0].
+    ``expires`` accepts YYYY-MM-DD or an ISO-8601 datetime; None preserves an
+    existing expiry on resave, while an empty string clears it.
     """
     try:
         legacy_origin = kwargs.pop("source", None)
@@ -1104,6 +1139,11 @@ def save_memory(
             )
             if origin == "botex":
                 origin = legacy_origin
+
+        try:
+            requested_expires = _normalize_expires(expires)
+        except ValueError:
+            return {"ok": False, "error": _EXPIRES_INVALID_MSG}
 
         # CWE-020: normalized via the static map (module literals only).
         # Fail closed on an unrecognized non-empty scope instead of silently
@@ -1146,19 +1186,34 @@ def save_memory(
         existing_file = _find_existing_memory_file(mem_dir, mid)
         file_path = existing_file if existing_file is not None else (mem_dir / f"{mid}.md")
 
-        # Preserve existing project on resave when caller does not specify project
-        if project is None and existing_file is not None:
+        existing_meta: Dict[str, Any] = {}
+        if existing_file is not None and (project is None or expires is None):
             try:
-                old_meta, _ = _parse_frontmatter(
+                existing_meta, _ = _parse_frontmatter(
                     existing_file.read_text(encoding="utf-8", errors="replace")
                 )
-                norm_project = _normalize_project_slug(old_meta.get("project"))
             except Exception:
-                norm_project = ""
+                existing_meta = {}
+
+        # Preserve existing project on resave when caller does not specify project
+        if project is None:
+            norm_project = _normalize_project_slug(existing_meta.get("project"))
         else:
             norm_project = _normalize_project_slug(project)
         if norm_project == "_unassigned":
             norm_project = ""
+
+        # Same resave contract for expiry: None preserves, empty string clears,
+        # and a non-empty value was already strictly validated above.
+        if expires is None:
+            existing_expires = existing_meta.get("expires")
+            norm_expires = (
+                str(existing_expires).strip()
+                if isinstance(existing_expires, str) and existing_expires.strip()
+                else None
+            )
+        else:
+            norm_expires = requested_expires
 
         # Extract wikilinks and implicit references to existing notes
         clean_links = [str(l).strip() for l in (links or []) if str(l).strip()]
@@ -1200,6 +1255,8 @@ def save_memory(
         }
         if timeline:
             metadata["timeline"] = [str(item) for item in timeline]
+        if norm_expires:
+            metadata["expires"] = norm_expires
 
         # Final barrier: the serialized frontmatter is sanitized again before the
         # file sink; the body was already sanitized above, so appending it
@@ -1226,7 +1283,7 @@ def save_memory(
         except Exception as exc:
             logger.debug("SQLite index update skipped on save: %s", type(exc).__name__)
 
-        return {
+        result = {
             "ok": True,
             "id": mid,
             "path": rel_path,
@@ -1240,6 +1297,9 @@ def save_memory(
             "project": norm_project,
             "scope": norm_scope,
         }
+        if norm_expires:
+            result["expires"] = norm_expires
+        return result
     except SecurityError as se:
         return {
             "ok": False,
@@ -3174,7 +3234,8 @@ def gather_recall_context(
     Superseded/deprecated neighbours are skipped. Zero LLM calls.
 
     Returns ``{"ok": True, "nodes": [...], "truncated": bool, "token_estimate": int}``
-    where each node is ``{id, title, kind, scope, relation, content}``.
+    where each node is ``{id, title, kind, scope, relation, content}`` plus
+    ``freshness`` (``verified`` or ``stale_suspect``).
     """
     try:
         norm_scope = _VALID_SCOPES_MAP.get(str(scope).strip().lower(), "all")
@@ -3189,6 +3250,15 @@ def gather_recall_context(
 
         topic_norm = str(topic).strip() if topic else None
         exclude_receipts = (topic_norm or "").lower() not in ("task-receipt", "auto-handoff")
+        try:
+            from botex.ops.memory_reconciliation import get_pending_reconciliation_map
+
+            stale_map = get_pending_reconciliation_map(workspace_dir)
+            if not isinstance(stale_map, dict):
+                stale_map = {}
+        except Exception:
+            stale_map = {}
+
         res = search_memory(
             workspace_dir=workspace_dir,
             query=str(query or ""),
@@ -3302,17 +3372,24 @@ def gather_recall_context(
                     break
                 content = content[:remaining_chars]
                 cost = _estimate_tokens(content) + 20
-            nodes.append(
-                {
-                    "id": node["id"],
-                    "title": node["title"],
-                    "kind": node["kind"],
-                    "scope": node["scope"],
-                    "relation": node["relation"],
-                    "content": content,
-                    "tags": list(node.get("tags") or []),
-                }
-            )
+            node_out: Dict[str, Any] = {
+                "id": node["id"],
+                "title": node["title"],
+                "kind": node["kind"],
+                "scope": node["scope"],
+                "relation": node["relation"],
+                "content": content,
+                "tags": list(node.get("tags") or []),
+            }
+            if node["id"] in stale_map:
+                evidence_files = stale_map.get(node["id"]) or []
+                node_out["freshness"] = "stale_suspect"
+                node_out["stale_evidence_files"] = [
+                    str(p) for p in evidence_files[:5] if str(p).strip()
+                ]
+            else:
+                node_out["freshness"] = "verified"
+            nodes.append(node_out)
             used += cost
             if truncated:
                 break
@@ -3346,7 +3423,14 @@ def deterministic_recall(query: str, nodes: List[Dict[str, Any]]) -> Dict[str, A
             if ln.strip() and not ln.strip().startswith("#")
         ]
         snippet = " ".join(body_lines[:2])[:280]
-        lines.append(f"- [{n.get('relation', 'match')}] {n.get('title') or n.get('id')}: {snippet}")
+        stale_marker = ""
+        if n.get("freshness") == "stale_suspect":
+            evidence = n.get("stale_evidence_files") or []
+            files = ", ".join(str(p) for p in evidence[:5] if str(p).strip())
+            stale_marker = f" [STALE_SUSPECT: verify {files or 'cited evidence'}]"
+        lines.append(
+            f"- [{n.get('relation', 'match')}] {n.get('title') or n.get('id')}{stale_marker}: {snippet}"
+        )
     has_match = any(n.get("relation") == "match" for n in nodes)
     return {
         "answer": "\n".join(lines),

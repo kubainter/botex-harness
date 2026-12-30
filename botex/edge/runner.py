@@ -1811,6 +1811,8 @@ class _IdemCache:
 
 _WORKSPACE_DRIFT_MAX_FILES = 200
 _WORKSPACE_DRIFT_GIT_TIMEOUT_S = 5.0
+_WORKSPACE_DRIFT_MAX_COMMITS = 20
+_WORKSPACE_DRIFT_MAX_SUBJECT_CHARS = 120
 _WORKSPACE_DRIFT_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _WORKSPACE_DRIFT_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _WORKSPACE_DRIFT_NOISE_PREFIXES = (
@@ -1864,6 +1866,7 @@ def _collect_workspace_drift(
             "head_sha": "",
             "changed_files": [],
             "truncated": False,
+            "commit_subjects": [],
         }
 
     def _git(*args: str) -> subprocess.CompletedProcess[str]:
@@ -1901,6 +1904,7 @@ def _collect_workspace_drift(
             "head_sha": head_sha,
             "changed_files": [],
             "truncated": False,
+            "commit_subjects": [],
         }
 
     try:
@@ -1914,6 +1918,7 @@ def _collect_workspace_drift(
             "head_sha": head_sha,
             "changed_files": [],
             "truncated": False,
+            "commit_subjects": [],
         }
 
     try:
@@ -1931,12 +1936,34 @@ def _collect_workspace_drift(
             seen.add(norm)
             files.append(norm)
     truncated = len(files) > _WORKSPACE_DRIFT_MAX_FILES
+    commit_subjects: List[str] = []
+    if files:
+        try:
+            log_proc = _git(
+                "log",
+                "--format=%h %s",
+                f"-n{_WORKSPACE_DRIFT_MAX_COMMITS}",
+                f"{clean_last}..{head_sha}",
+            )
+            if log_proc.returncode == 0:
+                for raw_subj in (log_proc.stdout or "").splitlines():
+                    cleaned = re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", raw_subj).strip()
+                    if not cleaned:
+                        continue
+                    masked = mask_secrets(cleaned)[:_WORKSPACE_DRIFT_MAX_SUBJECT_CHARS]
+                    if masked:
+                        commit_subjects.append(masked)
+                    if len(commit_subjects) >= _WORKSPACE_DRIFT_MAX_COMMITS:
+                        break
+        except (OSError, subprocess.SubprocessError):
+            commit_subjects = []
     return {
         "status": "ok",
         "base_sha": clean_last,
         "head_sha": head_sha,
         "changed_files": files[:_WORKSPACE_DRIFT_MAX_FILES],
         "truncated": truncated,
+        "commit_subjects": commit_subjects,
     }
 
 
@@ -2785,6 +2812,7 @@ class EdgeRunner:
             "status": status_val,
             "changed_files": list(drift.get("changed_files") or []),
             "truncated": bool(drift.get("truncated", False)),
+            "commit_subjects": list(drift.get("commit_subjects") or []),
         }
         await self._send_json(ws, frame, priority=QOS_PRIORITY_CONTROL)
         head_sha = frame["head_sha"]

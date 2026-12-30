@@ -36,8 +36,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from botex import memory, obsidian
 from botex.config import resolve_workspace
 from botex.ops.curator import recall_briefing
+from botex.ops.curator.cross_note_audit import run_cross_note_audit
 from botex.ops.curator.prompts import (
     COMPILED_TRUTH_SYSTEM_PROMPT,
+    CROSS_NOTE_AUDIT_SYSTEM_PROMPT,
     CURATOR_SYSTEM_PROMPT,
     RECALL_BRIEFING_SYSTEM_PROMPT,
     RECONCILIATION_TRIAGE_SYSTEM_PROMPT,
@@ -1531,7 +1533,8 @@ class CuratorService:
         tax_stats = analysis.get("taxonomy_stats")
         stale_stats = analysis.get("staleness_stats")
         rec_stats = analysis.get("reconciliation_stats")
-        if tax_stats or stale_stats or rec_stats:
+        cross_stats = analysis.get("cross_note_stats")
+        if tax_stats or stale_stats or rec_stats or cross_stats:
             lines.append("### Higiena Taksonomii i Starzenia Wiedzy")
             if tax_stats:
                 lines.append(
@@ -1554,6 +1557,15 @@ class CuratorService:
                     f"flagged_review=**{rec_stats.get('flagged_review', 0)}**, "
                     f"skipped=**{rec_stats.get('skipped', 0)}**, "
                     f"deferred=**{rec_stats.get('deferred', 0)}**."
+                )
+            if cross_stats:
+                lines.append(
+                    f"- Cross-note audit: pairs_evaluated=**{cross_stats.get('pairs_evaluated', 0)}**, "
+                    f"duplicates=**{cross_stats.get('duplicates', 0)}**, "
+                    f"contradictions=**{cross_stats.get('contradictions', 0)}**, "
+                    f"supersessions=**{cross_stats.get('supersessions', 0)}**, "
+                    f"expires_suggested=**{cross_stats.get('expires_suggested', 0)}**, "
+                    f"deferred=**{cross_stats.get('deferred', 0)}**."
                 )
             lines.append("")
 
@@ -1742,18 +1754,14 @@ class CuratorService:
                 return out
         return None
 
-    async def _infer_reconciliation_triage(self, prompt: str) -> Optional[str]:
+    async def _infer_curator_json(self, prompt: str, *, system_prompt: str) -> Optional[str]:
         lanes = self._available_provider_lanes()
         if "local-bielik" in lanes:
-            out = await self._try_local_llm_inference(
-                prompt, system_prompt=RECONCILIATION_TRIAGE_SYSTEM_PROMPT
-            )
+            out = await self._try_local_llm_inference(prompt, system_prompt=system_prompt)
             if out:
                 return out
         if "nvidia" in lanes:
-            out = await self._try_nemotron_inference(
-                prompt, system_prompt=RECONCILIATION_TRIAGE_SYSTEM_PROMPT
-            )
+            out = await self._try_nemotron_inference(prompt, system_prompt=system_prompt)
             if out:
                 return out
         providers_cfg = self._load_providers_config()
@@ -1765,11 +1773,16 @@ class CuratorService:
                 prompt,
                 providers_cfg,
                 limiter=None,
-                system_prompt=RECONCILIATION_TRIAGE_SYSTEM_PROMPT,
+                system_prompt=system_prompt,
             )
             if out:
                 return out
         return None
+
+    async def _infer_reconciliation_triage(self, prompt: str) -> Optional[str]:
+        return await self._infer_curator_json(
+            prompt, system_prompt=RECONCILIATION_TRIAGE_SYSTEM_PROMPT
+        )
 
     @staticmethod
     def _parse_reconciliation_verdict(raw: Optional[str]) -> Tuple[Optional[str], str]:
@@ -1903,6 +1916,7 @@ class CuratorService:
                 note_body=body,
                 changed_files=changed_files,
                 classification=str(entry.get("classification") or ""),
+                commit_subjects=list(entry.get("commit_subjects") or []),
             )
             try:
                 raw_resp = await self._infer_reconciliation_triage(prompt)
@@ -1924,9 +1938,26 @@ class CuratorService:
                     resolve_queue_entry(ws, queue_id, resolution="still_valid", reason=reason)
                 stats["still_valid"] += 1
             elif verdict == "uncertain":
+                escalated = False
                 if not dry_run:
-                    record_queue_attempt(ws, queue_id)
-                stats["deferred"] += 1
+                    attempts = record_queue_attempt(ws, queue_id)
+                    attempt_num = (
+                        attempts
+                        if isinstance(attempts, int) and not isinstance(attempts, bool)
+                        else int(entry.get("attempt_count") or 0) + 1
+                    )
+                    if attempt_num >= 3:
+                        resolve_queue_entry(
+                            ws,
+                            queue_id,
+                            resolution="flagged_review",
+                            reason=f"uncertain_after_{attempt_num}_attempts: {reason}",
+                        )
+                        escalated = True
+                if escalated:
+                    stats["flagged_review"] += 1
+                else:
+                    stats["deferred"] += 1
             elif verdict == "stale":
                 kind = str(meta.get("kind") or "").strip().lower()
                 raw_conf = meta.get("confidence", 1.0)
@@ -2380,7 +2411,7 @@ class CuratorService:
                 logger.debug("Analytics ledger unreadable for lesson promotion: %s", exc)
         return confirmations
 
-    def _vault_native_confirmation_counts(self) -> Dict[str, set]:
+    def _vault_native_confirmation_counts(self, scope: str = "all") -> Dict[str, set]:
         """Count distinct confirming provenance sessions per lesson from active
         vault notes tagged ``confirmation`` that wikilink the target lesson."""
         confirmations: Dict[str, set] = {}
@@ -2390,7 +2421,7 @@ class CuratorService:
                 query="",
                 tag="confirmation",
                 kind=None,
-                scope="local",
+                scope=scope,
                 status="active",
             )
         except Exception as exc:
@@ -2456,6 +2487,7 @@ class CuratorService:
         min_confidence: float = 0.8,
         min_confirmations: int = 2,
         promote_to_global: bool = False,
+        scope: str = "all",
     ) -> Dict[str, Any]:
         """Deterministically promote verified candidate lessons to active status.
 
@@ -2465,6 +2497,7 @@ class CuratorService:
         already-verified active lessons are additionally copied into the
         global swarm vault (opt-in; off by default).
         """
+        from botex.core.meta_harness import is_low_value_lesson_note
         from botex.tools.security import mask_secrets
 
         # NaN/inf bypass the "< min_confidence" gate, so parameters and note
@@ -2505,7 +2538,7 @@ class CuratorService:
                 query="",
                 kind="lesson",
                 status="candidate",
-                scope="local",
+                scope=scope,
             )
         except Exception as exc:
             logger.warning("Lesson promotion: candidate search failed: %s", exc)
@@ -2513,12 +2546,13 @@ class CuratorService:
 
         candidates = candidates_res.get("memories", []) if isinstance(candidates_res, dict) else []
         confirmations = self._lesson_confirmation_counts()
-        vault_confirmations = self._vault_native_confirmation_counts()
+        vault_confirmations = self._vault_native_confirmation_counts(scope=scope)
         stats: Dict[str, Any] = {
             "candidates": len(candidates),
             "promoted": 0,
             "promoted_global": 0,
             "skipped_human": 0,
+            "skipped_low_value": 0,
             "vault_native_confirmations": 0,
             "promoted_ids": [],
             "promoted_global_ids": [],
@@ -2533,6 +2567,9 @@ class CuratorService:
             # Defensive kind gate: only lessons are ever lifecycle-managed here.
             if str(entry.get("kind") or "lesson").strip().lower() != "lesson":
                 continue
+            entry_scope = (
+                "global" if str(entry.get("scope") or "").strip().lower() == "global" else "local"
+            )
             tags = entry.get("tags") or []
             if isinstance(tags, str):
                 tags = re.split(r"[\s,]+", tags)
@@ -2545,16 +2582,34 @@ class CuratorService:
                 stats["skipped_human"] += 1
                 continue
             origin = ""
+            full: Dict[str, Any] = {}
             try:
                 full = memory.read_memory(
-                    workspace_dir=str(self.ws_path), memory_id=lesson_id, scope="local"
+                    workspace_dir=str(self.ws_path), memory_id=lesson_id, scope=entry_scope
                 )
                 if full.get("ok"):
                     origin = _note_origin(full.get("metadata", {}))
             except Exception:
                 origin = ""
-            if origin == "human":
+                full = {}
+            if origin in {"human", "human-curated", "operator", "curator"}:
                 stats["skipped_human"] += 1
+                continue
+
+            note_title = str(
+                entry.get("title")
+                or ((full.get("metadata") or {}).get("title") if full.get("ok") else "")
+                or ""
+            )
+            note_content = str(
+                entry.get("content") or (full.get("content") if full.get("ok") else "") or ""
+            )
+            if is_low_value_lesson_note(
+                note_title,
+                note_content,
+                extra_tags=list(tag_lows),
+            ):
+                stats["skipped_low_value"] += 1
                 continue
 
             confidence = _entry_confidence(entry)
@@ -2579,7 +2634,7 @@ class CuratorService:
                 continue
 
             promoted = memory.set_memory_status(
-                str(self.ws_path), lesson_id, "active", scope="local"
+                str(self.ws_path), lesson_id, "active", scope=entry_scope
             )
             if not promoted:
                 logger.warning("Lesson promotion: status flip failed for %s", lesson_id)
@@ -2596,7 +2651,7 @@ class CuratorService:
                     section="Timeline",
                     new_content=audit_line,
                     append=True,
-                    scope="local",
+                    scope=entry_scope,
                 )
             except Exception as exc:
                 logger.debug("Lesson promotion: Timeline audit append failed: %s", exc)
@@ -3172,6 +3227,23 @@ class CuratorService:
                 except Exception as exc:
                     logger.warning("Memory reconciliation queue consumer notice: %s", exc)
 
+            # 3d. Bounded advisory-only cross-note consistency audit (Plan 176)
+            cross_note_stats: Dict[str, Any] = {}
+            if deadline is None or time.time() < deadline:
+                try:
+                    cross_note_stats = await run_cross_note_audit(
+                        str(self.ws_path),
+                        lambda p: self._infer_curator_json(
+                            p, system_prompt=CROSS_NOTE_AUDIT_SYSTEM_PROMPT
+                        ),
+                        scope=scope,
+                        max_pairs=10,
+                        dry_run=False,
+                        deadline=deadline,
+                    )
+                except Exception as exc:
+                    logger.warning("Cross-note audit cycle notice: %s", exc)
+
             # 4. Refresh Obsidian markdown graph index
             try:
                 obsidian.export_graph_index_markdown(workspace_dir=str(self.ws_path), scope=scope)
@@ -3349,6 +3421,7 @@ class CuratorService:
             analysis["taxonomy_stats"] = taxonomy_stats
             analysis["staleness_stats"] = staleness_stats
             analysis["reconciliation_stats"] = reconciliation_stats
+            analysis["cross_note_stats"] = cross_note_stats
 
             assess = _compute_health_assessment(health)
             duration = time.time() - start_time

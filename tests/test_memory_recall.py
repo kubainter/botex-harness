@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import types
 from pathlib import Path
@@ -59,9 +60,10 @@ def test_gather_expands_links_and_backlinks(vault):
     assert ids["adr"] in by_id
     assert ids["ref"] in by_id
     assert all(
-        set(n) == {"id", "title", "kind", "scope", "relation", "content", "tags"}
+        {"id", "title", "kind", "scope", "relation", "content", "tags", "freshness"} <= set(n)
         for n in res["nodes"]
     )
+    assert all(n["freshness"] == "verified" for n in res["nodes"])
     # matches come before neighbours
     relations = [n["relation"] for n in res["nodes"]]
     assert relations.index("match") == 0
@@ -83,6 +85,89 @@ def test_gather_no_hits_returns_empty(vault):
     assert res["nodes"] == []
 
 
+def test_gather_recall_context_marks_stale_suspect_from_reconciliation_queue(vault, monkeypatch):
+    ws_dir, ids = vault
+    queue_path = ws_dir / ".botex" / "curator" / "memory_reconciliation_queue.json"
+    queue_path.parent.mkdir(parents=True, exist_ok=True)
+    queue_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "entries": [
+                    {
+                        "queue_id": "q-main",
+                        "memory_id": ids["main"],
+                        "status": "pending",
+                        "resolution": "",
+                        "evidence_files": ["src/auth.py", "tests/test_auth.py"],
+                    },
+                    {
+                        "queue_id": "q-ref",
+                        "memory_id": ids["ref"],
+                        "status": "processed",
+                        "resolution": "flagged_review",
+                        "evidence_files": ["src/cron.py"],
+                    },
+                    {
+                        "queue_id": "q-adr",
+                        "memory_id": ids["adr"],
+                        "status": "processed",
+                        "resolution": "still_valid",
+                        "evidence_files": ["src/adr.py"],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    import botex.ops.memory_reconciliation as reconciliation
+
+    if not hasattr(reconciliation, "get_pending_reconciliation_map"):
+
+        def _test_pending_map(workspace_dir: str):
+            try:
+                path = (
+                    Path(workspace_dir).resolve()
+                    / ".botex"
+                    / "curator"
+                    / "memory_reconciliation_queue.json"
+                )
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                return {}
+            pending = {}
+            for entry in data.get("entries") or []:
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("status") != "pending" and entry.get("resolution") != "flagged_review":
+                    continue
+                mid = str(entry.get("memory_id") or "").strip()
+                if not mid:
+                    continue
+                evidence = entry.get("evidence_files") or []
+                pending[mid] = [str(p) for p in evidence[:5] if str(p).strip()]
+            return pending
+
+        monkeypatch.setattr(
+            reconciliation, "get_pending_reconciliation_map", _test_pending_map, raising=False
+        )
+
+    res = memory.gather_recall_context(workspace_dir=str(ws_dir), query="JWT refresh cron")
+    assert res["ok"] is True
+    by_id = {n["id"]: n for n in res["nodes"]}
+    assert by_id[ids["main"]]["freshness"] == "stale_suspect"
+    assert by_id[ids["main"]]["stale_evidence_files"] == ["src/auth.py", "tests/test_auth.py"]
+    assert by_id[ids["ref"]]["freshness"] == "stale_suspect"
+    assert by_id[ids["ref"]]["stale_evidence_files"] == ["src/cron.py"]
+    assert by_id[ids["adr"]]["freshness"] == "verified"
+    assert "stale_evidence_files" not in by_id[ids["adr"]]
+
+    out = memory.deterministic_recall("JWT refresh cron", res["nodes"])
+    assert "[STALE_SUSPECT: verify src/auth.py, tests/test_auth.py]" in out["answer"]
+    assert "[STALE_SUSPECT: verify src/cron.py]" in out["answer"]
+
+
 def test_deterministic_recall_not_found():
     out = memory.deterministic_recall("x", [])
     assert out["confidence"] == "NOT_FOUND"
@@ -99,6 +184,23 @@ def test_deterministic_recall_digest():
     assert out["sources"] == ["a", "b"]
     assert out["confidence"] == "MEDIUM"
     assert "fact one" in out["answer"]
+
+
+def test_mcp_save_memory_forwards_expires(tmp_path):
+    ws_dir = tmp_path / "workspace"
+    ws_dir.mkdir()
+    out = asyncio.run(
+        server.save_memory(
+            title="Temporary MCP handoff",
+            content="Bounded handoff note.",
+            workspace_dir=str(ws_dir),
+            expires="2099-01-15",
+        )
+    )
+    assert out["ok"] is True
+    assert out["expires"] == "2099-01-15"
+    meta = memory.read_memory(workspace_dir=str(ws_dir), memory_id=out["id"])["metadata"]
+    assert meta["expires"] == "2099-01-15"
 
 
 def _fake_curator(result):

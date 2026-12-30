@@ -95,6 +95,14 @@ _CANDIDATE_INITIAL_CONFIDENCE = 0.4
 _RECALL_MIN_CONFIDENCE = 0.6
 
 _RESOLUTION_LINE_RE = re.compile(r"^\s*[-*]\s*\*\*Effective Resolution:?\*\*:?\s*(.+)$")
+_CONTEXT_ERROR_LINE_RE = re.compile(r"^\s*[-*]\s*\*\*Context/Error:?\*\*:?\s*(.+)$")
+_MODEL_FAILURE_RE = re.compile(r"\bmodel\s+\S+\s+failed\s+with\b", re.IGNORECASE)
+_TAUTOLOGY_STRATEGY_RE = re.compile(
+    r"corrected patch syntax|repaired the workspace until verify_command passed|"
+    r"changed strategy and completed the task|switched to fallback model|strategy adaptation",
+    re.IGNORECASE,
+)
+_WHITESPACE_RE = re.compile(r"\s+")
 
 # Provider-side failure vocabulary: infrastructure noise is owned by
 # retry.py/denylist.py and must never become an episodic lesson or feed
@@ -112,6 +120,13 @@ _INFRA_FAILURE_KINDS = frozenset(
         "request_timeout",
         "candidate_skipped",
         "all_candidates_skipped",
+        "turns_exhausted",
+        "max_turns",
+        "max_turns_reached",
+        "time_exhausted",
+        "stagnation",
+        "api_error",
+        "model_failed",
     }
 )
 
@@ -135,7 +150,12 @@ _INFRA_KIND_MARKERS = (
 
 # "\b429\b" is word-bounded so plain numbers like "1429"/"4291" embedded in
 # payloads never false-positive as HTTP 429 rate-limit noise.
-_INFRA_TEXT_RE = re.compile(r"\b429\b|timed out|rate limit|connection error")
+_INFRA_TEXT_RE = re.compile(
+    r"\b429\b|timed out|rate limit|connection error|"
+    r"\b(?:max_turns|max_turns_reached|turns_exhausted|time_exhausted|stagnation|api_error)\b|"
+    r"switched to fallback model",
+    re.IGNORECASE,
+)
 
 
 def is_infra_failure(failure_kind: Optional[str], error_text: str = "") -> bool:
@@ -152,6 +172,113 @@ def is_infra_failure(failure_kind: Optional[str], error_text: str = "") -> bool:
             return True
     text = str(error_text or "").lower()
     return bool(text) and bool(_INFRA_TEXT_RE.search(text))
+
+
+def _has_envfact_tag(extra_tags: Optional[List[str]]) -> bool:
+    return any(str(tag or "").strip().lower() == "envfact" for tag in extra_tags or [])
+
+
+def is_low_value_lesson(
+    error_summary: str,
+    recovery_strategy: str,
+    *,
+    extra_tags: Optional[List[str]] = None,
+) -> bool:
+    """Deterministic gate for tautological or non-actionable lesson ingress."""
+    if _has_envfact_tag(extra_tags):
+        return False
+    recovery = str(recovery_strategy or "").strip()
+    if not recovery:
+        return True
+    if len(_WHITESPACE_RE.sub("", recovery)) < 18:
+        return True
+    if _TAUTOLOGY_STRATEGY_RE.search(recovery):
+        return True
+    return bool(_MODEL_FAILURE_RE.search(str(error_summary or "")))
+
+
+def _extract_resolution(content: str) -> str:
+    for line in str(content or "").splitlines():
+        match = _RESOLUTION_LINE_RE.match(line)
+        if match:
+            return match.group(1).strip()
+    return ""
+
+
+def _extract_context_error(content: str) -> str:
+    for line in str(content or "").splitlines():
+        match = _CONTEXT_ERROR_LINE_RE.match(line)
+        if match:
+            return match.group(1).strip()
+    return ""
+
+
+def _first_substantive_bullet(content: str) -> str:
+    for line in str(content or "").splitlines():
+        stripped = line.strip()
+        if not re.match(r"^[-*]\s+", stripped):
+            continue
+        candidate = re.sub(r"^[-*]\s+", "", stripped).strip()
+        label = candidate.lstrip("*# ").lower()
+        if (
+            candidate
+            and not label.startswith("context/error")
+            and not label.startswith("effective resolution")
+            and not label.startswith("model telemetry")
+        ):
+            return candidate
+    return ""
+
+
+def _normalized_lesson_text(value: str) -> str:
+    return _WHITESPACE_RE.sub(" ", str(value or "")).strip().casefold()
+
+
+def _substantive_prose_text(content: str) -> str:
+    """Return non-metadata prose lines for freeform (non-structured) lesson notes."""
+    lines: List[str] = []
+    for raw in str(content or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        low = line.lower()
+        if low in ("<untrusted_memory_content>", "</untrusted_memory_content>"):
+            continue
+        if low.startswith(("source:", "confirms:", "<!--", "-->")) or line.startswith("#"):
+            continue
+        lines.append(line)
+    return " ".join(lines).strip()
+
+
+def is_low_value_lesson_note(
+    title: str,
+    content: str,
+    *,
+    extra_tags: Optional[List[str]] = None,
+) -> bool:
+    """Evaluate a persisted lesson note without conflating Markdown body fields."""
+    if _has_envfact_tag(extra_tags):
+        return False
+    title_text = str(title or "").strip()
+    body = str(content or "")
+    if is_infra_failure(None, title_text) or _MODEL_FAILURE_RE.search(title_text):
+        return True
+    structured_resolution = _extract_resolution(body)
+    if structured_resolution:
+        error_summary = _extract_context_error(body) or title_text
+        return is_low_value_lesson(error_summary, structured_resolution, extra_tags=extra_tags)
+
+    prose = _first_substantive_bullet(body) or _substantive_prose_text(body)
+    if not prose:
+        return True
+    tag_lows = {str(t or "").strip().lower() for t in extra_tags or []}
+    if _TAUTOLOGY_STRATEGY_RE.search(prose) or _MODEL_FAILURE_RE.search(prose):
+        return True
+    if "meta-harness" in tag_lows and (
+        is_infra_failure(None, prose) or len(_WHITESPACE_RE.sub("", prose)) < 18
+    ):
+        return True
+    return False
 
 
 def _file_dir_prefixes(files: Optional[List[str]], limit: int = 3) -> List[str]:
@@ -346,14 +473,17 @@ def extract_meta_lesson(
     ``initial_confidence`` overrides the 0.4 candidate baseline (clamped to
     [0.0, 1.0]) for deterministic fact lessons such as envfacts.
     """
-    if is_infra_failure(failure_kind, str(error_summary or "")):
-        # Provider-side noise is not a lesson — retry.py/denylist.py own it.
-        return None
     clean_tax = _TAXONOMY_MAP.get(str(taxonomy or "").strip().lower(), "general")
     # Flatten CR/LF so untrusted multi-line errors cannot inject synthetic
     # "- **Effective Resolution:**" lines into the persisted lesson body.
     clean_err = mask_secrets(re.sub(r"[\r\n]+", " ", str(error_summary or ""))[:200].strip())
     clean_strat = mask_secrets(re.sub(r"[\r\n]+", " ", str(recovery_strategy or ""))[:300].strip())
+
+    if is_infra_failure(failure_kind, clean_err):
+        # Provider-side noise is not a lesson — retry.py/denylist.py own it.
+        return None
+    if is_low_value_lesson(clean_err, clean_strat, extra_tags=extra_tags):
+        return None
 
     if not clean_err and not clean_strat:
         return None
@@ -407,6 +537,59 @@ def extract_meta_lesson(
         if initial_confidence is None
         else max(0.0, min(1.0, float(initial_confidence)))
     )
+    target_scope = "global" if remote_ctx else "local"
+    target_project = clean_ws if remote_ctx else ""
+    try:
+        existing = read_memory(workspace_dir=ws, memory_id=lesson_id, scope=target_scope)
+        existing_status = str((existing.get("metadata") or {}).get("status") or "").strip().lower()
+        if existing.get("ok") and existing_status in ("active", "candidate"):
+            return lesson_id
+    except Exception:
+        pass
+
+    new_resolution = _normalized_lesson_text(clean_strat)
+    if new_resolution:
+        try:
+            scan_res = search_memory(
+                workspace_dir=ws,
+                query="",
+                kind="lesson",
+                scope=target_scope,
+                status="all",
+            )
+        except Exception:
+            scan_res = {}
+        scan_entries = scan_res.get("memories", []) if isinstance(scan_res, dict) else []
+        for entry in scan_entries:
+            if not isinstance(entry, dict):
+                continue
+            entry_status = str(entry.get("status") or "").strip().lower()
+            if entry_status not in ("active", "candidate"):
+                continue
+            entry_id = str(entry.get("id") or "").strip()
+            if not entry_id:
+                continue
+            entry_tags = entry.get("tags") or []
+            if isinstance(entry_tags, str):
+                entry_tags = re.split(r"[\s,]+", entry_tags)
+            tag_lows = {str(t).strip().lower() for t in entry_tags if str(t).strip()}
+            if clean_tax not in tag_lows:
+                continue
+            entry_project = str(entry.get("project") or "").strip().lower()
+            if entry_project != target_project:
+                continue
+            # Edge/workspace bindings are part of the duplicate identity so a
+            # host-scoped lesson never suppresses another host's isolated copy.
+            if clean_sub and f"edge:{clean_sub}" not in tag_lows:
+                continue
+            if clean_ws and f"ws:{clean_ws}" not in tag_lows:
+                continue
+            existing_resolution = _normalized_lesson_text(
+                _extract_resolution(str(entry.get("content") or ""))
+            )
+            if existing_resolution and existing_resolution == new_resolution:
+                return entry_id
+
     try:
         res = save_memory(
             workspace_dir=ws,
@@ -416,7 +599,7 @@ def extract_meta_lesson(
             tags=tags,
             memory_id=lesson_id,
             origin=str(origin or "botex"),
-            scope="global" if remote_ctx else "local",
+            scope=target_scope,
             project=(clean_ws or None) if remote_ctx else None,
             status="candidate",
             confidence=conf,

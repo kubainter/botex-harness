@@ -60,6 +60,17 @@ def _note_status(mem_dir: Path, memory_id: str) -> str:
     return str(meta.get("status") or "")
 
 
+def _rewrite_note_metadata(mem_dir: Path, memory_id: str, **updates: object) -> None:
+    path = mem_dir / f"{memory_id}.md"
+    meta, body = memory._parse_frontmatter(path.read_text(encoding="utf-8"))
+    meta.update(updates)
+    path.write_text(memory._serialize_frontmatter(meta, body), encoding="utf-8")
+
+
+def _iso_days_ago(days: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+
 def test_parse_expires_ts_edge_cases() -> None:
     assert _parse_expires_ts(None) is None
     assert _parse_expires_ts(True) is None
@@ -146,6 +157,151 @@ def test_soft_deprecate_expires_respects_protected_notes(tmp_path: Path) -> None
     assert res["expired_notes"] == 0
     for mid in ("mem_exp_truth", "mem_exp_curated", "mem_exp_frozen"):
         assert _note_status(mem_dir, mid) == "active"
+
+
+def test_soft_deprecate_honors_source_provenance_protection(tmp_path: Path) -> None:
+    """save_memory provenance lives in `source`; human-origin notes stay protected."""
+    mem_dir = tmp_path / ".botex" / "memory"
+    res = memory.save_memory(
+        workspace_dir=str(tmp_path),
+        memory_id="mem_source_human",
+        title="Human provenance note",
+        content="Operator-authored durable context.",
+        kind="context",
+        status="active",
+        origin="human",
+        scope="local",
+    )
+    assert res["ok"] is True
+    raw = (mem_dir / "mem_source_human.md").read_text(encoding="utf-8")
+    meta, _ = memory._parse_frontmatter(raw)
+    assert meta.get("source") == "human"
+
+    _rewrite_note_metadata(
+        mem_dir,
+        "mem_source_human",
+        timestamp=_iso_days_ago(120),
+        expires="2020-01-01",
+    )
+    result = soft_deprecate_stale_notes(str(tmp_path), scope="local", dry_run=False)
+    assert result["expired_notes"] == 0
+    assert _note_status(mem_dir, "mem_source_human") == "active"
+
+
+def test_soft_deprecate_ages_unconfirmed_candidate_lessons(tmp_path: Path) -> None:
+    """Unconfirmed lesson candidates age out; expires, envfacts, and curated notes do not."""
+    mem_dir = tmp_path / ".botex" / "memory"
+    _write_note(
+        mem_dir,
+        "mem_candidate_old",
+        title="Old unconfirmed lesson",
+        body="Stale candidate lesson.",
+        kind="lesson",
+        status="candidate",
+        timestamp=_iso_days_ago(40),
+    )
+    _write_note(
+        mem_dir,
+        "mem_candidate_young",
+        title="Young unconfirmed lesson",
+        body="Fresh candidate lesson.",
+        kind="lesson",
+        status="candidate",
+        timestamp=_iso_days_ago(10),
+    )
+    _write_note(
+        mem_dir,
+        "mem_candidate_expired",
+        title="Explicitly expired candidate",
+        body="Candidate with explicit expiry.",
+        kind="lesson",
+        status="candidate",
+        timestamp=_iso_days_ago(2),
+        expires="2020-01-01",
+    )
+    _write_note(
+        mem_dir,
+        "mem_candidate_envfact",
+        title="Deterministic envfact candidate",
+        body="Envfact candidate lesson.",
+        kind="lesson",
+        status="candidate",
+        tags=["envfact"],
+        timestamp=_iso_days_ago(40),
+    )
+    _write_note(
+        mem_dir,
+        "mem_candidate_curated",
+        title="Human-curated candidate",
+        body="Curated candidate lesson.",
+        kind="lesson",
+        status="candidate",
+        tags=["human-curated"],
+        timestamp=_iso_days_ago(40),
+    )
+    memory.sync_memory_index(mem_dir)
+
+    res = soft_deprecate_stale_notes(str(tmp_path), scope="local", dry_run=False)
+    assert res["deprecated_stale_candidates"] == 1
+    assert res["expired_notes"] == 1
+    assert _note_status(mem_dir, "mem_candidate_old") == "deprecated"
+    assert _note_status(mem_dir, "mem_candidate_young") == "candidate"
+    assert _note_status(mem_dir, "mem_candidate_expired") == "deprecated"
+    assert _note_status(mem_dir, "mem_candidate_envfact") == "candidate"
+    assert _note_status(mem_dir, "mem_candidate_curated") == "candidate"
+
+
+def test_soft_deprecate_ages_stale_auto_meta_harness_lessons_only(tmp_path: Path) -> None:
+    """Only meta-harness-tagged auto lessons age out; durable custom lesson IDs stay active."""
+    mem_dir = tmp_path / ".botex" / "memory"
+    _write_note(
+        mem_dir,
+        "lesson_auto_old",
+        title="Old auto lesson",
+        body="Auto-generated meta-harness lesson.",
+        kind="lesson",
+        status="active",
+        tags=["meta-harness", "lesson"],
+        timestamp=_iso_days_ago(70),
+    )
+    _write_note(
+        mem_dir,
+        "lesson_devin_acp_write_newlines",
+        title="Durable custom lesson",
+        body="Agent-authored durable lesson.",
+        kind="lesson",
+        status="active",
+        tags=["lesson"],
+        timestamp=_iso_days_ago(70),
+    )
+    _write_note(
+        mem_dir,
+        "lesson_envfact_old",
+        title="Old envfact lesson",
+        body="Deterministic environment fact.",
+        kind="lesson",
+        status="active",
+        tags=["meta-harness", "lesson", "envfact"],
+        timestamp=_iso_days_ago(70),
+    )
+    _write_note(
+        mem_dir,
+        "lesson_auto_young",
+        title="Young auto lesson",
+        body="Recent auto-generated meta-harness lesson.",
+        kind="lesson",
+        status="active",
+        tags=["meta-harness", "lesson"],
+        timestamp=_iso_days_ago(30),
+    )
+    memory.sync_memory_index(mem_dir)
+
+    res = soft_deprecate_stale_notes(str(tmp_path), scope="local", dry_run=False)
+    assert res["stale_auto_lessons"] == 1
+    assert _note_status(mem_dir, "lesson_auto_old") == "deprecated"
+    assert _note_status(mem_dir, "lesson_devin_acp_write_newlines") == "active"
+    assert _note_status(mem_dir, "lesson_envfact_old") == "active"
+    assert _note_status(mem_dir, "lesson_auto_young") == "active"
 
 
 def test_context_recency_multiplier_bounds_and_exemptions() -> None:
