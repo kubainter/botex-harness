@@ -173,14 +173,14 @@ class TestPWAInternalSurface:
             pytest.fail(f"Missing version files: {missing}")
 
     def test_server_cloud_min_client_version_unchanged(self):
-        """Verify server_cloud.py keeps min_client_version == '2.1.0'."""
-        server_cloud = Path("botex/server/server_cloud.py")
-        assert server_cloud.exists(), "botex/server/server_cloud.py not found"
+        """Verify hello_ack keeps min_client_version == '2.1.0'."""
+        edge_routes = Path("botex/server/routes/edge.py")
+        assert edge_routes.exists(), "botex/server/routes/edge.py not found"
 
-        content = server_cloud.read_text(encoding="utf-8")
+        content = edge_routes.read_text(encoding="utf-8")
         # Find min_client_version in hello_ack frame
         m = re.search(r'"min_client_version"\s*:\s*["\']([^"\']+)["\']', content)
-        assert m, "min_client_version not found in server_cloud.py"
+        assert m, "min_client_version not found in botex/server/routes/edge.py"
         assert m.group(1) == "2.1.0", (
             f"min_client_version changed to {m.group(1)}, must remain '2.1.0'"
         )
