@@ -11,13 +11,11 @@ import asyncio
 import collections
 import contextlib
 import copy
-import hashlib
 import inspect
 import json
 import os
 import re
 import shlex
-import stat
 import sys
 import time
 import uuid
@@ -86,15 +84,9 @@ try:
     )
     from botex.server.plugins import (
         BoteXPluginDefinition,
-        ContractInvariantValidator,
-        PluginError,
-        PluginExecutionTimeout,
-        PluginPermissionError,
-        PluginValidationError,
         PluginVaultManager,
         TaskLocalPluginRegistry,
         ZeroTrustSubprocessRunner,
-        plugin_code_sha256,
     )
     from botex.skills.recipes import list_recipes, load_recipe
     from botex.skills.skills import format_skills_prompt_block, triage_skills_for_task
@@ -140,6 +132,46 @@ try:
         parse_structured_completion,
         resolve_task_contract,
         should_fallback,
+    )
+    from .engine_history import (
+        _META_ACK_RE,  # noqa: F401
+        _SHORT_ACK_MAX_CHARS,  # noqa: F401
+        _SUBSTANTIVE_TURN_MIN_CHARS,  # noqa: F401
+        TwoTierLifoStack,
+        _compress_tool_result_for_prompt,
+        _tool_call_index,  # noqa: F401
+        prune_tool_history,
+        resolve_deliverable_summary,
+    )
+    from .engine_plugins import (
+        _execute_dynamic_plugin,
+        _synthesize_plugin_tool,
+    )
+    from .engine_rollback import (
+        _VALID_EDGE_VERIFY_STATUS_MAP,  # noqa: F401
+        _VALID_EDGE_VERIFY_STATUSES,  # noqa: F401
+        _active_workspace_freeze,
+        _bounded_verify_error_code,  # noqa: F401
+        _capture_pre_mutation_paths,
+        _compact_edge_rollback_summary,  # noqa: F401
+        _compact_edge_verify_summary,
+        _edge_advertises_rollback,
+        _edge_verify_summary_result_field,
+        _freeze_workspace_after_unverified_rollback,
+        _is_link_or_reparse_mode,  # noqa: F401
+        _local_stat_and_hash,  # noqa: F401
+        _manifest_entry_from_probe,  # noqa: F401
+        _manifest_mismatches,  # noqa: F401
+        _manifest_rel_path,  # noqa: F401
+        _rollback_attempt,  # noqa: F401
+        _rollback_attempt_async,
+        _run_edge_verify_with_reconnect,
+        _safe_edge_verify_status,  # noqa: F401
+        _safe_rollback_relative_paths,  # noqa: F401
+        _validate_edge_verify_response,  # noqa: F401
+        _verify_rollback_cleanliness,
+        _workspace_freeze_key,
+        _workspace_frozen_result,
     )
     from .events import EventKind
     from .meta_harness import (
@@ -207,6 +239,46 @@ except (ImportError, ValueError):
         resolve_task_contract,
         should_fallback,
     )
+    from engine_history import (
+        _META_ACK_RE,  # noqa: F401
+        _SHORT_ACK_MAX_CHARS,  # noqa: F401
+        _SUBSTANTIVE_TURN_MIN_CHARS,  # noqa: F401
+        TwoTierLifoStack,
+        _compress_tool_result_for_prompt,
+        _tool_call_index,  # noqa: F401
+        prune_tool_history,
+        resolve_deliverable_summary,
+    )
+    from engine_plugins import (
+        _execute_dynamic_plugin,
+        _synthesize_plugin_tool,
+    )
+    from engine_rollback import (
+        _VALID_EDGE_VERIFY_STATUS_MAP,  # noqa: F401
+        _VALID_EDGE_VERIFY_STATUSES,  # noqa: F401
+        _active_workspace_freeze,
+        _bounded_verify_error_code,  # noqa: F401
+        _capture_pre_mutation_paths,
+        _compact_edge_rollback_summary,  # noqa: F401
+        _compact_edge_verify_summary,
+        _edge_advertises_rollback,
+        _edge_verify_summary_result_field,
+        _freeze_workspace_after_unverified_rollback,
+        _is_link_or_reparse_mode,  # noqa: F401
+        _local_stat_and_hash,  # noqa: F401
+        _manifest_entry_from_probe,  # noqa: F401
+        _manifest_mismatches,  # noqa: F401
+        _manifest_rel_path,  # noqa: F401
+        _rollback_attempt,  # noqa: F401
+        _rollback_attempt_async,
+        _run_edge_verify_with_reconnect,
+        _safe_edge_verify_status,  # noqa: F401
+        _safe_rollback_relative_paths,  # noqa: F401
+        _validate_edge_verify_response,  # noqa: F401
+        _verify_rollback_cleanliness,
+        _workspace_freeze_key,
+        _workspace_frozen_result,
+    )
     from events import EventKind
     from exec_tools import GIT_READ_LIFTED_DENY_ARGS, run_command
     from file_tools import (
@@ -232,15 +304,9 @@ except (ImportError, ValueError):
     from patch_engine import apply_patch, snapshot_manager, validate_syntax
     from plugins import (
         BoteXPluginDefinition,
-        ContractInvariantValidator,
-        PluginError,
-        PluginExecutionTimeout,
-        PluginPermissionError,
-        PluginValidationError,
         PluginVaultManager,
         TaskLocalPluginRegistry,
         ZeroTrustSubprocessRunner,
-        plugin_code_sha256,
     )
     from pricing import check_model_price, check_model_tools
     from providers import (
@@ -743,30 +809,6 @@ _TOOL_ARG_SCHEMAS: Dict[str, Dict[str, Any]] = {
 }
 
 
-_META_ACK_RE = re.compile(
-    r"(?i)(?:summarized above|stated above|as noted above|presented above|delivered\s*:|"
-    r"position is (?:summarized|outlined|detailed)|see (?:the )?(?:above|previous))",
-)
-_SUBSTANTIVE_TURN_MIN_CHARS = 200
-_SHORT_ACK_MAX_CHARS = 160
-
-
-def resolve_deliverable_summary(summary_text: str, messages: List[Dict[str, Any]]) -> str:
-    """Preserve the last substantive assistant turn when the final turn is a short meta-ack."""
-    current = str(summary_text or "").strip()
-    if len(current) >= _SHORT_ACK_MAX_CHARS and not _META_ACK_RE.search(current):
-        return current
-    if current and len(current) >= _SUBSTANTIVE_TURN_MIN_CHARS:
-        return current
-    for msg in reversed(messages[:-1]):
-        if msg.get("role") != "assistant":
-            continue
-        prior = _DONE_RE.sub("", str(msg.get("content") or "")).strip()
-        if len(prior) >= _SUBSTANTIVE_TURN_MIN_CHARS:
-            return f"{prior}\n\n---\n{current}" if current else prior
-    return current
-
-
 def _tool_signature(name: str) -> str:
     """Compact call signature, e.g. ``list_dir(path: string)``."""
     props = (_TOOL_ARG_SCHEMAS.get(name) or {}).get("properties") or {}
@@ -785,56 +827,6 @@ def _emit(progress_cb, event_kind: str, **data) -> None:
         progress_cb(event_kind, **data)
     except Exception:
         pass
-
-
-class TwoTierLifoStack:
-    """
-    Two-tier async cleanup stack for Creator Mode plugin resources.
-
-    - ``task_stack`` lives for the whole ``run_botex_task`` chain — it owns
-      resources that must survive provider/model failovers (e.g. the
-      ephemeral plugin directory cleanup).
-    - ``attempt_stack`` is created and closed per provider attempt, so a
-      429 / failover releases attempt-scoped resources without touching
-      the task-tier registrations.
-    """
-
-    def __init__(self) -> None:
-        self.task_stack = contextlib.AsyncExitStack()
-        self._attempt_stack: Optional[contextlib.AsyncExitStack] = None
-
-    @property
-    def attempt_stack(self) -> Optional[contextlib.AsyncExitStack]:
-        return self._attempt_stack
-
-    async def __aenter__(self) -> "TwoTierLifoStack":
-        await self.task_stack.__aenter__()
-        return self
-
-    async def __aexit__(self, exc_type, exc_val, exc_tb) -> bool:
-        suppressed = False
-        try:
-            await self.close_attempt_stack(exc_type, exc_val, exc_tb)
-        finally:
-            suppressed = await self.task_stack.__aexit__(exc_type, exc_val, exc_tb)
-        return suppressed
-
-    async def enter_attempt(self) -> contextlib.AsyncExitStack:
-        """Close any previous attempt stack, then open a fresh attempt tier."""
-        await self.close_attempt_stack(None, None, None)
-        stack = contextlib.AsyncExitStack()
-        await stack.__aenter__()
-        self._attempt_stack = stack
-        return stack
-
-    async def close_attempt_stack(self, exc_type=None, exc_val=None, exc_tb=None) -> None:
-        stack, self._attempt_stack = self._attempt_stack, None
-        if stack is not None:
-            await stack.__aexit__(exc_type, exc_val, exc_tb)
-
-    async def aclose(self) -> None:
-        """Idempotent close of both tiers (attempt first, then task)."""
-        await self.__aexit__(None, None, None)
 
 
 # ---------------------------------------------------------------------------
@@ -919,37 +911,6 @@ def _normalize_track_path(p: str, root: Path) -> Optional[str]:
         return None
 
 
-def _compress_tool_result_for_prompt(fn_name: str, tool_result: Dict[str, Any]) -> Dict[str, Any]:
-    if fn_name != "run_command" or not isinstance(tool_result, dict):
-        return tool_result
-
-    with contextlib.suppress(Exception):
-        compressed_result = dict(tool_result)
-        returncode = tool_result.get("returncode")
-        if returncode is None:
-            returncode = tool_result.get("exit_code")
-        failed = tool_result.get("ok") is False or (returncode is not None and returncode != 0)
-        for key in ("stdout", "stderr"):
-            raw_text = tool_result.get(key)
-            if not isinstance(raw_text, str) or len(raw_text) <= 600:
-                continue
-            compressed_text = ContextCompressor.collapse_passed_tests(raw_text)
-            if failed and len(compressed_text) > 2000:
-                trace = ContextCompressor.pinpoint_failure_trace(raw_text)
-                if trace and "failure_pinpoint" not in compressed_result:
-                    compressed_result["failure_pinpoint"] = trace
-            if len(compressed_text) < len(raw_text):
-                compressed_result[key] = compressed_text
-
-        stdout = tool_result.get("stdout")
-        if isinstance(stdout, str) and "diff --git " in stdout and len(stdout) > 2000:
-            manifest = ContextCompressor.prune_diff_to_ast_manifest(stdout)
-            if manifest.get("symbols"):
-                compressed_result["diff_ast_manifest"] = manifest
-        return compressed_result
-    return tool_result
-
-
 def _extract_done_payload(text: str, path: str) -> Optional[str]:
     """
     Recover a file payload from a completion that reported DONE without
@@ -979,773 +940,6 @@ def _extract_done_payload(text: str, path: str) -> Optional[str]:
     return None
 
 
-def _workspace_freeze_key(workspace_dir: str, tool_executor: Optional[Any] = None) -> str:
-    if tool_executor is not None:
-        sess = getattr(tool_executor, "_session", None)
-        dev = str(
-            getattr(tool_executor, "device_id", "") or getattr(sess, "device_id", "") or ""
-        ).strip()
-        ws = str(
-            getattr(tool_executor, "workspace_id", "") or getattr(sess, "workspace_id", "") or ""
-        ).strip()
-        if dev and ws:
-            return f"edge:{dev}/{ws}"
-        if ws:
-            return f"edge:{ws}"
-        if dev:
-            return f"edge:{dev}"
-        raw = str(workspace_dir or "").strip()
-        if raw.startswith("edge://"):
-            body = raw[len("edge://") :].strip("/")
-            if body:
-                return f"edge:{body}"
-        if raw.startswith("edge:"):
-            return raw
-        return f"edge:{raw or 'unknown'}"
-    return os.path.realpath(os.path.abspath(workspace_dir or os.getcwd()))
-
-
-def _active_workspace_freeze(
-    workspace_dir: str, tool_executor: Optional[Any] = None
-) -> Optional[dict]:
-    try:
-        from botex.core import swarm_store
-
-        return swarm_store.get_workspace_freeze(
-            _workspace_freeze_key(workspace_dir, tool_executor=tool_executor)
-        )
-    except Exception:
-        return None
-
-
-def _workspace_frozen_result(freeze_rec: dict) -> Dict[str, Any]:
-    freeze_id = str(freeze_rec.get("freeze_id") or "unknown")
-    reason = str(freeze_rec.get("reason") or "unverified rollback")
-    unconfirmed_files = list(freeze_rec.get("unconfirmed_files") or [])
-    msg = (
-        f"Workspace is frozen ({freeze_id}): {reason}. "
-        "Operator must unfreeze before dispatching new tasks."
-    )
-    return {
-        "ok": False,
-        "status": "WORKSPACE_FROZEN",
-        "failure_kind": "workspace_frozen",
-        "error_code": "workspace_frozen",
-        "freeze_id": freeze_id,
-        "unconfirmed_files": unconfirmed_files,
-        "message": msg,
-        "error": msg,
-    }
-
-
-def _freeze_workspace_after_unverified_rollback(
-    task_id: str,
-    workspace_dir: str,
-    *,
-    unconfirmed: Optional[List[str]] = None,
-    tool_executor: Optional[Any] = None,
-    exec_dirty: bool = False,
-    pre_mutation_manifest: Optional[Dict[str, Dict[str, Any]]] = None,
-    origin: str = "",
-) -> Optional[dict]:
-    """Durably freeze the workspace and alert the operator once per key."""
-    if not workspace_dir and tool_executor is None:
-        return None
-    try:
-        from botex.core import swarm_store
-
-        key = _workspace_freeze_key(workspace_dir, tool_executor=tool_executor)
-        already_frozen = False
-        try:
-            already_frozen = swarm_store.get_workspace_freeze(key) is not None
-        except Exception:
-            already_frozen = False
-        rec = swarm_store.freeze_workspace(
-            key,
-            task_id,
-            reason="unverified_rollback",
-            workspace_ref=key if tool_executor is not None else workspace_dir,
-            unconfirmed=list(unconfirmed or []),
-            exec_dirty=exec_dirty,
-            pre_mutation_manifest=pre_mutation_manifest,
-            origin=origin or get_mcp_client_origin(default="botex"),
-        )
-    except Exception:
-        return None
-    if not rec:
-        return None
-    is_newly_created = rec.get("created") if "created" in rec else (not already_frozen)
-    if is_newly_created:
-        try:
-            from botex.ops.curator.telegram import send_telegram_notification
-
-            send_telegram_notification(
-                "BoteX froze workspace `{}` after task `{}` ended with an "
-                "unverified rollback - partial mutation possible. Inspect, then "
-                "unfreeze: `botex unfreeze-workspace {}`".format(
-                    key, task_id, rec.get("freeze_id") or key
-                )
-            )
-        except Exception:
-            pass
-    return rec
-
-
-def _manifest_rel_path(raw_path: Any, root_path: Path) -> str:
-    raw = str(raw_path or "").replace("\\", "/").strip()
-    if not raw:
-        return ""
-    try:
-        normalized = _normalize_track_path(raw, root_path)
-        if normalized:
-            return normalized
-    except Exception:
-        pass
-    while raw.startswith("./"):
-        raw = raw[2:]
-    if raw.startswith("/") or re.match(r"^[A-Za-z]:/", raw) or ".." in raw.split("/"):
-        return ""
-    return raw[:512]
-
-
-def _is_link_or_reparse_mode(st: os.stat_result) -> bool:
-    return bool(
-        stat.S_ISLNK(st.st_mode)
-        or (
-            getattr(st, "st_file_attributes", 0)
-            & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-        )
-    )
-
-
-def _local_stat_and_hash(root_path: Path, rel_path: str) -> Dict[str, Any]:
-    root_real = os.path.realpath(str(root_path))
-    parts = [part for part in str(rel_path or "").split("/") if part not in ("", ".")]
-    if not parts or any(part == ".." for part in parts):
-        return {"exists": False, "is_regular": False, "reparse_or_link": True, "sha256": None}
-    current = root_real
-    try:
-        for idx, part in enumerate(parts):
-            current = os.path.join(current, part)
-            st = os.lstat(current)
-            if _is_link_or_reparse_mode(st):
-                return {
-                    "exists": True,
-                    "is_regular": False,
-                    "reparse_or_link": True,
-                    "sha256": None,
-                }
-            if idx < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
-                return {
-                    "exists": True,
-                    "is_regular": False,
-                    "reparse_or_link": False,
-                    "sha256": None,
-                }
-    except FileNotFoundError:
-        return {"exists": False, "is_regular": False, "reparse_or_link": False, "sha256": None}
-    except OSError:
-        return {"exists": True, "is_regular": False, "reparse_or_link": True, "sha256": None}
-    if not stat.S_ISREG(st.st_mode):
-        return {"exists": True, "is_regular": False, "reparse_or_link": False, "sha256": None}
-    digest = hashlib.sha256()
-    try:
-        with open(current, "rb") as fh:
-            for chunk in iter(lambda: fh.read(64 * 1024), b""):
-                digest.update(chunk)
-    except OSError:
-        return {"exists": True, "is_regular": True, "reparse_or_link": False, "sha256": None}
-    return {
-        "exists": True,
-        "is_regular": True,
-        "reparse_or_link": False,
-        "sha256": digest.hexdigest(),
-    }
-
-
-def _manifest_entry_from_probe(probe: Dict[str, Any]) -> Dict[str, Any]:
-    if probe.get("error") or probe.get("reparse_or_link") or not probe.get("is_regular"):
-        return {"existed": bool(probe.get("exists")), "sha256": None}
-    sha = str(probe.get("sha256") or "").strip().lower()
-    return {
-        "existed": bool(probe.get("exists")),
-        "sha256": sha if len(sha) == 64 else None,
-    }
-
-
-async def _capture_pre_mutation_paths(
-    *,
-    active_executor: ToolExecutor,
-    root_path: Path,
-    task_id: str,
-    rollback_security_state: Dict[str, Any],
-    paths: List[Any],
-    remote_edge: bool,
-) -> None:
-    manifest = rollback_security_state.setdefault("pre_mutation_manifest", {})
-    if not isinstance(manifest, dict):
-        rollback_security_state["pre_mutation_manifest"] = {}
-        manifest = rollback_security_state["pre_mutation_manifest"]
-    missing: List[str] = []
-    rels: List[str] = []
-    for raw in paths:
-        rel = _manifest_rel_path(raw, root_path)
-        if rel and rel not in manifest and rel not in rels:
-            rels.append(rel)
-            missing.append(rel)
-    if not missing:
-        return
-    if remote_edge:
-        try:
-            probe_res = await active_executor.execute(
-                "edge_stat_and_hash",
-                {"paths": missing},
-                root_path,
-                task_id=task_id,
-                call_id=f"preimage-{task_id}-{uuid.uuid4().hex[:8]}",
-            )
-        except Exception:
-            probe_res = {"ok": False}
-        results = probe_res.get("results") if isinstance(probe_res, dict) else {}
-        if not isinstance(results, dict):
-            results = {}
-        for rel in missing:
-            probe = results.get(rel)
-            if not isinstance(probe, dict):
-                manifest[rel] = {"existed": True, "sha256": None}
-            else:
-                manifest[rel] = _manifest_entry_from_probe(probe)
-        return
-    for rel in missing:
-        probe = await asyncio.to_thread(_local_stat_and_hash, root_path, rel)
-        manifest[rel] = _manifest_entry_from_probe(probe)
-
-
-def _manifest_mismatches(
-    expected_manifest: Dict[str, Any], probe_results: Dict[str, Any]
-) -> List[str]:
-    mismatched: List[str] = []
-    for rel, raw_expected in expected_manifest.items():
-        expected = raw_expected if isinstance(raw_expected, dict) else {}
-        probe = probe_results.get(rel)
-        if not isinstance(probe, dict):
-            mismatched.append(rel)
-            continue
-        if not bool(expected.get("existed")):
-            if bool(probe.get("exists")):
-                mismatched.append(rel)
-            continue
-        expected_sha = str(expected.get("sha256") or "").strip().lower()
-        if (
-            not bool(probe.get("exists"))
-            or not bool(probe.get("is_regular"))
-            or bool(probe.get("reparse_or_link"))
-            or not expected_sha
-            or str(probe.get("sha256") or "").strip().lower() != expected_sha
-        ):
-            mismatched.append(rel)
-    return sorted(mismatched)
-
-
-async def _verify_rollback_cleanliness(
-    task_id: str,
-    workspace_dir: str,
-    *,
-    tool_executor: Optional[Any],
-    pre_mutation_manifest: Optional[Dict[str, Dict[str, Any]]] = None,
-) -> Any:
-    if tool_executor is None:
-        return snapshot_manager.verify_rollback(task_id, expect_entries=True)
-    manifest = pre_mutation_manifest if isinstance(pre_mutation_manifest, dict) else {}
-    if not manifest:
-        legacy_unconfirmed = snapshot_manager.verify_rollback(task_id, expect_entries=True)
-        if legacy_unconfirmed:
-            return legacy_unconfirmed
-        return ["<missing pre-mutation manifest>"]
-    try:
-        probe_res = await tool_executor.execute(
-            "edge_stat_and_hash",
-            {"paths": list(manifest.keys())},
-            Path(workspace_dir or "."),
-            task_id=task_id,
-            call_id=f"rollback-verify-{task_id}-{uuid.uuid4().hex[:8]}",
-        )
-    except Exception:
-        return sorted(str(k) for k in manifest.keys())
-    if not isinstance(probe_res, dict) or not probe_res.get("ok"):
-        return sorted(str(k) for k in manifest.keys())
-    results = probe_res.get("results")
-    if not isinstance(results, dict):
-        return sorted(str(k) for k in manifest.keys())
-    return _manifest_mismatches(manifest, results)
-
-
-_VALID_EDGE_VERIFY_STATUSES = frozenset(
-    {"passed", "failed", "timeout", "blocked", "cancelled", "error"}
-)
-_VALID_EDGE_VERIFY_STATUS_MAP = {status: status for status in _VALID_EDGE_VERIFY_STATUSES}
-
-
-def _safe_edge_verify_status(value: Any, ok: Any) -> str:
-    if isinstance(value, str):
-        mapped = _VALID_EDGE_VERIFY_STATUS_MAP.get(value.strip().lower())
-        if mapped is not None:
-            return mapped
-    return "passed" if ok is True else "failed"
-
-
-def _safe_rollback_relative_paths(value: Any, *, limit: int = 20) -> List[str]:
-    if not isinstance(value, (list, tuple, set)):
-        return []
-    out: List[str] = []
-    for item in value:
-        raw = str(item or "").strip().replace("\\", "/")
-        if not raw or raw.startswith(("/", "~")) or re.match(r"^[A-Za-z]:/", raw) is not None:
-            continue
-        parts = [part for part in raw.split("/") if part not in ("", ".")]
-        if not parts or any(part == ".." for part in parts):
-            continue
-        clean = "/".join(parts)
-        if clean not in out:
-            out.append(clean)
-        if len(out) >= limit:
-            break
-    return out
-
-
-def _bounded_verify_error_code(value: Any) -> Optional[str]:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    clean = value.strip()
-    if len(clean) > 120:
-        return "error_code_too_long"
-    if re.fullmatch(r"[A-Za-z0-9_.:-]+", clean) is None:
-        return "invalid_error_code"
-    return clean
-
-
-def _compact_edge_verify_summary(verification: Any) -> Dict[str, Any]:
-    if not isinstance(verification, dict):
-        return {}
-    raw_exit = verification.get("exit_code")
-    exit_code = raw_exit if isinstance(raw_exit, int) and not isinstance(raw_exit, bool) else None
-    raw_duration = verification.get("duration_ms")
-    duration_ms = None
-    if isinstance(raw_duration, (int, float)) and not isinstance(raw_duration, bool):
-        try:
-            duration_ms = max(0, int(raw_duration))
-        except (OverflowError, ValueError):
-            duration_ms = None
-    raw_reaped = verification.get("process_reaped")
-    taint = verification.get("taint") if isinstance(verification.get("taint"), dict) else {}
-    blocked = taint.get("blocked") if isinstance(taint.get("blocked"), (list, tuple, set)) else []
-    return {
-        "status": _safe_edge_verify_status(verification.get("status"), verification.get("ok")),
-        "exit_code": exit_code,
-        "duration_ms": duration_ms,
-        "process_reaped": raw_reaped if isinstance(raw_reaped, bool) else None,
-        "taint_blocked": bool(blocked),
-        "truncated": verification.get("truncated") is True,
-        "error_code": _bounded_verify_error_code(verification.get("error_code")),
-    }
-
-
-def _compact_edge_rollback_summary(rollback: Any) -> Dict[str, Any]:
-    if not isinstance(rollback, dict):
-        return {
-            "rollback_ok": False,
-            "restored_paths": [],
-            "rollback_error_code": "edge_rollback_failed",
-        }
-    return {
-        "rollback_ok": rollback.get("ok") is True,
-        "restored_paths": _safe_rollback_relative_paths(rollback.get("restored_paths")),
-        "rollback_error_code": _bounded_verify_error_code(rollback.get("error_code")),
-    }
-
-
-def _edge_verify_summary_result_field(security_state: Dict[str, Any]) -> Dict[str, Any]:
-    verify = security_state.get("last_edge_verify_summary")
-    if not isinstance(verify, dict) or not verify:
-        return {}
-    merged = dict(verify)
-    rollback = security_state.get("last_edge_rollback_summary")
-    if isinstance(rollback, dict):
-        merged["rollback_ok"] = rollback.get("rollback_ok") is True
-        merged["restored_paths"] = _safe_rollback_relative_paths(rollback.get("restored_paths"))
-        merged["rollback_error_code"] = _bounded_verify_error_code(
-            rollback.get("rollback_error_code")
-        )
-    return {"verify_summary": merged}
-
-
-def _validate_edge_verify_response(res: Any) -> Optional[str]:
-    """Validate the v1 ``edge_verify`` response contract; return error string or None."""
-    if not isinstance(res, dict):
-        return "response is not a dict"
-    if res.get("schema_version") != 1 or isinstance(res.get("schema_version"), bool):
-        return "invalid schema_version"
-    st = res.get("status")
-    if not isinstance(st, str) or st not in _VALID_EDGE_VERIFY_STATUSES:
-        return "invalid status"
-    ok_val = res.get("ok")
-    if not isinstance(ok_val, bool) or ok_val != (st == "passed"):
-        return "ok/status mismatch"
-    reaped = res.get("process_reaped")
-    if not isinstance(reaped, bool):
-        return "missing process_reaped bool"
-    ec = res.get("exit_code")
-    if st in ("passed", "failed"):
-        if isinstance(ec, bool) or not isinstance(ec, int):
-            return "invalid exit_code for passed/failed"
-    elif ec is not None:
-        return "non-null exit_code for non-exited status"
-    return None
-
-
-def _edge_advertises_rollback(tool_executor: Optional[Any]) -> bool:
-    if not is_remote_edge_executor(tool_executor):
-        return False
-    caps = edge_executor_capability_ceiling(tool_executor) or {}
-    tools = caps.get("allowed_tools")
-    if not isinstance(tools, (list, tuple, set, frozenset)):
-        return False
-    return bool(caps.get("allow_edge_verify") is True and "edge_rollback" in tools)
-
-
-async def _run_edge_verify_with_reconnect(
-    tool_executor: Any,
-    *,
-    task_id: str,
-    verify_command: str,
-    workspace_root: Path,
-    lease_token: str,
-    timeout_s: int,
-    max_output_bytes: int,
-    security_state: Dict[str, Any],
-    reconnect_retry_delay_s: float = 1.5,
-) -> Dict[str, Any]:
-    """Dispatch ``edge_verify`` with one idempotent reconnect attach retry."""
-    verify_id = str(uuid.uuid4())
-    payload = {
-        "schema_version": 1,
-        "task_id": task_id,
-        "lease_token": lease_token,
-        "verify_id": verify_id,
-        "command": verify_command,
-        "timeout_s": max(1, min(900, int(timeout_s))),
-        "max_output_bytes": max(1024, min(262_144, int(max_output_bytes))),
-    }
-
-    def _is_transport_disconnect(resp: Any) -> bool:
-        if not isinstance(resp, dict):
-            return True
-        if resp.get("schema_version") == 1 and "status" in resp:
-            return False
-        err = str(resp.get("error") or "").lower()
-        return any(
-            needle in err
-            for needle in ("edge connection closed", "edge dispatch error", "superseded")
-        )
-
-    t0 = time.monotonic()
-    res = await tool_executor.execute("edge_verify", payload, workspace_root, task_id=task_id)
-    if _is_transport_disconnect(res):
-        if reconnect_retry_delay_s > 0:
-            await asyncio.sleep(reconnect_retry_delay_s)
-        res = await tool_executor.execute("edge_verify", payload, workspace_root, task_id=task_id)
-    elapsed = max(0.0, time.monotonic() - t0)
-    security_state["edge_verify_spent_s"] = (
-        float(security_state.get("edge_verify_spent_s") or 0.0) + elapsed
-    )
-
-    validation_err = _validate_edge_verify_response(res)
-    if validation_err is not None:
-        security_state["edge_verify_unreaped_sticky"] = True
-        security_state["last_edge_verify_reaped"] = False
-        err_msg = (
-            str(res.get("error") or validation_err) if isinstance(res, dict) else validation_err
-        )
-        return {
-            "ok": False,
-            "status": "error",
-            "exit_code": None,
-            "stdout": "",
-            "stderr": err_msg,
-            "error_code": "edge_verify_disconnected",
-            "process_reaped": False,
-            "verify_id": verify_id,
-        }
-
-    reaped = bool(res.get("process_reaped", False))
-    if not reaped:
-        security_state["edge_verify_unreaped_sticky"] = True
-        security_state["last_edge_verify_reaped"] = False
-    elif not security_state.get("edge_verify_unreaped_sticky"):
-        security_state["last_edge_verify_reaped"] = True
-
-    return {
-        **res,
-        "stdout": str(res.get("stdout_tail") or ""),
-        "stderr": str(res.get("stderr_tail") or ""),
-    }
-
-
-async def _rollback_attempt_async(
-    task_id: str,
-    files_touched,
-    workspace_dir: str = "",
-    *,
-    tool_executor: Optional[Any] = None,
-    unconfirmed_out: Optional[List[str]] = None,
-    rollback_security_state: Optional[Dict[str, Any]] = None,
-) -> Optional[bool]:
-    """Roll back this attempt's mutations and verify the result.
-
-    Returns True when the workspace is verifiably clean, False when
-    unconfirmed paths remain, and None when the registry recorded no
-    mutations at all. Coverage is the snapshot registry — the authoritative
-    mutation source — not just the caller-visible files_touched set. An
-    unverified result durably freezes the workspace (WS4)."""
-    is_edge = is_remote_edge_executor(tool_executor)
-    security_state = rollback_security_state if isinstance(rollback_security_state, dict) else {}
-    unreaped_sticky = is_edge and (
-        bool(security_state.get("edge_verify_unreaped_sticky"))
-        or security_state.get("last_edge_verify_reaped") is False
-    )
-    expect = bool(files_touched) or bool(snapshot_manager.mutated_paths(task_id))
-    if not expect and not unreaped_sticky:
-        return None
-    edge_rb_unconfirmed: List[str] = []
-
-    if is_edge:
-        if unreaped_sticky:
-            edge_rb_unconfirmed.append("<edge verify process not confirmed reaped>")
-        elif _edge_advertises_rollback(tool_executor):
-            lease_tok = str(security_state.get("edge_lease_token") or "") or uuid.uuid4().hex
-            try:
-                rb_res = await tool_executor.execute(
-                    "edge_rollback",
-                    {"task_id": task_id, "lease_token": lease_tok},
-                    Path(workspace_dir or "."),
-                    task_id=task_id,
-                )
-            except Exception as exc:
-                rb_res = {
-                    "ok": False,
-                    "error_code": f"edge_rollback_exception:{type(exc).__name__}",
-                }
-            security_state["last_edge_rollback_summary"] = _compact_edge_rollback_summary(rb_res)
-            if not isinstance(rb_res, dict) or not rb_res.get("ok"):
-                err_code = (
-                    str(rb_res.get("error_code") or rb_res.get("error") or "edge_rollback_failed")
-                    if isinstance(rb_res, dict)
-                    else "edge_rollback_failed"
-                )
-                edge_rb_unconfirmed.append(f"<edge_rollback:{err_code}>")
-    else:
-        try:
-            snapshot_manager.rollback_task(task_id)
-        except Exception:
-            pass
-
-    if edge_rb_unconfirmed:
-        raw_unconfirmed: Any = edge_rb_unconfirmed
-    else:
-        raw_unconfirmed = await _verify_rollback_cleanliness(
-            task_id,
-            workspace_dir,
-            tool_executor=tool_executor,
-            pre_mutation_manifest=security_state.get("pre_mutation_manifest"),
-        )
-    if isinstance(raw_unconfirmed, (list, tuple, set)):
-        unconfirmed = [str(p) for p in raw_unconfirmed if str(p or "").strip()]
-    elif raw_unconfirmed:
-        unconfirmed = ["<unverified rollback>"]
-    else:
-        unconfirmed = []
-    if unconfirmed_out is not None:
-        unconfirmed_out.extend(unconfirmed)
-    clean = not bool(raw_unconfirmed)
-    if not clean:
-        _freeze_workspace_after_unverified_rollback(
-            task_id,
-            workspace_dir,
-            unconfirmed=unconfirmed,
-            tool_executor=tool_executor,
-            exec_dirty=bool(security_state.get("exec_dirty")),
-            pre_mutation_manifest=security_state.get("pre_mutation_manifest")
-            if isinstance(security_state.get("pre_mutation_manifest"), dict)
-            else {},
-            origin=str(security_state.get("origin") or ""),
-        )
-    return clean
-
-
-def _rollback_attempt(
-    task_id: str,
-    files_touched,
-    workspace_dir: str = "",
-    *,
-    tool_executor: Optional[Any] = None,
-    unconfirmed_out: Optional[List[str]] = None,
-    rollback_security_state: Optional[Dict[str, Any]] = None,
-) -> Optional[bool]:
-    """Synchronous compatibility wrapper for direct local tests/tools."""
-    return asyncio.run(
-        _rollback_attempt_async(
-            task_id,
-            files_touched,
-            workspace_dir,
-            tool_executor=tool_executor,
-            unconfirmed_out=unconfirmed_out,
-            rollback_security_state=rollback_security_state,
-        )
-    )
-
-
-async def _execute_dynamic_plugin(
-    plugin_def: BoteXPluginDefinition,
-    args: Dict[str, Any],
-    *,
-    runner: ZeroTrustSubprocessRunner,
-    allow_net: bool = False,
-    approval_confirmed: bool = False,
-) -> Dict[str, Any]:
-    """Invoke a registered/vaulted plugin through the Zero-Trust runner and
-    translate every PluginError into a tool-result contract for the model."""
-    try:
-        return await runner.run(
-            plugin_def,
-            input_data=args,
-            allow_net=allow_net,
-            approval_confirmed=approval_confirmed,
-        )
-    except PluginExecutionTimeout as exc:
-        return {"ok": False, "status": "PLUGIN_TIMEOUT", "error": str(exc)}
-    except PluginError as exc:
-        return {"ok": False, "error": str(exc)}
-    except Exception as exc:
-        return {"ok": False, "error": f"Plugin '{plugin_def.name}' execution failed: {exc}"}
-
-
-async def _synthesize_plugin_tool(
-    args: Dict[str, Any],
-    *,
-    plugin_registry: Optional[TaskLocalPluginRegistry],
-    plugin_vault: Optional[PluginVaultManager],
-    runner: ZeroTrustSubprocessRunner,
-    allow_net: bool = False,
-    approval_confirmed: bool = False,
-) -> Tuple[Dict[str, Any], Optional[BoteXPluginDefinition]]:
-    """
-    Creator Mode synthesis pipeline for one ``synthesize_plugin`` call:
-    budget gate -> contract validation -> in-memory compile -> materialize
-    in the task's ephemeral dir -> sandboxed smoke test -> registry +
-    optional staging promotion. Returns (tool_result, registered_def).
-    """
-    if plugin_registry is None:
-        return {
-            "ok": False,
-            "error": "Plugin synthesis is not enabled for this run.",
-        }, None
-
-    blocked = plugin_registry.begin_synthesis_attempt()
-    if blocked is not None:
-        return blocked, None
-
-    try:
-        validator = ContractInvariantValidator(runner)
-        name = validator.validate_name(
-            str(args.get("name") or ""), reserved=frozenset(_TOOL_ARG_SCHEMAS)
-        )
-        description = str(args.get("description") or "").strip()
-        if not description:
-            raise PluginValidationError("Plugin description must be non-empty.")
-        code = str(args.get("code") or "")
-        if not code.strip():
-            raise PluginValidationError("Plugin 'code' must be a non-empty Python source string.")
-        parameters_schema = validator.validate_parameters_schema(args.get("parameters_schema"))
-        example_usage = args.get("example_usage")
-        if example_usage is None:
-            example_usage = {}
-        if not isinstance(example_usage, dict):
-            raise PluginValidationError(
-                "example_usage must be a JSON object {'input': ..., 'output': ...}."
-            )
-        reusability = str(args.get("reusability") or "ephemeral").strip().lower()
-        if reusability not in ("ephemeral", "reusable"):
-            raise PluginValidationError(
-                f"Invalid reusability '{reusability}' — expected 'ephemeral' or 'reusable'."
-            )
-        requires_net = bool(args.get("requires_net"))
-        if requires_net and not (allow_net and approval_confirmed):
-            raise PluginPermissionError(
-                f"Plugin '{name}' declares requires_net=True but this run has no "
-                "approved network grant. Synthesize an offline variant instead."
-            )
-
-        validator.compile_check(code)
-
-        plugin_def = BoteXPluginDefinition(
-            name=name,
-            description=description,
-            parameters_schema=parameters_schema,
-            example_usage=example_usage,
-            reusability=reusability,
-            requires_net=requires_net,
-            scope="ephemeral",
-        )
-        if plugin_vault is not None:
-            script_path = plugin_vault.write_ephemeral_plugin(plugin_registry.task_id, name, code)
-            plugin_def.script_path = str(script_path)
-        else:
-            # No vault bound (unit tests / embedded runs): stage the script in
-            # a per-task temp dir so the subprocess contract still holds.
-            import tempfile
-
-            tmp_dir = Path(tempfile.mkdtemp(prefix="botex_plugin_"))
-            script_path = tmp_dir / f"{name}.py"
-            script_path.write_text(code, encoding="utf-8")
-            plugin_def.script_path = str(script_path)
-        plugin_def.sha256 = plugin_code_sha256(code)
-
-        smoke = await validator.smoke_test(
-            plugin_def,
-            allow_net=allow_net,
-            approval_confirmed=approval_confirmed,
-        )
-        plugin_registry.register(plugin_def)
-
-        staged_path = ""
-        if plugin_def.reusability == "reusable" and plugin_vault is not None:
-            staged_path = str(plugin_vault.promote_to_staging(plugin_def, code))
-
-        result: Dict[str, Any] = {
-            "ok": True,
-            "name": name,
-            "reusability": reusability,
-            "message": (
-                f"Plugin '{name}' validated and registered — it is now callable "
-                f"as a tool for the rest of this task."
-            ),
-            "smoke_output": smoke.get("output"),
-            "attempts_left": max(
-                0,
-                TaskLocalPluginRegistry.MAX_SYNTHESIS_ATTEMPTS - plugin_registry.synthesis_attempts,
-            ),
-        }
-        if staged_path:
-            result["staged_at"] = staged_path
-        return result, plugin_def
-    except PluginExecutionTimeout as exc:
-        return {"ok": False, "status": "PLUGIN_TIMEOUT", "error": str(exc)}, None
-    except PluginError as exc:
-        return {"ok": False, "error": str(exc)}, None
-    except Exception as exc:
-        return {"ok": False, "error": f"Plugin synthesis failed: {exc}"}, None
-
-
 def _output_file_ready(output_path: str, root_path: Path) -> bool:
     """On-disk contract check for file_output tasks: the file exists, is a
     regular file (not a directory), is non-empty, and passes the same syntax
@@ -1765,187 +959,6 @@ def _output_file_ready(output_path: str, root_path: Path) -> bool:
         return False
     ok, _err = validate_syntax(content, safe)
     return ok
-
-
-# ---------------------------------------------------------------------------
-# Context Pruning (Anti-Drain Engine)
-# ---------------------------------------------------------------------------
-def _tool_call_index(messages: List[Dict[str, Any]]) -> Dict[str, tuple]:
-    """Map tool_call_id -> (function name, parsed arguments dict)."""
-    index: Dict[str, tuple] = {}
-    for msg in messages:
-        if msg.get("role") != "assistant":
-            continue
-        for tc in msg.get("tool_calls") or []:
-            try:
-                fn = tc.get("function", {})
-                raw_args = fn.get("arguments") or "{}"
-                args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-                index[tc.get("id", "")] = (
-                    fn.get("name", ""),
-                    args if isinstance(args, dict) else {},
-                )
-            except Exception:
-                continue
-    return index
-
-
-def prune_tool_history(
-    messages: List[Dict[str, Any]],
-    target_path: str,
-    *,
-    root: Optional[Path] = None,
-    readonly: bool = False,
-    max_unique_reads: int = 4,
-    keep_commands: int = 1,
-):
-    """
-    Context-Guard history folding (prevents O(N^2) token growth).
-
-    1. With ``target_path``: replaces verbose read_file / read_file_lines
-       responses for that path once a patch or file creation succeeded. When
-       ``root`` is given, paths are normalized (``_normalize_track_path``)
-       before matching so ``./a.py`` and ``a.py`` are the same file.
-    2. Older ``run_command`` results (all but the newest ``keep_commands``)
-       collapse to a one-line status stub carrying the Vault ID.
-    3. In ``readonly`` mode, when more than ``max_unique_reads`` distinct files
-       were read, the oldest reads fold into reference stubs.
-    """
-    norm_target = _normalize_track_path(target_path, root) if (root and target_path) else None
-    for msg in messages:
-        if not target_path:
-            break
-        if msg.get("role") == "tool":
-            content = msg.get("content", "")
-            if not isinstance(content, str):
-                continue
-            # Check if this tool response contains file content for target_path
-            maybe = f'"{target_path}"' in content or target_path in content
-            if not maybe and norm_target:
-                maybe = '"path"' in content  # path may be spelled differently
-            if maybe:
-                try:
-                    data = json.loads(content)
-                    if not (
-                        isinstance(data, dict)
-                        and "content" in data
-                        and ("start" in data or "total_lines" in data)
-                    ):
-                        continue
-                    if norm_target:
-                        data_norm = _normalize_track_path(str(data.get("path", "")), root)
-                        if data_norm != norm_target and str(data.get("path", "")) != target_path:
-                            continue
-                    lines_range = (
-                        f"{data.get('start', 1)}-"
-                        f"{data.get('end', data.get('total_lines', data.get('total_file_lines', '?')))}"
-                    )
-                    sha_at_read = (
-                        data.get("file_sha256")
-                        or data.get("sha256_at_read")
-                        or (
-                            data.get("pruned_stub", {}).get("sha256_at_read")
-                            if isinstance(data.get("pruned_stub"), dict)
-                            else ""
-                        )
-                        or ""
-                    )
-                    data["pruned_stub"] = {
-                        "path": str(data.get("path") or target_path),
-                        "sha256_at_read": sha_at_read,
-                        "lines_range": lines_range,
-                    }
-                    data["content"] = (
-                        f"[File content pruned: {target_path} lines {lines_range} — changes already applied]"
-                    )
-                    msg["content"] = json.dumps(data)
-                except Exception:
-                    pass
-
-    calls = _tool_call_index(messages)
-
-    # --- 2. Old run_command output -> status stubs -------------------------
-    cmd_msgs = [
-        m
-        for m in messages
-        if m.get("role") == "tool"
-        and calls.get(m.get("tool_call_id", ""), ("",))[0] == "run_command"
-    ]
-    keep = max(int(keep_commands), 0)
-    for msg in cmd_msgs[:-keep] if keep else cmd_msgs:
-        content = msg.get("content", "")
-        if not isinstance(content, str) or content.startswith("[Command '"):
-            continue
-        try:
-            data = json.loads(content)
-        except Exception:
-            continue
-        if not isinstance(data, dict):
-            continue
-        _, args = calls[msg["tool_call_id"]]
-        cmd = str(args.get("command", data.get("command", "?")))
-        code = data.get("exit_code", "n/a")
-        if data.get("error") and "exit_code" not in data:
-            code = "not run"
-        msg["content"] = (
-            f"[Command '{cmd}' exit code {code} — output pruned to preserve "
-            f"context window. Vault ID: {data.get('vault_memory_id') or 'none'}]"
-        )
-
-    # --- 3. Readonly mode: cap unique file reads ---------------------------
-    if readonly and root is not None:
-        reads: List[tuple] = []  # (message, normalized path)
-        for m in messages:
-            if m.get("role") != "tool":
-                continue
-            name, args = calls.get(m.get("tool_call_id", ""), ("", {}))
-            if name not in ("read_file", "read_file_lines"):
-                continue
-            norm = _normalize_track_path(str(args.get("path", "")), root)
-            if norm:
-                reads.append((m, norm))
-        latest: Dict[str, int] = {}
-        for i, (_m, p) in enumerate(reads):
-            latest[p] = i
-        if len(latest) > max_unique_reads:
-            keep_paths = set(
-                sorted(latest, key=lambda p: latest[p], reverse=True)[:max_unique_reads]
-            )
-            for m, p in reads:
-                if p in keep_paths:
-                    continue
-                content = m.get("content", "")
-                if not isinstance(content, str) or "[File content pruned" in content:
-                    continue
-                try:
-                    data = json.loads(content)
-                except Exception:
-                    continue
-                if isinstance(data, dict) and "content" in data:
-                    lines_range = (
-                        f"{data.get('start', 1)}-"
-                        f"{data.get('end', data.get('total_lines', data.get('total_file_lines', '?')))}"
-                    )
-                    sha_at_read = (
-                        data.get("file_sha256")
-                        or data.get("sha256_at_read")
-                        or (
-                            data.get("pruned_stub", {}).get("sha256_at_read")
-                            if isinstance(data.get("pruned_stub"), dict)
-                            else ""
-                        )
-                        or ""
-                    )
-                    data["pruned_stub"] = {
-                        "path": str(data.get("path") or p),
-                        "sha256_at_read": sha_at_read,
-                        "lines_range": lines_range,
-                    }
-                    data["content"] = (
-                        f"[File content pruned: {p} — read earlier, folded to preserve "
-                        "context window. Re-read with read_file_lines if needed.]"
-                    )
-                    m["content"] = json.dumps(data, ensure_ascii=False)
 
 
 # ---------------------------------------------------------------------------
